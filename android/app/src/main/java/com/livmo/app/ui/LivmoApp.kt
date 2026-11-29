@@ -15,6 +15,7 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -39,6 +40,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
@@ -55,6 +57,7 @@ import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Collections
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.DoneAll
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
@@ -101,19 +104,27 @@ import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.boundsInParent
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
@@ -378,6 +389,8 @@ fun LivmoApp(vm: LivmoViewModel = viewModel()) {
                                 vm.selectItem(item.id)
                                 vm.toggleGallerySelection(item.id)
                             },
+                            onSetItemSelected = vm::setGalleryItemSelected,
+                            onToggleSelectAll = vm::toggleSelectAllCurrentGallery,
                             onInspect = { item ->
                                 vm.selectItem(item.id)
                                 if (!showSideInspector) showMobileInspector = true
@@ -437,6 +450,8 @@ private fun GalleryTabContent(
     onSwitchToImport: () -> Unit,
     onFilterChanged: (GalleryFilter) -> Unit,
     onToggleSelect: (MediaTaskItem) -> Unit,
+    onSetItemSelected: (String, Boolean) -> Unit,
+    onToggleSelectAll: () -> Unit,
     onInspect: (MediaTaskItem) -> Unit,
     onConvertSelected: () -> Unit,
     onOpenSettings: () -> Unit,
@@ -507,23 +522,24 @@ private fun GalleryTabContent(
                             horizontalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
                             Button(
-                                onClick = {
-                                    if (state.permissionDeniedOnce) openSystemAppSettings() else onRequestPermission()
-                                },
+                                onClick = onRequestPermission,
                                 modifier = Modifier.weight(1f)
                             ) {
-                                Text(
-                                    stringResource(
-                                        if (state.permissionDeniedOnce) R.string.open_app_settings else R.string.gallery_grant_scan
-                                    ),
-                                    maxLines = 1
-                                )
+                                Text(stringResource(R.string.gallery_grant_scan), maxLines = 1)
                             }
                             OutlinedButton(
                                 onClick = onSwitchToImport,
                                 modifier = Modifier.weight(1f)
                             ) {
                                 Text(stringResource(R.string.gallery_go_import), maxLines = 1)
+                            }
+                        }
+                        if (state.permissionDeniedOnce) {
+                            TextButton(
+                                onClick = openSystemAppSettings,
+                                modifier = Modifier.align(Alignment.End)
+                            ) {
+                                Text(stringResource(R.string.open_app_settings))
                             }
                         }
                     }
@@ -558,16 +574,18 @@ private fun GalleryTabContent(
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                         Button(
-                            onClick = {
-                                if (state.permissionDeniedOnce) openSystemAppSettings() else onRequestPermission()
-                            },
+                            onClick = onRequestPermission,
                             modifier = Modifier.fillMaxWidth()
                         ) {
-                            Text(
-                                stringResource(
-                                    if (state.permissionDeniedOnce) R.string.open_app_settings else R.string.gallery_grant_scan
-                                )
-                            )
+                            Text(stringResource(R.string.gallery_grant_scan))
+                        }
+                        if (state.permissionDeniedOnce) {
+                            OutlinedButton(
+                                onClick = openSystemAppSettings,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text(stringResource(R.string.open_app_settings))
+                            }
                         }
                         TextButton(onClick = onSwitchToImport) {
                             Text(stringResource(R.string.gallery_go_import))
@@ -580,6 +598,8 @@ private fun GalleryTabContent(
     }
 
     val selectedCount = state.galleryItems.count { it.selected && it.isConvertible && it.status != TaskStatus.Done }
+    val visibleConvertible = state.currentList.filter { it.isConvertible && it.status != TaskStatus.Done }
+    val allVisibleSelected = visibleConvertible.isNotEmpty() && visibleConvertible.all { it.selected }
 
     Row(
         modifier = Modifier
@@ -613,6 +633,20 @@ private fun GalleryTabContent(
                     state = state,
                     onFilterChanged = onFilterChanged
                 )
+                if (visibleConvertible.isNotEmpty()) {
+                    OutlinedButton(
+                        onClick = onToggleSelectAll,
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                        modifier = Modifier.fillMaxWidth().height(36.dp)
+                    ) {
+                        Icon(Icons.Rounded.DoneAll, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            stringResource(if (allVisibleSelected) R.string.deselect_all else R.string.select_all),
+                            maxLines = 1
+                        )
+                    }
+                }
                 StatusBannerStrip(state.statusBanner)
                 if (selectedCount > 0 || state.isProcessing) {
                     Spacer(Modifier.weight(1f))
@@ -636,6 +670,7 @@ private fun GalleryTabContent(
                     isCompactHeight = true,
                     onRefreshGallery = onRefreshGallery,
                     onToggleSelect = onToggleSelect,
+                    onSetItemSelected = onSetItemSelected,
                     onInspect = onInspect,
                     onAddMorePhotos = onRequestPermission,
                     modifier = Modifier.weight(1f).fillMaxWidth()
@@ -660,18 +695,39 @@ private fun GalleryTabContent(
                         compact = false
                     )
                 }
-                GalleryFilterChipsRow(
-                    state = state,
-                    onFilterChanged = onFilterChanged,
-                    spacing = 8.dp,
-                    modifier = Modifier.fillMaxWidth()
-                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    GalleryFilterChipsRow(
+                        state = state,
+                        onFilterChanged = onFilterChanged,
+                        spacing = 8.dp,
+                        modifier = Modifier.weight(1f)
+                    )
+                    if (visibleConvertible.isNotEmpty()) {
+                        AssistChip(
+                            onClick = onToggleSelectAll,
+                            leadingIcon = {
+                                Icon(Icons.Rounded.DoneAll, contentDescription = null, modifier = Modifier.size(16.dp))
+                            },
+                            label = {
+                                Text(
+                                    stringResource(if (allVisibleSelected) R.string.deselect_all else R.string.select_all),
+                                    maxLines = 1
+                                )
+                            }
+                        )
+                    }
+                }
                 GalleryScanningBar(state = state)
                 GalleryGridArea(
                     state = state,
                     isCompactHeight = false,
                     onRefreshGallery = onRefreshGallery,
                     onToggleSelect = onToggleSelect,
+                    onSetItemSelected = onSetItemSelected,
                     onInspect = onInspect,
                     onAddMorePhotos = onRequestPermission,
                     modifier = Modifier
@@ -805,10 +861,15 @@ private fun GalleryGridArea(
     isCompactHeight: Boolean,
     onRefreshGallery: () -> Unit,
     onToggleSelect: (MediaTaskItem) -> Unit,
+    onSetItemSelected: (String, Boolean) -> Unit,
     onInspect: (MediaTaskItem) -> Unit,
     onAddMorePhotos: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val haptics = LocalHapticFeedback.current
+    val itemBounds = remember { mutableStateMapOf<String, Rect>() }
+    val currentItems by rememberUpdatedState(state.currentList)
+
     PullToRefreshBox(
         isRefreshing = state.isRefreshingGallery,
         onRefresh = onRefreshGallery,
@@ -852,6 +913,12 @@ private fun GalleryGridArea(
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
+                    Spacer(Modifier.height(10.dp))
+                    Text(
+                        text = stringResource(R.string.playback_tip_android),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.85f)
+                    )
                     if (state.isPartialGalleryPermission) {
                         Spacer(Modifier.height(12.dp))
                         FilledTonalButton(onClick = onAddMorePhotos) {
@@ -865,17 +932,65 @@ private fun GalleryGridArea(
         } else {
             LazyVerticalGrid(
                 columns = GridCells.Adaptive(minSize = if (isCompactHeight) 128.dp else 148.dp),
-                modifier = Modifier.fillMaxSize(),
+                modifier = Modifier
+                    .fillMaxSize()
+                    .pointerInput(Unit) {
+                        var dragTargetSelected = true
+                        val visited = mutableSetOf<String>()
+                        detectDragGesturesAfterLongPress(
+                            onDragStart = { offset ->
+                                visited.clear()
+                                val hitId = itemBounds.entries.firstOrNull { it.value.contains(offset) }?.key
+                                if (hitId != null) {
+                                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    val hitItem = currentItems.firstOrNull { it.id == hitId }
+                                    dragTargetSelected = !(hitItem?.selected ?: false)
+                                    visited.add(hitId)
+                                    onSetItemSelected(hitId, dragTargetSelected)
+                                }
+                            },
+                            onDrag = { change, _ ->
+                                val hitId = itemBounds.entries.firstOrNull { it.value.contains(change.position) }?.key
+                                if (hitId != null && visited.add(hitId)) {
+                                    onSetItemSelected(hitId, dragTargetSelected)
+                                }
+                            },
+                            onDragEnd = { visited.clear() },
+                            onDragCancel = { visited.clear() }
+                        )
+                    },
                 verticalArrangement = Arrangement.spacedBy(if (isCompactHeight) 8.dp else 10.dp),
                 horizontalArrangement = Arrangement.spacedBy(if (isCompactHeight) 8.dp else 10.dp),
                 contentPadding = PaddingValues(bottom = 10.dp)
             ) {
                 items(state.currentList, key = { it.id }) { item ->
-                    GalleryPhotoCard(
-                        item = item,
-                        onClick = { onToggleSelect(item) },
-                        onInfoClick = { onInspect(item) }
-                    )
+                    Box(
+                        modifier = Modifier.onGloballyPositioned { coords ->
+                            itemBounds[item.id] = coords.boundsInParent()
+                        }
+                    ) {
+                        GalleryPhotoCard(
+                            item = item,
+                            onClick = { onToggleSelect(item) },
+                            onInfoClick = { onInspect(item) }
+                        )
+                    }
+                }
+                item(span = { GridItemSpan(maxLineSpan) }) {
+                    Surface(
+                        shape = MaterialTheme.shapes.medium,
+                        color = MaterialTheme.colorScheme.surfaceContainerLow,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 4.dp)
+                    ) {
+                        Text(
+                            text = stringResource(R.string.playback_tip_android),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
+                        )
+                    }
                 }
             }
         }

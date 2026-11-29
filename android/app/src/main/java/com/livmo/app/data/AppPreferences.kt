@@ -50,7 +50,7 @@ object AppPreferences {
     }
 
     fun isDynamicColor(context: Context): Boolean =
-        prefs(context).getBoolean(KEY_DYNAMIC_COLOR, true)
+        prefs(context).getBoolean(KEY_DYNAMIC_COLOR, false)
 
     fun setDynamicColor(context: Context, enabled: Boolean) {
         prefs(context).edit().putBoolean(KEY_DYNAMIC_COLOR, enabled).apply()

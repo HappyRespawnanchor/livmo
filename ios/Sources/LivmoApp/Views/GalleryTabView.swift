@@ -1,5 +1,6 @@
 import Photos
 import SwiftUI
+import UIKit
 
 struct GalleryTabView: View {
     @EnvironmentObject private var store: LivmoStore
@@ -7,8 +8,20 @@ struct GalleryTabView: View {
     let onOpenSettings: () -> Void
     let onInspectMobile: () -> Void
 
+    @State private var tileFrames: [String: CGRect] = [:]
+    @State private var dragTargetSelected: Bool? = nil
+    @State private var dragVisitedIDs: Set<String> = []
+
     private var selectedConvertibleCount: Int {
         store.galleryItems.filter { $0.selected && $0.isConvertible && $0.status != .done }.count
+    }
+
+    private var visibleConvertibleItems: [MediaTaskItem] {
+        store.currentList.filter { $0.isConvertible && $0.status != .done }
+    }
+
+    private var allVisibleSelected: Bool {
+        !visibleConvertibleItems.isEmpty && visibleConvertibleItems.allSatisfy(\.selected)
     }
 
     var body: some View {
@@ -23,7 +36,24 @@ struct GalleryTabView: View {
                         partialAccessBanner
                     }
 
-                    filterChipsBar
+                    HStack(spacing: 8) {
+                        filterChipsBar
+                        if !visibleConvertibleItems.isEmpty {
+                            Button {
+                                store.toggleSelectAllCurrentGallery()
+                            } label: {
+                                Label(
+                                    allVisibleSelected ? L10n.deselectAll : L10n.selectAll,
+                                    systemImage: allVisibleSelected ? "checkmark.circle.badge.xmark" : "checklist"
+                                )
+                                .font(.footnote.weight(.semibold))
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 7)
+                                .livmoGlassSurface(cornerRadius: 999, interactive: true)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
 
                     if store.isScanningGallery && !store.isRefreshingGallery && !store.galleryItems.isEmpty {
                         VStack(alignment: .leading, spacing: 6) {
@@ -182,6 +212,10 @@ struct GalleryTabView: View {
                             .font(.subheadline)
                             .foregroundStyle(.secondary)
                             .multilineTextAlignment(.center)
+                        Text(L10n.playbackTipIos)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .multilineTextAlignment(.center)
                         if store.isLimitedGalleryAccess {
                             Button {
                                 store.presentLimitedLibraryPicker()
@@ -196,20 +230,64 @@ struct GalleryTabView: View {
                     .frame(maxWidth: .infinity, minHeight: 260)
                     .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 20))
                 } else {
-                    LazyVGrid(
-                        columns: [GridItem(.adaptive(minimum: 148), spacing: 10)],
-                        spacing: 10
-                    ) {
-                        ForEach(store.currentList) { item in
-                            GalleryPhotoTile(
-                                item: item,
-                                onToggleSelect: { store.toggleGallerySelection(item.id) },
-                                onInspect: {
-                                    store.selectedItemID = item.id
-                                    if !isRegularWidth { onInspectMobile() }
-                                }
-                            )
+                    VStack(spacing: 12) {
+                        LazyVGrid(
+                            columns: [GridItem(.adaptive(minimum: 148), spacing: 10)],
+                            spacing: 10
+                        ) {
+                            ForEach(store.currentList) { item in
+                                GalleryPhotoTile(
+                                    item: item,
+                                    onToggleSelect: { store.toggleGallerySelection(item.id) },
+                                    onInspect: {
+                                        store.selectedItemID = item.id
+                                        if !isRegularWidth { onInspectMobile() }
+                                    }
+                                )
+                                .background(
+                                    GeometryReader { geo in
+                                        Color.clear.preference(
+                                            key: GalleryTileFramePreferenceKey.self,
+                                            value: [item.id: geo.frame(in: .named("iosGalleryGrid"))]
+                                        )
+                                    }
+                                )
+                            }
                         }
+                        .coordinateSpace(name: "iosGalleryGrid")
+                        .onPreferenceChange(GalleryTileFramePreferenceKey.self) { frames in
+                            tileFrames = frames
+                        }
+                        .simultaneousGesture(
+                            LongPressGesture(minimumDuration: 0.25)
+                                .sequenced(before: DragGesture(minimumDistance: 0, coordinateSpace: .named("iosGalleryGrid")))
+                                .onChanged { value in
+                                    guard case .second(true, let drag?) = value else { return }
+                                    if let hitID = tileFrames.first(where: { $0.value.contains(drag.location) })?.key {
+                                        if dragTargetSelected == nil {
+                                            UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                                            let current = store.currentList.first(where: { $0.id == hitID })?.selected ?? false
+                                            dragTargetSelected = !current
+                                        }
+                                        if let target = dragTargetSelected, !dragVisitedIDs.contains(hitID) {
+                                            dragVisitedIDs.insert(hitID)
+                                            store.setGalleryItemSelected(hitID, selected: target)
+                                        }
+                                    }
+                                }
+                                .onEnded { _ in
+                                    dragTargetSelected = nil
+                                    dragVisitedIDs.removeAll()
+                                }
+                        )
+
+                        Text(L10n.playbackTipIos)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 10)
+                            .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12))
                     }
                     .padding(.bottom, 12)
                 }
@@ -218,6 +296,13 @@ struct GalleryTabView: View {
                 await store.refreshGallery()
             }
         }
+    }
+}
+
+private struct GalleryTileFramePreferenceKey: PreferenceKey {
+    static var defaultValue: [String: CGRect] = [:]
+    static func reduce(value: inout [String: CGRect], nextValue: () -> [String: CGRect]) {
+        value.merge(nextValue(), uniquingKeysWith: { _, new in new })
     }
 }
 

@@ -74,6 +74,14 @@ enum L10n {
     static var filterAll: String { s("全部", "All") }
     static var filterMotion: String { s("动态照片", "Motion Photo") }
     static var filterLive: String { s("实况照片", "Live Photo") }
+    static var selectAll: String { s("全选", "Select All") }
+    static var deselectAll: String { s("取消全选", "Deselect All") }
+    static var playbackTipIos: String {
+        s(
+            "提示：苹果“照片”无法直接播放安卓动态照片（显示为静态图属正常现象），转为实况照片后即可播放；若将实况照片转为安卓动态照片，在 iOS 上也只会显示静态图，传给安卓或专用工具即可动态播放。",
+            "Note: Apple Photos cannot play Android Motion Photos directly (appearing still is normal)—convert them to Live Photos to play. Similarly, Motion Photos exported from Live Photos appear still on iOS until viewed on Android or compatible viewers."
+        )
+    }
 
     static var kindMotion: String { s("动态照片", "Motion Photo") }
     static var kindLive: String { s("实况照片", "Live Photo") }

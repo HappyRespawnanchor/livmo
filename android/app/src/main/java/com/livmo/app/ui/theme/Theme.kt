@@ -33,12 +33,21 @@ private val ExpressiveLightColors = lightColorScheme(
     onTertiary = Color(0xFFFFFFFF),
     tertiaryContainer = Color(0xFFC2E8FD),
     onTertiaryContainer = Color(0xFF001E2B),
-    background = Color(0xFFF6FBF8),
+    background = Color(0xFFF5FAF7),
     onBackground = Color(0xFF171D1A),
-    surface = Color(0xFFF6FBF8),
+    surface = Color(0xFFF5FAF7),
     onSurface = Color(0xFF171D1A),
     surfaceVariant = Color(0xFFDBE5DE),
     onSurfaceVariant = Color(0xFF3F4944),
+    surfaceDim = Color(0xFFD5DCD7),
+    surfaceBright = Color(0xFFF5FAF7),
+    surfaceContainerLowest = Color(0xFFFFFFFF),
+    surfaceContainerLow = Color(0xFFEFF5F1),
+    surfaceContainer = Color(0xFFE9F0EB),
+    surfaceContainerHigh = Color(0xFFE3EAE5),
+    surfaceContainerHighest = Color(0xFFDDE4DF),
+    outline = Color(0xFF6F7973),
+    outlineVariant = Color(0xFFBFC9C2),
 )
 
 private val ExpressiveDarkColors = darkColorScheme(
@@ -60,6 +69,15 @@ private val ExpressiveDarkColors = darkColorScheme(
     onSurface = Color(0xFFDEE4DF),
     surfaceVariant = Color(0xFF3F4944),
     onSurfaceVariant = Color(0xFFBFC9C2),
+    surfaceDim = Color(0xFF0F1512),
+    surfaceBright = Color(0xFF343B37),
+    surfaceContainerLowest = Color(0xFF0A100D),
+    surfaceContainerLow = Color(0xFF171D1A),
+    surfaceContainer = Color(0xFF1B211E),
+    surfaceContainerHigh = Color(0xFF252C28),
+    surfaceContainerHighest = Color(0xFF303733),
+    outline = Color(0xFF89938D),
+    outlineVariant = Color(0xFF3F4944),
 )
 
 private val ExpressiveShapes = Shapes(

@@ -97,7 +97,7 @@ data class LivmoUiState(
     val compatMode: Boolean = true,
     val autoSaveToGallery: Boolean = true,
     val themeMode: ThemeMode = ThemeMode.System,
-    val dynamicColor: Boolean = true,
+    val dynamicColor: Boolean = false,
     val appLanguage: AppLanguage = AppLanguage.System,
     val cacheSizeBytes: Long = 0L,
     val settingsMessage: String? = null,
@@ -204,6 +204,39 @@ class LivmoViewModel(application: Application) : AndroidViewModel(application) {
             state.copy(
                 galleryItems = state.galleryItems.map {
                     if (it.id == id) it.copy(selected = !it.selected) else it
+                }
+            )
+        }
+    }
+
+    fun setGalleryItemSelected(id: String, selected: Boolean) {
+        _uiState.update { state ->
+            state.copy(
+                galleryItems = state.galleryItems.map { item ->
+                    if (item.id == id && item.isConvertible && item.selected != selected) {
+                        item.copy(selected = selected)
+                    } else {
+                        item
+                    }
+                }
+            )
+        }
+    }
+
+    fun toggleSelectAllCurrentGallery() {
+        _uiState.update { state ->
+            val visibleIds = state.currentList
+                .filter { it.isConvertible && it.status != TaskStatus.Done }
+                .map { it.id }
+                .toSet()
+            if (visibleIds.isEmpty()) return@update state
+            val allSelected = state.galleryItems
+                .filter { it.id in visibleIds }
+                .all { it.selected }
+            val targetSelected = !allSelected
+            state.copy(
+                galleryItems = state.galleryItems.map { item ->
+                    if (item.id in visibleIds) item.copy(selected = targetSelected) else item
                 }
             )
         }

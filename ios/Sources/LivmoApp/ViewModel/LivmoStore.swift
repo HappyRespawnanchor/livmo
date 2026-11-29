@@ -304,6 +304,29 @@ final class LivmoStore: ObservableObject {
         selectedItemID = id
     }
 
+    func setGalleryItemSelected(_ id: String, selected: Bool) {
+        guard let idx = galleryItems.firstIndex(where: { $0.id == id }),
+              galleryItems[idx].isConvertible,
+              galleryItems[idx].selected != selected else { return }
+        galleryItems[idx].selected = selected
+    }
+
+    func toggleSelectAllCurrentGallery() {
+        let visibleIDs = Set(
+            currentList
+                .filter { $0.isConvertible && $0.status != .done }
+                .map(\.id)
+        )
+        guard !visibleIDs.isEmpty else { return }
+        let allSelected = galleryItems
+            .filter { visibleIDs.contains($0.id) }
+            .allSatisfy(\.selected)
+        let target = !allSelected
+        for idx in galleryItems.indices where visibleIDs.contains(galleryItems[idx].id) {
+            galleryItems[idx].selected = target
+        }
+    }
+
     func handleIncomingURL(_ url: URL) {
         if url.scheme?.lowercased() == "livmo",
            url.host?.lowercased() == "import",

@@ -33,6 +33,9 @@
     <string name="filter_all">All</string>
     <string name="filter_motion">Motion Photo</string>
     <string name="filter_live">Live Photo</string>
+    <string name="select_all">Select All</string>
+    <string name="deselect_all">Deselect All</string>
+    <string name="playback_tip_android">Note: Android galleries normally cannot play Apple Live Photos directly (they appear as still images). Convert them to Motion Photos first to play dynamically.</string>
 
     <string name="kind_motion">Motion Photo</string>
     <string name="kind_live">Live Photo</string>
