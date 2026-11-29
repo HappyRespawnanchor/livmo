@@ -76,6 +76,12 @@ enum L10n {
     static var filterLive: String { s("实况照片", "Live Photo") }
     static var selectAll: String { s("全选", "Select All") }
     static var deselectAll: String { s("取消全选", "Deselect All") }
+    static func gallerySelectionSummary(selected: Int, total: Int) -> String {
+        if selected == 0 {
+            return s("共 \(total) 张可转换 · 长按可滑动多选", "\(total) ready · Hold & drag to select")
+        }
+        return s("已选 \(selected) / \(total) 张", "\(selected) / \(total) selected")
+    }
     static var playbackTipIos: String {
         s(
             "提示：苹果“照片”无法直接播放安卓动态照片（显示为静态图属正常现象），转为实况照片后即可播放；若将实况照片转为安卓动态照片，在 iOS 上也只会显示静态图，传给安卓或专用工具即可动态播放。",

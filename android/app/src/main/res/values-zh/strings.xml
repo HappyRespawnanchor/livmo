@@ -35,6 +35,8 @@
     <string name="filter_live">实况照片</string>
     <string name="select_all">全选</string>
     <string name="deselect_all">取消全选</string>
+    <string name="gallery_selection_summary_zero">共 %1$d 张可转换 · 长按可滑动多选</string>
+    <string name="gallery_selection_summary_count">已选 %1$d / %2$d 张</string>
     <string name="playback_tip_android">提示：安卓系统相册通常无法直接播放未转换的苹果实况照片（显示为静态图属正常现象），转换为安卓动态照片后即可正常播放；导出给 iPhone 的实况图需用专业工具或隔空传输。</string>
 
     <string name="kind_motion">动态照片</string>

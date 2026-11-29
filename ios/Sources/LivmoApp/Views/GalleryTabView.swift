@@ -36,9 +36,16 @@ struct GalleryTabView: View {
                         partialAccessBanner
                     }
 
-                    HStack(spacing: 8) {
-                        filterChipsBar
-                        if !visibleConvertibleItems.isEmpty {
+                    filterChipsBar
+
+                    if !visibleConvertibleItems.isEmpty {
+                        let visibleSelectedCount = visibleConvertibleItems.filter(\.selected).count
+                        HStack(spacing: 8) {
+                            Text(L10n.gallerySelectionSummary(selected: visibleSelectedCount, total: visibleConvertibleItems.count))
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                            Spacer()
                             Button {
                                 store.toggleSelectAllCurrentGallery()
                             } label: {
@@ -46,10 +53,11 @@ struct GalleryTabView: View {
                                     allVisibleSelected ? L10n.deselectAll : L10n.selectAll,
                                     systemImage: allVisibleSelected ? "xmark.circle" : "checklist"
                                 )
-                                .font(.footnote.weight(.semibold))
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(Color.livmoAccent)
                                 .padding(.horizontal, 10)
-                                .padding(.vertical, 7)
-                                .livmoGlassSurface(cornerRadius: 999, interactive: true)
+                                .padding(.vertical, 5)
+                                .background(Color.livmoAccent.opacity(0.12), in: Capsule())
                             }
                             .buttonStyle(.plain)
                         }

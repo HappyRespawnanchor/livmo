@@ -697,30 +697,48 @@ private fun GalleryTabContent(
                         compact = false
                     )
                 }
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    GalleryFilterChipsRow(
-                        state = state,
-                        onFilterChanged = onFilterChanged,
-                        spacing = 8.dp,
-                        modifier = Modifier.weight(1f)
-                    )
-                    if (visibleConvertible.isNotEmpty()) {
-                        AssistChip(
-                            onClick = onToggleSelectAll,
-                            leadingIcon = {
-                                Icon(Icons.Rounded.DoneAll, contentDescription = null, modifier = Modifier.size(16.dp))
-                            },
-                            label = {
-                                Text(
-                                    stringResource(if (allVisibleSelected) R.string.deselect_all else R.string.select_all),
-                                    maxLines = 1
+                GalleryFilterChipsRow(
+                    state = state,
+                    onFilterChanged = onFilterChanged,
+                    spacing = 8.dp,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                if (visibleConvertible.isNotEmpty()) {
+                    val visibleSelectedCount = visibleConvertible.count { it.selected }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = if (visibleSelectedCount == 0) {
+                                stringResource(R.string.gallery_selection_summary_zero, visibleConvertible.size)
+                            } else {
+                                stringResource(
+                                    R.string.gallery_selection_summary_count,
+                                    visibleSelectedCount,
+                                    visibleConvertible.size
                                 )
-                            }
+                            },
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f).padding(end = 8.dp)
                         )
+                        TextButton(
+                            onClick = onToggleSelectAll,
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
+                            modifier = Modifier.height(30.dp)
+                        ) {
+                            Icon(Icons.Rounded.DoneAll, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text(
+                                stringResource(if (allVisibleSelected) R.string.deselect_all else R.string.select_all),
+                                style = MaterialTheme.typography.labelLarge,
+                                maxLines = 1
+                            )
+                        }
                     }
                 }
                 GalleryScanningBar(state = state)
