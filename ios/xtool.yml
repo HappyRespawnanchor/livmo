@@ -1,5 +1,5 @@
 version: 1
 bundleID: com.livmo.app
 product: LivmoApp
-infoPath: Info.plist
+infoPath: xtool-Info.plist
 iconPath: Sources/LivmoApp/Resources/Assets.xcassets/AppIcon.appiconset/AppIcon.png

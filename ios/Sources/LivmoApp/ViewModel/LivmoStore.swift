@@ -162,6 +162,15 @@ final class LivmoStore: ObservableObject {
 
     init() {
         updateGalleryAuthorizationState()
+        cleanupStaleWorkDirs()
+        if hasGalleryPermission {
+            ensurePhotoObserverRegistered()
+            scanGallery()
+        }
+    }
+
+    private func ensurePhotoObserverRegistered() {
+        guard photoObserver == nil else { return }
         let observer = PhotoLibraryObserver { [weak self] in
             guard let self else { return }
             self.updateGalleryAuthorizationState()
@@ -171,10 +180,6 @@ final class LivmoStore: ObservableObject {
         }
         photoObserver = observer
         PHPhotoLibrary.shared().register(observer)
-        cleanupStaleWorkDirs()
-        if hasGalleryPermission {
-            scanGallery()
-        }
     }
 
     deinit {
@@ -194,6 +199,7 @@ final class LivmoStore: ObservableObject {
         let wasGranted = hasGalleryPermission
         updateGalleryAuthorizationState()
         if hasGalleryPermission && (!wasGranted || galleryItems.isEmpty) {
+            ensurePhotoObserverRegistered()
             scanGallery()
         }
     }
@@ -211,6 +217,7 @@ final class LivmoStore: ObservableObject {
             isLimitedGalleryAccess = (status == .limited)
             isGalleryPermissionDenied = (status == .denied || status == .restricted)
             if granted {
+                ensurePhotoObserverRegistered()
                 scanGallery()
             }
         }
