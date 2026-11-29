@@ -1,0 +1,12 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/livmo-core",
+    "crates/livmo-cli",
+    "crates/livmo-ffi",
+]
+
+[workspace.package]
+edition = "2024"
+license = "MIT"
+version = "0.1.0"

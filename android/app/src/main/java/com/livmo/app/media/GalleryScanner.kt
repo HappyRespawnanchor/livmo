@@ -1,0 +1,421 @@
+package com.livmo.app.media
+
+import android.content.ContentUris
+import android.content.Context
+import android.net.Uri
+import android.provider.MediaStore
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
+import uniffi.livmo_ffi.FfiInspectReport
+import uniffi.livmo_ffi.FfiMediaKind
+import uniffi.livmo_ffi.inspectFile
+import java.io.File
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicInteger
+
+data class ScannedDynamicMedia(
+    val id: String,
+    val contentUri: Uri,
+    val filePath: String?,
+    val displayName: String,
+    val dateAdded: Long = 0L,
+    val report: FfiInspectReport,
+    val pairedVideoPath: String?,
+    val pairedVideoUri: Uri? = null,
+)
+
+private data class MediaStoreVideoRow(
+    val mediaId: Long,
+    val displayName: String,
+    val dataPath: String?,
+    val dateModified: Long,
+    val size: Long,
+    val stemKey: String,
+)
+
+private data class MediaStoreImageRow(
+    val mediaId: Long,
+    val displayName: String,
+    val dataPath: String?,
+    val dateAdded: Long,
+    val dateModified: Long,
+    val size: Long,
+    val stemKey: String,
+)
+
+/**
+ * Incrementally scans the device gallery via MediaStore + persistent index cache so large
+ * photo libraries only inspect newly added or modified files with bounded concurrency.
+ */
+object GalleryScanner {
+
+    private const val MIN_CANDIDATE_IMAGE_BYTES = 16_384L
+    private const val PARALLEL_WORKERS = 4
+    private const val PROGRESS_CHUNK_SIZE = 24
+    private const val CHECKPOINT_INTERVAL = 300
+
+    suspend fun scanIncremental(
+        context: Context,
+        tempCacheDir: File,
+        initialSnapshot: GalleryIndexSnapshot,
+        onProgress: (scannedNew: Int, totalNew: Int, totalFound: Int) -> Unit,
+        onPartialResults: (List<ScannedDynamicMedia>) -> Unit,
+    ): Pair<GalleryIndexSnapshot, List<ScannedDynamicMedia>> {
+        val resolver = context.contentResolver
+        if (!tempCacheDir.exists()) tempCacheDir.mkdirs()
+
+        // 1. Query .mov video candidates and diff against cached index
+        val videoMap = ConcurrentHashMap<Long, CachedVideoEntry>()
+        val pendingVideos = mutableListOf<MediaStoreVideoRow>()
+
+        val videoSelection =
+            "(${MediaStore.Video.Media.MIME_TYPE} = ? OR LOWER(${MediaStore.Video.Media.DISPLAY_NAME}) LIKE '%.mov') AND ${MediaStore.Video.Media.SIZE} > 0"
+        val videoProjection = arrayOf(
+            MediaStore.Video.Media._ID,
+            MediaStore.Video.Media.DISPLAY_NAME,
+            MediaStore.Video.Media.DATA,
+            MediaStore.Video.Media.DATE_MODIFIED,
+            MediaStore.Video.Media.SIZE,
+            MediaStore.MediaColumns.RELATIVE_PATH,
+        )
+
+        resolver.query(
+            MediaStore.Video.Media.EXTERNAL_CONTENT_URI,
+            videoProjection,
+            videoSelection,
+            arrayOf("video/quicktime"),
+            "${MediaStore.Video.Media.DATE_ADDED} DESC"
+        )?.use { cursor ->
+            val idCol = cursor.getColumnIndexOrThrow(MediaStore.Video.Media._ID)
+            val nameCol = cursor.getColumnIndexOrThrow(MediaStore.Video.Media.DISPLAY_NAME)
+            val dataCol = cursor.getColumnIndex(MediaStore.Video.Media.DATA)
+            val modCol = cursor.getColumnIndex(MediaStore.Video.Media.DATE_MODIFIED)
+            val sizeCol = cursor.getColumnIndex(MediaStore.Video.Media.SIZE)
+            val relCol = cursor.getColumnIndex(MediaStore.MediaColumns.RELATIVE_PATH)
+
+            while (cursor.moveToNext()) {
+                currentCoroutineContext().ensureActive()
+                val name = cursor.getString(nameCol) ?: continue
+                if (!name.lowercase().endsWith(".mov")) continue
+                val vidId = cursor.getLong(idCol)
+                val size = if (sizeCol >= 0) cursor.getLong(sizeCol) else 0L
+                val dateModified = if (modCol >= 0) cursor.getLong(modCol) else 0L
+                val dataPath = if (dataCol >= 0) cursor.getString(dataCol) else null
+                val relPath = if (relCol >= 0) cursor.getString(relCol) else null
+                val stemKey = computeStemKey(name, relPath, dataPath)
+
+                val cached = initialSnapshot.videos[vidId]
+                if (cached != null && cached.dateModified == dateModified && cached.size == size) {
+                    videoMap[vidId] = if (cached.stemKey == stemKey) cached else cached.copy(stemKey = stemKey)
+                } else {
+                    pendingVideos += MediaStoreVideoRow(
+                        mediaId = vidId,
+                        displayName = name,
+                        dataPath = dataPath,
+                        dateModified = dateModified,
+                        size = size,
+                        stemKey = stemKey,
+                    )
+                }
+            }
+        }
+
+        if (pendingVideos.isNotEmpty()) {
+            val semaphore = Semaphore(PARALLEL_WORKERS)
+            coroutineScope {
+                pendingVideos.chunked(PROGRESS_CHUNK_SIZE).forEach { chunk ->
+                    currentCoroutineContext().ensureActive()
+                    chunk.map { row ->
+                        async(Dispatchers.IO) {
+                            semaphore.withPermit {
+                                val uri = ContentUris.withAppendedId(
+                                    MediaStore.Video.Media.EXTERNAL_CONTENT_URI,
+                                    row.mediaId
+                                )
+                                val (readablePath, report) = inspectMediaSafely(
+                                    context = context,
+                                    uri = uri,
+                                    dataPath = row.dataPath,
+                                    displayName = row.displayName,
+                                    tempCacheDir = tempCacheDir,
+                                )
+                                videoMap[row.mediaId] = CachedVideoEntry(
+                                    mediaId = row.mediaId,
+                                    dateModified = row.dateModified,
+                                    size = row.size,
+                                    displayName = row.displayName,
+                                    filePath = readablePath,
+                                    stemKey = row.stemKey,
+                                    assetId = report?.assetId,
+                                )
+                            }
+                        }
+                    }.awaitAll()
+                }
+            }
+        }
+
+        // Quick lookup sets for counting Live Photo pairings as image chunks complete
+        val movStems = HashSet<String>(videoMap.size)
+        val movAssetIds = HashSet<String>(videoMap.size)
+        for (video in videoMap.values) {
+            if (video.stemKey.isNotEmpty()) movStems += video.stemKey
+            video.assetId?.lowercase()?.takeIf { it.isNotEmpty() }?.let { movAssetIds += it }
+        }
+
+        // 2. Query candidate image rows (excluding PNG/GIF/WebP/tiny thumbnails in SQL)
+        val imageMap = ConcurrentHashMap<Long, CachedImageEntry>()
+        val pendingImages = mutableListOf<MediaStoreImageRow>()
+        val dynamicCount = AtomicInteger(0)
+
+        val imageSelection =
+            "${MediaStore.Images.Media.MIME_TYPE} IN ('image/jpeg', 'image/jpg', 'image/heic', 'image/heif', 'image/avif') AND ${MediaStore.Images.Media.SIZE} >= $MIN_CANDIDATE_IMAGE_BYTES"
+        val imageProjection = arrayOf(
+            MediaStore.Images.Media._ID,
+            MediaStore.Images.Media.DISPLAY_NAME,
+            MediaStore.Images.Media.DATA,
+            MediaStore.Images.Media.DATE_ADDED,
+            MediaStore.Images.Media.DATE_MODIFIED,
+            MediaStore.Images.Media.SIZE,
+            MediaStore.MediaColumns.RELATIVE_PATH,
+        )
+
+        resolver.query(
+            MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+            imageProjection,
+            imageSelection,
+            null,
+            "${MediaStore.Images.Media.DATE_ADDED} DESC"
+        )?.use { cursor ->
+            val idCol = cursor.getColumnIndexOrThrow(MediaStore.Images.Media._ID)
+            val nameCol = cursor.getColumnIndexOrThrow(MediaStore.Images.Media.DISPLAY_NAME)
+            val dataCol = cursor.getColumnIndex(MediaStore.Images.Media.DATA)
+            val addedCol = cursor.getColumnIndex(MediaStore.Images.Media.DATE_ADDED)
+            val modCol = cursor.getColumnIndex(MediaStore.Images.Media.DATE_MODIFIED)
+            val sizeCol = cursor.getColumnIndex(MediaStore.Images.Media.SIZE)
+            val relCol = cursor.getColumnIndex(MediaStore.MediaColumns.RELATIVE_PATH)
+
+            while (cursor.moveToNext()) {
+                currentCoroutineContext().ensureActive()
+                val imgId = cursor.getLong(idCol)
+                val name = cursor.getString(nameCol) ?: "image_$imgId"
+                val dataPath = if (dataCol >= 0) cursor.getString(dataCol) else null
+                val dateAdded = if (addedCol >= 0) cursor.getLong(addedCol) else 0L
+                val dateModified = if (modCol >= 0) cursor.getLong(modCol) else 0L
+                val size = if (sizeCol >= 0) cursor.getLong(sizeCol) else 0L
+                val relPath = if (relCol >= 0) cursor.getString(relCol) else null
+                val stemKey = computeStemKey(name, relPath, dataPath)
+
+                val cached = initialSnapshot.images[imgId]
+                if (cached != null && cached.dateModified == dateModified && cached.size == size) {
+                    val entry = if (cached.stemKey == stemKey) cached else cached.copy(stemKey = stemKey)
+                    imageMap[imgId] = entry
+                    if (isDynamicEntry(entry, movStems, movAssetIds)) {
+                        dynamicCount.incrementAndGet()
+                    }
+                } else {
+                    pendingImages += MediaStoreImageRow(
+                        mediaId = imgId,
+                        displayName = name,
+                        dataPath = dataPath,
+                        dateAdded = dateAdded,
+                        dateModified = dateModified,
+                        size = size,
+                        stemKey = stemKey,
+                    )
+                }
+            }
+        }
+
+        val hadDeletions =
+            videoMap.keys != initialSnapshot.videos.keys || imageMap.keys != initialSnapshot.images.keys
+
+        // Fast path: nothing new/modified/deleted in MediaStore -> 0 file opens!
+        if (pendingVideos.isEmpty() && pendingImages.isEmpty() && !hadDeletions) {
+            val existingList = GalleryIndexCache.buildDynamicMediaList(initialSnapshot)
+            return initialSnapshot to existingList
+        }
+
+        // Fast path: only deletions or .mov index changes -> rebuild and save without re-inspecting images
+        if (pendingImages.isEmpty()) {
+            val updatedSnapshot = GalleryIndexSnapshot(
+                videos = HashMap(videoMap),
+                images = HashMap(imageMap),
+            )
+            GalleryIndexCache.save(context, updatedSnapshot)
+            val updatedList = GalleryIndexCache.buildDynamicMediaList(updatedSnapshot)
+            return updatedSnapshot to updatedList
+        }
+
+        // 3. Inspect new/modified images newest-first with bounded parallelism and progressive UI updates
+        val totalNew = pendingImages.size
+        var scannedNew = 0
+        var sinceLastCheckpoint = 0
+        val semaphore = Semaphore(PARALLEL_WORKERS)
+
+        coroutineScope {
+            pendingImages.chunked(PROGRESS_CHUNK_SIZE).forEachIndexed { chunkIdx, chunk ->
+                currentCoroutineContext().ensureActive()
+                val foundInChunk = chunk.map { row ->
+                    async(Dispatchers.IO) {
+                        semaphore.withPermit {
+                            val uri = ContentUris.withAppendedId(
+                                MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+                                row.mediaId
+                            )
+                            val (readablePath, report) = inspectMediaSafely(
+                                context = context,
+                                uri = uri,
+                                dataPath = row.dataPath,
+                                displayName = row.displayName,
+                                tempCacheDir = tempCacheDir,
+                            )
+                            val entry = if (report != null) {
+                                CachedImageEntry(
+                                    mediaId = row.mediaId,
+                                    dateAdded = row.dateAdded,
+                                    dateModified = row.dateModified,
+                                    size = row.size,
+                                    displayName = row.displayName,
+                                    filePath = readablePath,
+                                    stemKey = row.stemKey,
+                                    kindName = report.kind.name,
+                                    imageFormat = report.imageFormat,
+                                    motionVersion = report.motionVersion,
+                                    assetId = report.assetId,
+                                    videoOffset = report.videoOffset?.toLong(),
+                                    videoLength = report.videoLength?.toLong(),
+                                    presentationTimestampUs = report.presentationTimestampUs,
+                                    hasStillImageTime = report.hasStillImageTime,
+                                    fileSize = report.fileSize.toLong(),
+                                )
+                            } else {
+                                CachedImageEntry(
+                                    mediaId = row.mediaId,
+                                    dateAdded = row.dateAdded,
+                                    dateModified = row.dateModified,
+                                    size = row.size,
+                                    displayName = row.displayName,
+                                    filePath = readablePath,
+                                    stemKey = row.stemKey,
+                                    kindName = FfiMediaKind.STILL_IMAGE.name,
+                                    imageFormat = null,
+                                    motionVersion = null,
+                                    assetId = null,
+                                    videoOffset = null,
+                                    videoLength = null,
+                                    presentationTimestampUs = null,
+                                    hasStillImageTime = false,
+                                    fileSize = row.size,
+                                )
+                            }
+                            imageMap[row.mediaId] = entry
+                            if (isDynamicEntry(entry, movStems, movAssetIds)) {
+                                dynamicCount.incrementAndGet()
+                                true
+                            } else {
+                                false
+                            }
+                        }
+                    }
+                }.awaitAll()
+
+                scannedNew += chunk.size
+                sinceLastCheckpoint += chunk.size
+                val foundCount = dynamicCount.get()
+                onProgress(scannedNew, totalNew, foundCount)
+
+                if (foundInChunk.any { it } || chunkIdx == 0) {
+                    val partialSnapshot = GalleryIndexSnapshot(
+                        videos = HashMap(videoMap),
+                        images = HashMap(imageMap),
+                    )
+                    onPartialResults(GalleryIndexCache.buildDynamicMediaList(partialSnapshot))
+                }
+
+                if (sinceLastCheckpoint >= CHECKPOINT_INTERVAL) {
+                    sinceLastCheckpoint = 0
+                    val checkpointSnapshot = GalleryIndexSnapshot(
+                        videos = HashMap(videoMap),
+                        images = HashMap(imageMap),
+                    )
+                    GalleryIndexCache.save(context, checkpointSnapshot)
+                }
+            }
+        }
+
+        val finalSnapshot = GalleryIndexSnapshot(
+            videos = HashMap(videoMap),
+            images = HashMap(imageMap),
+        )
+        GalleryIndexCache.save(context, finalSnapshot)
+        val finalList = GalleryIndexCache.buildDynamicMediaList(finalSnapshot)
+        return finalSnapshot to finalList
+    }
+
+    private fun isDynamicEntry(
+        entry: CachedImageEntry,
+        movStems: Set<String>,
+        movAssetIds: Set<String>,
+    ): Boolean {
+        return when (entry.kindName) {
+            FfiMediaKind.MOTION_PHOTO.name -> true
+            FfiMediaKind.LIVE_PHOTO_IMAGE.name, FfiMediaKind.STILL_IMAGE.name -> {
+                val aid = entry.assetId?.lowercase()
+                (!aid.isNullOrEmpty() && movAssetIds.contains(aid)) ||
+                    (entry.stemKey.isNotEmpty() && movStems.contains(entry.stemKey))
+            }
+            else -> false
+        }
+    }
+
+    private fun computeStemKey(
+        displayName: String,
+        relativePath: String?,
+        dataPath: String?,
+    ): String {
+        val dirKey = when {
+            !relativePath.isNullOrBlank() -> relativePath.trimEnd('/').lowercase()
+            !dataPath.isNullOrBlank() -> File(dataPath).parentFile?.absolutePath.orEmpty().trimEnd('/').lowercase()
+            else -> ""
+        }
+        val stem = displayName.substringBeforeLast('.').lowercase()
+        return "$dirKey::$stem"
+    }
+
+    private fun inspectMediaSafely(
+        context: Context,
+        uri: Uri,
+        dataPath: String?,
+        displayName: String,
+        tempCacheDir: File,
+    ): Pair<String?, FfiInspectReport?> {
+        if (!dataPath.isNullOrBlank() && File(dataPath).canRead()) {
+            val report = runCatching { inspectFile(dataPath) }.getOrNull()
+            return dataPath to report
+        }
+
+        var tempFile: File? = null
+        return try {
+            val ext = displayName.substringAfterLast('.', "").takeIf { it.isNotEmpty() }?.let { ".$it" }.orEmpty()
+            tempFile = File.createTempFile("scan_", ext, tempCacheDir)
+            context.contentResolver.openInputStream(uri)?.use { input ->
+                tempFile.outputStream().use { output ->
+                    input.copyTo(output)
+                }
+            } ?: return null to null
+            val report = runCatching { inspectFile(tempFile.absolutePath) }.getOrNull()
+            null to report
+        } catch (_: Throwable) {
+            null to null
+        } finally {
+            tempFile?.delete()
+        }
+    }
+}

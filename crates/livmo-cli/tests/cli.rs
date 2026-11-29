@@ -1,0 +1,257 @@
+use std::fs;
+use std::path::PathBuf;
+use std::process::Command;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use livmo_core::isobmff::{make_box, make_full_box};
+use livmo_core::xmp::build_motion_photo_xmp;
+use livmo_core::{MediaKind, inspect_path};
+
+fn temp_dir(name: &str) -> PathBuf {
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let dir = std::env::temp_dir().join(format!("livmo_cli_test_{name}_{}_{nanos}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+fn sample_motion_photo() -> Vec<u8> {
+    let mut ftyp_p = b"isom".to_vec();
+    ftyp_p.extend_from_slice(&512u32.to_be_bytes());
+    ftyp_p.extend_from_slice(b"isommp41");
+    let ftyp = make_box(*b"ftyp", &ftyp_p);
+    let sample = b"CLI_TEST_VIDEO_PAYLOAD_123456789";
+    let mdat = make_box(*b"mdat", sample);
+    let offset = (ftyp.len() + 8) as u32;
+
+    let mut mvhd_p = vec![0u8; 100];
+    mvhd_p[12..16].copy_from_slice(&1000u32.to_be_bytes());
+    mvhd_p[16..20].copy_from_slice(&1000u32.to_be_bytes());
+    mvhd_p[96..100].copy_from_slice(&2u32.to_be_bytes());
+    let mvhd = make_box(*b"mvhd", &mvhd_p);
+
+    let mut tkhd_p = vec![0u8; 80];
+    tkhd_p[8..12].copy_from_slice(&1u32.to_be_bytes());
+    tkhd_p[16..20].copy_from_slice(&1000u32.to_be_bytes());
+    let tkhd = make_full_box(*b"tkhd", 0, 0x0F, &tkhd_p);
+
+    let mut mdhd_p = vec![0u8; 20];
+    mdhd_p[8..12].copy_from_slice(&1000u32.to_be_bytes());
+    mdhd_p[12..16].copy_from_slice(&1000u32.to_be_bytes());
+    let mdhd = make_full_box(*b"mdhd", 0, 0, &mdhd_p);
+
+    let mut hdlr_p = vec![0u8; 21];
+    hdlr_p[4..8].copy_from_slice(b"vide");
+    let hdlr = make_full_box(*b"hdlr", 0, 0, &hdlr_p);
+
+    let mut stsd_p = vec![0u8; 4];
+    stsd_p[0..4].copy_from_slice(&1u32.to_be_bytes());
+    stsd_p.extend_from_slice(&make_box(*b"avc1", &[0u8; 78]));
+    let stsd = make_full_box(*b"stsd", 0, 0, &stsd_p);
+
+    let stts = make_full_box(*b"stts", 0, 0, &[0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 3, 0xE8]);
+    let stsc = make_full_box(*b"stsc", 0, 0, &[0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1]);
+    let mut stsz_p = Vec::new();
+    stsz_p.extend_from_slice(&(sample.len() as u32).to_be_bytes());
+    stsz_p.extend_from_slice(&1u32.to_be_bytes());
+    let stsz = make_full_box(*b"stsz", 0, 0, &stsz_p);
+    let mut stco_p = vec![0, 0, 0, 1];
+    stco_p.extend_from_slice(&offset.to_be_bytes());
+    let stco = make_full_box(*b"stco", 0, 0, &stco_p);
+
+    let stbl = make_box(*b"stbl", &[stsd, stts, stsc, stsz, stco].concat());
+    let vmhd = make_full_box(*b"vmhd", 0, 1, &[0u8; 8]);
+    let minf = make_box(*b"minf", &[vmhd, stbl].concat());
+    let mdia = make_box(*b"mdia", &[mdhd, hdlr, minf].concat());
+    let trak = make_box(*b"trak", &[tkhd, mdia].concat());
+    let moov = make_box(*b"moov", &[mvhd, trak].concat());
+    let mp4 = [ftyp, mdat, moov].concat();
+
+    let xmp = build_motion_photo_xmp("image/jpeg", mp4.len() as u64, 0);
+    let mut xmp_seg = b"http://ns.adobe.com/xap/1.0/\0".to_vec();
+    xmp_seg.extend_from_slice(xmp.as_bytes());
+
+    let mut jpg = vec![0xFF, 0xD8, 0xFF, 0xE1];
+    jpg.extend_from_slice(&((xmp_seg.len() + 2) as u16).to_be_bytes());
+    jpg.extend_from_slice(&xmp_seg);
+    jpg.extend_from_slice(&[0xFF, 0xDA, 0x00, 0x08, 0x01, 0x01, 0x00, 0x00, 0x3F, 0x00, 0x11, 0xFF, 0xD9]);
+    jpg.extend_from_slice(&mp4);
+    jpg
+}
+
+#[test]
+fn cli_end_to_end_inspect_to_live_to_motion_convert_and_flags() {
+    let bin = env!("CARGO_BIN_EXE_livmo");
+    let dir = temp_dir("e2e");
+    let input_dir = dir.join("inputs");
+    fs::create_dir_all(input_dir.join(".git")).unwrap();
+    fs::write(input_dir.join(".git/HEAD"), b"ref: refs/heads/main\n").unwrap();
+    fs::write(input_dir.join("note.txt"), b"plain text").unwrap();
+
+    let input = input_dir.join("clip.jpg");
+    fs::write(&input, sample_motion_photo()).unwrap();
+
+    // 1. inspect directory --json (skips hidden .git directory)
+    let out = Command::new(bin)
+        .args(["inspect", input_dir.to_str().unwrap(), "--json"])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(stdout.contains("\"kind\": \"motion_photo\""));
+    assert!(!stdout.contains(".git/HEAD"));
+
+    // 2. to-live with explicit --asset-id
+    let live_dir = dir.join("live");
+    let custom_uuid = "12345678-1234-4234-8234-1234567890AB";
+    let out = Command::new(bin)
+        .args([
+            "to-live",
+            input.to_str().unwrap(),
+            "-o",
+            live_dir.to_str().unwrap(),
+            "--asset-id",
+            custom_uuid,
+        ])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    let live_jpg = live_dir.join("clip.jpg");
+    let live_mov = live_dir.join("clip.mov");
+    assert_eq!(
+        inspect_path(&live_jpg).unwrap().asset_id.as_deref(),
+        Some(custom_uuid)
+    );
+    assert_eq!(
+        inspect_path(&live_mov).unwrap().asset_id.as_deref(),
+        Some(custom_uuid)
+    );
+
+    // 3. --overwrite guard rejects without --overwrite, succeeds with --overwrite
+    let fail_no_overwrite = Command::new(bin)
+        .args(["to-live", input.to_str().unwrap(), "-o", live_dir.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(!fail_no_overwrite.status.success());
+
+    let ok_overwrite = Command::new(bin)
+        .args([
+            "to-live",
+            input.to_str().unwrap(),
+            "-o",
+            live_dir.to_str().unwrap(),
+            "--overwrite",
+            "--asset-id",
+            custom_uuid,
+        ])
+        .output()
+        .unwrap();
+    assert!(ok_overwrite.status.success());
+
+    // 4. to-motion with --video across different filenames
+    let renamed_mov = live_dir.join("different_name.mov");
+    fs::rename(&live_mov, &renamed_mov).unwrap();
+
+    let motion_dir = dir.join("motion");
+    let out = Command::new(bin)
+        .args([
+            "to-motion",
+            live_jpg.to_str().unwrap(),
+            "--video",
+            renamed_mov.to_str().unwrap(),
+            "-o",
+            motion_dir.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(
+        inspect_path(&motion_dir.join("clip.jpg")).unwrap().kind,
+        MediaKind::MotionPhoto
+    );
+
+    // 5. convert on directory containing mismatched-stem UUID pair + plain note.txt
+    fs::write(live_dir.join("ignored.txt"), b"ignore me").unwrap();
+    let auto_dir = dir.join("auto");
+    let out = Command::new(bin)
+        .args(["convert", live_dir.to_str().unwrap(), "-o", auto_dir.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(
+        inspect_path(&auto_dir.join("clip.jpg")).unwrap().kind,
+        MediaKind::MotionPhoto
+    );
+
+    // 6. Shorthand default convert without subcommand + `-y` overwrite + `-q` quiet
+    let out_short = Command::new(bin)
+        .args([live_dir.to_str().unwrap(), "-o", auto_dir.to_str().unwrap(), "-y", "-q"])
+        .output()
+        .unwrap();
+    assert!(out_short.status.success(), "stderr: {}", String::from_utf8_lossy(&out_short.stderr));
+    assert!(out_short.stdout.is_empty());
+    assert_eq!(
+        inspect_path(&auto_dir.join("clip.jpg")).unwrap().kind,
+        MediaKind::MotionPhoto
+    );
+
+    // 7. --help localization: English under LC_ALL=C, Chinese under LC_ALL=zh_CN.UTF-8
+    let help_en = Command::new(bin)
+        .env("LC_ALL", "C")
+        .env_remove("LIVMO_LANG")
+        .arg("--help")
+        .output()
+        .unwrap();
+    assert!(help_en.status.success());
+    let help_en_txt = String::from_utf8_lossy(&help_en.stdout);
+    assert!(help_en_txt.contains("Usage:"));
+    assert!(help_en_txt.contains("Commands:"));
+    assert!(help_en_txt.contains("-y, --overwrite"));
+    assert!(help_en_txt.contains("-c, --compat"));
+    assert!(help_en_txt.contains("Examples:"));
+
+    let help_zh = Command::new(bin)
+        .env("LC_ALL", "zh_CN.UTF-8")
+        .env_remove("LIVMO_LANG")
+        .arg("--help")
+        .output()
+        .unwrap();
+    assert!(help_zh.status.success());
+    let help_zh_txt = String::from_utf8_lossy(&help_zh.stdout);
+    assert!(help_zh_txt.contains("用法:"));
+    assert!(help_zh_txt.contains("子命令:"));
+    assert!(help_zh_txt.contains("示例:"));
+    assert!(help_zh_txt.contains("覆盖已存在的输出文件"));
+    assert!(help_zh_txt.contains("兼容模式"));
+
+    let sub_help_zh = Command::new(bin)
+        .env("LC_ALL", "zh_CN.UTF-8")
+        .env_remove("LIVMO_LANG")
+        .args(["to-live", "--help"])
+        .output()
+        .unwrap();
+    assert!(sub_help_zh.status.success());
+    let sub_help_zh_txt = String::from_utf8_lossy(&sub_help_zh.stdout);
+    assert!(sub_help_zh_txt.contains("用法:"));
+    assert!(sub_help_zh_txt.contains("覆盖已存在的输出文件"));
+
+    // 8. Liberal version invocations (-v, -V, --ver, --version, version, ver) while --help stays clean
+    for arg in ["-v", "-V", "--ver", "--version", "version", "ver"] {
+        let v_out = Command::new(bin).arg(arg).output().unwrap();
+        assert!(v_out.status.success(), "failed for arg {arg}");
+        let v_txt = String::from_utf8_lossy(&v_out.stdout);
+        assert!(
+            v_txt.trim() == format!("livmo {}", env!("CARGO_PKG_VERSION")),
+            "unexpected output for {arg}: {v_txt}"
+        );
+    }
+    assert!(!help_en_txt.contains("--ver,"));
+    assert!(!help_en_txt.contains("[aliases:"));
+    assert!(!help_zh_txt.contains("--ver,"));
+    assert!(!help_zh_txt.contains("[aliases:"));
+    assert!(!help_zh_txt.contains("-v,"));
+
+    let _ = fs::remove_dir_all(&dir);
+}

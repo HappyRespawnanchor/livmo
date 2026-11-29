@@ -1,0 +1,63 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="512"
+    android:viewportHeight="512">
+    <group
+        android:pivotX="256"
+        android:pivotY="256"
+        android:scaleX="0.78"
+        android:scaleY="0.78">
+
+        <!-- Top orbital arrow -->
+        <path
+            android:pathData="M 135,171 A 148,148 0 0,1 393,200"
+            android:strokeWidth="20"
+            android:strokeColor="#FF000000"
+            android:strokeLineCap="round" />
+        <path
+            android:pathData="M 363,184 L 393,200 L 404,168"
+            android:strokeWidth="20"
+            android:strokeColor="#FF000000"
+            android:strokeLineCap="round"
+            android:strokeLineJoin="round" />
+
+        <!-- Bottom orbital arrow (180-deg symmetry) -->
+        <group
+            android:pivotX="256"
+            android:pivotY="256"
+            android:rotation="180">
+            <path
+                android:pathData="M 135,171 A 148,148 0 0,1 393,200"
+                android:strokeWidth="20"
+                android:strokeColor="#FF000000"
+                android:strokeLineCap="round" />
+            <path
+                android:pathData="M 363,184 L 393,200 L 404,168"
+                android:strokeWidth="20"
+                android:strokeColor="#FF000000"
+                android:strokeLineCap="round"
+                android:strokeLineJoin="round" />
+        </group>
+
+        <!-- Outlined rounded photo frame for themed monochrome icon -->
+        <path
+            android:pathData="M 214,180 H 298 A 34,34 0 0,1 332,214 V 298 A 34,34 0 0,1 298,332 H 214 A 34,34 0 0,1 180,298 V 214 A 34,34 0 0,1 214,180 Z"
+            android:strokeWidth="14"
+            android:strokeColor="#FF000000" />
+
+        <!-- Sun dot -->
+        <path
+            android:pathData="M 272,224 A 14,14 0 1,0 300,224 A 14,14 0 1,0 272,224 Z"
+            android:fillColor="#FF000000" />
+
+        <!-- Mountain ridge -->
+        <path
+            android:pathData="M 209,292 L 240,255 C 244,250 251,250 255,255 L 270,273 L 281,261 C 285,257 291,257 295,262 L 303,272"
+            android:strokeWidth="14"
+            android:strokeColor="#FF000000"
+            android:strokeLineCap="round"
+            android:strokeLineJoin="round" />
+    </group>
+</vector>

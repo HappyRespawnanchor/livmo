@@ -1,0 +1,290 @@
+#if canImport(LivmoFFI)
+import LivmoFFI
+#endif
+import SwiftUI
+
+struct LivmoRootView: View {
+    @EnvironmentObject private var store: LivmoStore
+    @Environment(\.horizontalSizeClass) private var sizeClass
+    @State private var showSettings = false
+    @State private var showMobileInspector = false
+
+    var body: some View {
+        Group {
+            if sizeClass == .regular {
+                NavigationSplitView {
+                    List(selection: Binding(
+                        get: { store.activeTab },
+                        set: { if let v = $0 { store.activeTab = v } }
+                    )) {
+                        Label(L10n.tabImport, systemImage: "square.and.arrow.down")
+                            .tag(AppTab.import)
+                        Label(L10n.tabGallery, systemImage: "photo.on.rectangle.angled")
+                            .tag(AppTab.gallery)
+                    }
+                    .navigationTitle(L10n.appName)
+                } detail: {
+                    tabDetailStack(isRegularWidth: true)
+                }
+            } else {
+                TabView(selection: $store.activeTab) {
+                    tabDetailStack(isRegularWidth: false)
+                        .tabItem {
+                            Label(L10n.tabImport, systemImage: "square.and.arrow.down")
+                        }
+                        .tag(AppTab.import)
+
+                    tabDetailStack(isRegularWidth: false)
+                        .tabItem {
+                            Label(L10n.tabGallery, systemImage: "photo.on.rectangle.angled")
+                        }
+                        .tag(AppTab.gallery)
+                }
+            }
+        }
+        .tint(Color("AccentColor"))
+        .preferredColorScheme(store.preferredColorScheme)
+        .sheet(isPresented: $showSettings) {
+            SettingsView()
+                .environmentObject(store)
+        }
+        .sheet(isPresented: $showMobileInspector) {
+            InspectorSheetView(item: store.selectedItem)
+        }
+    }
+
+    @ViewBuilder
+    private func tabDetailStack(isRegularWidth: Bool) -> some View {
+        NavigationStack {
+            Group {
+                if store.activeTab == .import {
+                    ImportTabView(
+                        isRegularWidth: isRegularWidth,
+                        onOpenSettings: openSettings,
+                        onInspectMobile: { showMobileInspector = true }
+                    )
+                } else {
+                    GalleryTabView(
+                        isRegularWidth: isRegularWidth,
+                        onOpenSettings: openSettings,
+                        onInspectMobile: { showMobileInspector = true }
+                    )
+                }
+            }
+            .navigationTitle(store.activeTab == .import ? L10n.tabImport : L10n.tabGallery)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    HStack(spacing: 8) {
+                        Image(systemName: "photo.circle.fill")
+                            .foregroundStyle(Color("AccentColor"))
+                        Text(L10n.appName)
+                            .font(.headline)
+                    }
+                }
+                ToolbarItemGroup(placement: .topBarTrailing) {
+                    if store.activeTab == .import && store.importItems.contains(where: { $0.status == .done }) {
+                        Button(L10n.clearDone) {
+                            store.clearCompletedImports()
+                        }
+                    }
+                    Button {
+                        openSettings()
+                    } label: {
+                        Image(systemName: "gearshape")
+                    }
+                    .accessibilityLabel(L10n.settingsTitle)
+                }
+            }
+        }
+    }
+
+    private func openSettings() {
+        store.settingsMessage = nil
+        store.refreshCacheSize()
+        showSettings = true
+    }
+}
+
+struct ActiveSettingsStrip: View {
+    @EnvironmentObject private var store: LivmoStore
+    let onTap: () -> Void
+
+    var body: some View {
+        VStack(spacing: 8) {
+            Button(action: onTap) {
+                HStack(spacing: 10) {
+                    Image(systemName: "slider.horizontal.3")
+                        .foregroundStyle(Color("AccentColor"))
+                    let modeText = store.compatMode ? L10n.activeModeCompat : L10n.activeModeLossless
+                    let saveText = store.autoSaveToGallery ? L10n.activeSaveOn : L10n.activeSaveOff
+                    Text("\(modeText) · \(saveText)")
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
+                    Spacer()
+                    Image(systemName: "chevron.right")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 10)
+                .livmoGlassSurface(cornerRadius: 14)
+            }
+            .buttonStyle(.plain)
+
+            if let banner = store.statusBanner {
+                HStack {
+                    Image(systemName: "checkmark.circle.fill")
+                        .foregroundStyle(Color("AccentColor"))
+                    Text(banner)
+                        .font(.footnote.weight(.medium))
+                    Spacer()
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 9)
+                .background(Color("AccentColor").opacity(0.12), in: RoundedRectangle(cornerRadius: 12))
+            }
+        }
+    }
+}
+
+struct InspectorPaneView: View {
+    let item: MediaTaskItem?
+
+    var body: some View {
+        if let item {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    Text(item.displayName)
+                        .font(.title3.bold())
+                    HStack(spacing: 8) {
+                        TagBadge(text: friendlyKindLabel(item))
+                        if let fmt = item.imageFormat {
+                            TagBadge(text: fmt.uppercased())
+                        }
+                    }
+
+                    Divider()
+
+                    MetaRowView(label: L10n.s("文件大小", "File Size"), value: formatByteCount(item.fileSize))
+                    if let videoLen = item.videoLength {
+                        MetaRowView(label: L10n.s("内嵌视频大小", "Embedded Video"), value: formatByteCount(videoLen))
+                    }
+                    if let pts = item.presentationTimestampUs {
+                        MetaRowView(label: L10n.s("封面时间点", "Cover Frame"), value: "\(pts / 1000) ms")
+                    }
+                    if let paired = item.pairedVideoURL {
+                        MetaRowView(label: L10n.s("配对视频", "Paired Video"), value: paired.lastPathComponent)
+                    }
+                    if let msg = item.message {
+                        MetaRowView(label: L10n.s("状态说明", "Status"), value: msg)
+                    }
+
+                    if !item.outputURLs.isEmpty {
+                        Divider()
+                        Text(L10n.s("转换结果", "Output Files"))
+                            .font(.headline)
+                        ForEach(item.outputURLs, id: \.path) { url in
+                            Text("• \(url.lastPathComponent)")
+                                .font(.subheadline)
+                                .foregroundStyle(Color("AccentColor"))
+                        }
+                        ShareLink(items: item.outputURLs) {
+                            Label(L10n.shareOutput, systemImage: "square.and.arrow.up")
+                                .frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(.borderedProminent)
+                    }
+                }
+                .padding(20)
+            }
+        } else {
+            VStack(spacing: 10) {
+                Image(systemName: "doc.text.magnifyingglass")
+                    .font(.largeTitle)
+                    .foregroundStyle(.secondary)
+                Text(L10n.inspectorEmpty)
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .padding(24)
+        }
+    }
+
+    private func friendlyKindLabel(_ item: MediaTaskItem) -> String {
+        if item.isMotionPhoto { return L10n.kindMotion }
+        if item.isLivePhoto { return L10n.kindLive }
+        if item.kind == .livePhotoVideo || item.kind == .video { return L10n.kindVideo }
+        return L10n.kindStill
+    }
+}
+
+struct InspectorSheetView: View {
+    let item: MediaTaskItem?
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            InspectorPaneView(item: item)
+                .navigationTitle(L10n.s("文件详情", "Details"))
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button(L10n.s("关闭", "Done")) { dismiss() }
+                    }
+                }
+        }
+    }
+}
+
+private struct TagBadge: View {
+    let text: String
+    var body: some View {
+        Text(text)
+            .font(.caption.weight(.semibold))
+            .padding(.horizontal, 10)
+            .padding(.vertical, 5)
+            .background(Color("AccentColor").opacity(0.14), in: Capsule())
+            .foregroundStyle(Color("AccentColor"))
+    }
+}
+
+private struct MetaRowView: View {
+    let label: String
+    let value: String
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(label)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            Text(value)
+                .font(.subheadline.weight(.medium))
+        }
+    }
+}
+
+func formatByteCount(_ bytes: UInt64) -> String {
+    let kb = Double(bytes) / 1024.0
+    if kb >= 1024.0 {
+        return String(format: "%.2f MB", kb / 1024.0)
+    }
+    return "\(bytes / 1024) KB"
+}
+
+extension View {
+    @ViewBuilder
+    func livmoGlassSurface(cornerRadius: CGFloat = 16) -> some View {
+        #if compiler(>=6.2)
+        if #available(iOS 26.0, *) {
+            self.glassEffect(.regular, in: RoundedRectangle(cornerRadius: cornerRadius))
+        } else {
+            self.background(.regularMaterial, in: RoundedRectangle(cornerRadius: cornerRadius))
+        }
+        #else
+        self.background(.regularMaterial, in: RoundedRectangle(cornerRadius: cornerRadius))
+        #endif
+    }
+}

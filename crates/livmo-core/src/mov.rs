@@ -1,0 +1,781 @@
+use crate::error::LivmoError;
+use crate::isobmff::{
+    BoxSlice, iter_boxes, iter_top_level_boxes_allowing_trailer, make_box, make_full_box,
+    patch_moov_chunk_offsets,
+};
+
+const KEY_CONTENT_IDENTIFIER: &[u8] = b"com.apple.quicktime.content.identifier";
+const KEY_STILL_IMAGE_TIME: &[u8] = b"com.apple.quicktime.still-image-time";
+
+/// 9-byte `mebx` timed metadata sample: size(9) + local_key_id(1) + SInt8(0).
+const STILL_IMAGE_SAMPLE_BYTES: [u8; 9] = [0, 0, 0, 9, 0, 0, 0, 1, 0];
+
+/// Metadata inspected from a `.mov` / `.mp4` container.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MovMetadata {
+    pub content_identifier: Option<String>,
+    pub has_still_image_time: bool,
+    pub still_image_time_us: Option<i64>,
+    pub has_lpcm_audio: bool,
+    pub duration_us: Option<i64>,
+    pub is_quicktime: bool,
+}
+
+/// Inspect a QuickTime `.mov` or `.mp4` buffer for Live Photo metadata.
+pub fn inspect_mov(data: &[u8]) -> Result<MovMetadata, LivmoError> {
+    let top_boxes = iter_top_level_boxes_allowing_trailer(data)?;
+    let ftyp = top_boxes
+        .iter()
+        .find(|b| &b.box_type == b"ftyp")
+        .ok_or_else(|| LivmoError::InvalidIsobmff("missing ftyp box".into()))?;
+    let ftyp_payload = ftyp.payload(data);
+    let is_quicktime = ftyp_payload.len() >= 4 && &ftyp_payload[0..4] == b"qt  ";
+
+    let moov = top_boxes
+        .iter()
+        .find(|b| &b.box_type == b"moov")
+        .ok_or_else(|| LivmoError::InvalidIsobmff("missing moov box".into()))?;
+    let moov_payload = moov.payload(data);
+    let moov_children = iter_boxes(moov_payload)?;
+
+    let mvhd_info = moov_children
+        .iter()
+        .find(|b| &b.box_type == b"mvhd")
+        .and_then(|b| parse_mvhd(b.payload(moov_payload)).ok());
+
+    let duration_us = mvhd_info.and_then(|m| {
+        if m.timescale == 0 {
+            None
+        } else {
+            Some(((m.duration as u128 * 1_000_000) / m.timescale as u128) as i64)
+        }
+    });
+
+    let mut content_identifier = None;
+    for meta_box in moov_children.iter().filter(|b| &b.box_type == b"meta") {
+        if let Some(id) = parse_meta_content_id(meta_box.payload(moov_payload)) {
+            content_identifier = Some(id);
+            break;
+        }
+    }
+
+    let mut has_still_image_time = false;
+    let mut still_image_time_us = None;
+    let mut has_lpcm_audio = false;
+    let movie_ts = mvhd_info.map(|m| m.timescale).unwrap_or(600);
+    for trak in moov_children.iter().filter(|b| &b.box_type == b"trak") {
+        let tp = trak.payload(moov_payload);
+        if trak_has_still_image_time(tp) {
+            has_still_image_time = true;
+            still_image_time_us = extract_still_image_time_us(tp, movie_ts);
+        }
+        if trak_has_lpcm_audio(tp) {
+            has_lpcm_audio = true;
+        }
+    }
+
+    Ok(MovMetadata {
+        content_identifier,
+        has_still_image_time,
+        still_image_time_us,
+        has_lpcm_audio,
+        duration_us,
+        is_quicktime,
+    })
+}
+
+/// Losslessly remux an MP4 byte slice into an Apple Live Photo QuickTime `.mov`.
+pub fn mp4_to_live_mov(
+    mp4_data: &[u8],
+    asset_id: &str,
+    still_image_time_us: i64,
+) -> Result<Vec<u8>, LivmoError> {
+    let top_boxes = iter_top_level_boxes_allowing_trailer(mp4_data)?;
+    let moov_box = top_boxes
+        .iter()
+        .find(|b| &b.box_type == b"moov")
+        .ok_or_else(|| LivmoError::InvalidIsobmff("missing moov box in MP4".into()))?;
+    let mdat_box = top_boxes
+        .iter()
+        .find(|b| &b.box_type == b"mdat")
+        .ok_or_else(|| LivmoError::InvalidIsobmff("missing mdat box in MP4".into()))?;
+
+    let ftyp_box = build_quicktime_ftyp();
+    let old_mdat_payload = mdat_box.payload(mp4_data);
+
+    let mut new_mdat_payload =
+        Vec::with_capacity(old_mdat_payload.len() + STILL_IMAGE_SAMPLE_BYTES.len());
+    new_mdat_payload.extend_from_slice(old_mdat_payload);
+    new_mdat_payload.extend_from_slice(&STILL_IMAGE_SAMPLE_BYTES);
+    let new_mdat_box = make_box(*b"mdat", &new_mdat_payload);
+
+    let new_mdat_header_size = if new_mdat_payload.len() + 8 > u32::MAX as usize {
+        16
+    } else {
+        8
+    };
+    let old_mdat_payload_start = mdat_box.start + mdat_box.header_size;
+    let new_mdat_payload_start = ftyp_box.len() + new_mdat_header_size;
+    let delta = (new_mdat_payload_start as i64) - (old_mdat_payload_start as i64);
+    let still_sample_offset = (new_mdat_payload_start + old_mdat_payload.len()) as u64;
+
+    // Patch existing moov chunk offsets, bump mvhd next_track_ID, and replace moov/meta.
+    let moov_payload = moov_box.payload(mp4_data);
+    let shifted_moov = patch_moov_chunk_offsets(moov_payload, delta)?;
+    let moov_children = iter_boxes(&shifted_moov)?;
+
+    let mvhd_box = moov_children
+        .iter()
+        .find(|b| &b.box_type == b"mvhd")
+        .ok_or_else(|| LivmoError::InvalidIsobmff("missing mvhd box".into()))?;
+    let mvhd_info = parse_mvhd(mvhd_box.payload(&shifted_moov))?;
+    let new_track_id = mvhd_info.next_track_id.max(1);
+    let updated_mvhd = bump_mvhd_next_track_id(mvhd_box.payload(&shifted_moov), new_track_id + 1)?;
+
+    let mut new_moov_children = Vec::with_capacity(shifted_moov.len() + 1024);
+    for child in &moov_children {
+        match &child.box_type {
+            b"mvhd" => new_moov_children.extend_from_slice(&updated_mvhd),
+            b"meta" => {} // Replaced cleanly below.
+            b"trak" => {
+                // Keep only audio/video tracks (drop Android `mett`/`meta` tracks).
+                if is_playable_av_trak(child.payload(&shifted_moov)) {
+                    new_moov_children.extend_from_slice(child.raw(&shifted_moov));
+                }
+            }
+            _ => new_moov_children.extend_from_slice(child.raw(&shifted_moov)),
+        }
+    }
+
+    // Add QuickTime moov/meta (plain container box) with content.identifier.
+    new_moov_children.extend_from_slice(&build_quicktime_moov_meta(asset_id));
+
+    // Synthesize still-image-time timed metadata track.
+    let still_trak = build_still_image_time_trak(
+        new_track_id,
+        mvhd_info.timescale,
+        mvhd_info.duration,
+        still_image_time_us.max(0) as u64,
+        still_sample_offset,
+    );
+    new_moov_children.extend_from_slice(&still_trak);
+
+    let new_moov_box = make_box(*b"moov", &new_moov_children);
+
+    let mut out = Vec::with_capacity(ftyp_box.len() + new_mdat_box.len() + new_moov_box.len());
+    out.extend_from_slice(&ftyp_box);
+    out.extend_from_slice(&new_mdat_box);
+    out.extend_from_slice(&new_moov_box);
+    Ok(out)
+}
+
+/// Losslessly remux a QuickTime `.mov` into a clean MP4 suitable for Google Motion Photo.
+pub fn mov_to_motion_mp4(mov_data: &[u8]) -> Result<Vec<u8>, LivmoError> {
+    let top_boxes = iter_top_level_boxes_allowing_trailer(mov_data)?;
+    let moov_box = top_boxes
+        .iter()
+        .find(|b| &b.box_type == b"moov")
+        .ok_or_else(|| LivmoError::InvalidIsobmff("missing moov box in MOV".into()))?;
+    let mdat_box = top_boxes
+        .iter()
+        .find(|b| &b.box_type == b"mdat")
+        .ok_or_else(|| LivmoError::InvalidIsobmff("missing mdat box in MOV".into()))?;
+
+    let ftyp_box = build_mp4_ftyp();
+    let mdat_payload = mdat_box.payload(mov_data);
+    let new_mdat_box = make_box(*b"mdat", mdat_payload);
+
+    let new_mdat_header_size = if mdat_payload.len() + 8 > u32::MAX as usize {
+        16
+    } else {
+        8
+    };
+    let old_mdat_payload_start = mdat_box.start + mdat_box.header_size;
+    let new_mdat_payload_start = ftyp_box.len() + new_mdat_header_size;
+    let delta = (new_mdat_payload_start as i64) - (old_mdat_payload_start as i64);
+
+    let moov_payload = moov_box.payload(mov_data);
+    let shifted_moov = patch_moov_chunk_offsets(moov_payload, delta)?;
+    let moov_children = iter_boxes(&shifted_moov)?;
+
+    let mut filtered_moov_payload = Vec::with_capacity(shifted_moov.len());
+    for child in &moov_children {
+        match &child.box_type {
+            b"meta" => {}
+            b"trak" => {
+                let trak_payload = child.payload(&shifted_moov);
+                if is_playable_av_trak(trak_payload) {
+                    filtered_moov_payload.extend_from_slice(child.raw(&shifted_moov));
+                }
+            }
+            _ => filtered_moov_payload.extend_from_slice(child.raw(&shifted_moov)),
+        }
+    }
+
+    let new_moov_box = make_box(*b"moov", &filtered_moov_payload);
+
+    let mut out = Vec::with_capacity(ftyp_box.len() + new_mdat_box.len() + new_moov_box.len());
+    out.extend_from_slice(&ftyp_box);
+    out.extend_from_slice(&new_mdat_box);
+    out.extend_from_slice(&new_moov_box);
+    Ok(out)
+}
+
+#[derive(Debug, Clone, Copy)]
+struct MvhdInfo {
+    timescale: u32,
+    duration: u64,
+    next_track_id: u32,
+}
+
+fn parse_mvhd(payload: &[u8]) -> Result<MvhdInfo, LivmoError> {
+    if payload.len() < 4 {
+        return Err(LivmoError::InvalidIsobmff("truncated mvhd".into()));
+    }
+    let version = payload[0];
+    if version == 0 {
+        if payload.len() < 100 {
+            return Err(LivmoError::InvalidIsobmff("truncated mvhd v0".into()));
+        }
+        let timescale = u32::from_be_bytes(payload[12..16].try_into().unwrap());
+        let duration = u32::from_be_bytes(payload[16..20].try_into().unwrap()) as u64;
+        let next_track_id = u32::from_be_bytes(payload[96..100].try_into().unwrap());
+        Ok(MvhdInfo {
+            timescale,
+            duration,
+            next_track_id,
+        })
+    } else {
+        if payload.len() < 112 {
+            return Err(LivmoError::InvalidIsobmff("truncated mvhd v1".into()));
+        }
+        let timescale = u32::from_be_bytes(payload[20..24].try_into().unwrap());
+        let duration = u64::from_be_bytes(payload[24..32].try_into().unwrap());
+        let next_track_id = u32::from_be_bytes(payload[108..112].try_into().unwrap());
+        Ok(MvhdInfo {
+            timescale,
+            duration,
+            next_track_id,
+        })
+    }
+}
+
+fn bump_mvhd_next_track_id(payload: &[u8], next_id: u32) -> Result<Vec<u8>, LivmoError> {
+    let mut updated = payload.to_vec();
+    let version = *updated
+        .first()
+        .ok_or_else(|| LivmoError::InvalidIsobmff("empty mvhd".into()))?;
+    if version == 0 {
+        if updated.len() < 100 {
+            return Err(LivmoError::InvalidIsobmff("truncated mvhd v0".into()));
+        }
+        updated[96..100].copy_from_slice(&next_id.to_be_bytes());
+    } else {
+        if updated.len() < 112 {
+            return Err(LivmoError::InvalidIsobmff("truncated mvhd v1".into()));
+        }
+        updated[108..112].copy_from_slice(&next_id.to_be_bytes());
+    }
+    Ok(make_box(*b"mvhd", &updated))
+}
+
+fn parse_meta_content_id(meta_payload: &[u8]) -> Option<String> {
+    // Support both QuickTime plain `meta` container and ISO FullBox `meta` (4-byte version/flags).
+    let children = iter_boxes(meta_payload)
+        .ok()
+        .filter(|b| b.iter().any(|x| &x.box_type == b"hdlr" || &x.box_type == b"keys"))
+        .or_else(|| {
+            meta_payload
+                .get(4..)
+                .and_then(|rest| iter_boxes(rest).ok())
+        })?;
+
+    let container_slice = if iter_boxes(meta_payload)
+        .ok()
+        .is_some_and(|b| b.iter().any(|x| &x.box_type == b"hdlr" || &x.box_type == b"keys"))
+    {
+        meta_payload
+    } else {
+        meta_payload.get(4..)?
+    };
+
+    let keys_box = children.iter().find(|b| &b.box_type == b"keys")?;
+    let ilst_box = children.iter().find(|b| &b.box_type == b"ilst")?;
+
+    let keys_payload = keys_box.payload(container_slice);
+    if keys_payload.len() < 8 {
+        return None;
+    }
+    let entry_count = u32::from_be_bytes(keys_payload[4..8].try_into().ok()?) as usize;
+    let mut cursor = 8;
+    let mut target_index_1based: Option<u32> = None;
+
+    for idx in 1..=entry_count {
+        if cursor + 8 > keys_payload.len() {
+            break;
+        }
+        let key_size =
+            u32::from_be_bytes(keys_payload[cursor..cursor + 4].try_into().ok()?) as usize;
+        if key_size < 8 || cursor + key_size > keys_payload.len() {
+            break;
+        }
+        let key_ns = &keys_payload[cursor + 4..cursor + 8];
+        let key_val = &keys_payload[cursor + 8..cursor + key_size];
+        if key_ns == b"mdta" && key_val == KEY_CONTENT_IDENTIFIER {
+            target_index_1based = Some(idx as u32);
+            break;
+        }
+        cursor += key_size;
+    }
+
+    let target_idx = target_index_1based?;
+    let ilst_payload = ilst_box.payload(container_slice);
+    let items = iter_boxes(ilst_payload).ok()?;
+    for item in items {
+        if u32::from_be_bytes(item.box_type) == target_idx {
+            let item_payload = item.payload(ilst_payload);
+            let sub = iter_boxes(item_payload).ok()?;
+            for data_box in sub {
+                if &data_box.box_type == b"data" {
+                    let dp = data_box.payload(item_payload);
+                    if dp.len() > 8 {
+                        let s = std::str::from_utf8(&dp[8..])
+                            .ok()?
+                            .trim_end_matches('\0')
+                            .trim();
+                        if !s.is_empty() {
+                            return Some(s.to_string());
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    None
+}
+
+fn trak_has_still_image_time(trak_payload: &[u8]) -> bool {
+    if !is_metadata_trak(trak_payload) {
+        return false;
+    }
+    trak_payload
+        .windows(KEY_STILL_IMAGE_TIME.len())
+        .any(|w| w == KEY_STILL_IMAGE_TIME)
+}
+
+fn extract_still_image_time_us(trak_payload: &[u8], movie_timescale: u32) -> Option<i64> {
+    let trak_children = iter_boxes(trak_payload).ok()?;
+
+    // 1. Check `edts/elst` for leading empty edits (`media_time == -1`).
+    if let Some(edts) = trak_children.iter().find(|b| &b.box_type == b"edts") {
+        let ep = edts.payload(trak_payload);
+        if let Ok(edts_children) = iter_boxes(ep)
+            && let Some(elst) = edts_children.iter().find(|b| &b.box_type == b"elst")
+        {
+            let elst_p = elst.payload(ep);
+            if elst_p.len() >= 8 && movie_timescale > 0 {
+                let version = elst_p[0];
+                let count = u32::from_be_bytes(elst_p[4..8].try_into().ok()?) as usize;
+                let mut leading_empty_ticks = 0u64;
+                let mut found_active = false;
+                let mut pos = 8;
+                for _ in 0..count {
+                    if version == 0 {
+                        if pos + 12 > elst_p.len() {
+                            break;
+                        }
+                        let seg_dur = u32::from_be_bytes(elst_p[pos..pos + 4].try_into().ok()?) as u64;
+                        let media_time = i32::from_be_bytes(elst_p[pos + 4..pos + 8].try_into().ok()?);
+                        pos += 12;
+                        if media_time == -1 {
+                            leading_empty_ticks = leading_empty_ticks.saturating_add(seg_dur);
+                        } else {
+                            found_active = true;
+                            break;
+                        }
+                    } else {
+                        if pos + 20 > elst_p.len() {
+                            break;
+                        }
+                        let seg_dur = u64::from_be_bytes(elst_p[pos..pos + 8].try_into().ok()?);
+                        let media_time = i64::from_be_bytes(elst_p[pos + 8..pos + 16].try_into().ok()?);
+                        pos += 20;
+                        if media_time == -1 {
+                            leading_empty_ticks = leading_empty_ticks.saturating_add(seg_dur);
+                        } else {
+                            found_active = true;
+                            break;
+                        }
+                    }
+                }
+                if found_active && leading_empty_ticks > 0 {
+                    return Some(
+                        ((leading_empty_ticks as u128 * 1_000_000) / movie_timescale as u128) as i64,
+                    );
+                }
+            }
+        }
+    }
+
+    // 2. Fallback for Apple native Live Photo MOVs where `stts` has a leading filler sample
+    //    (empty `stsz` sample 0) before the still-image-time sample.
+    let mdia = trak_children.iter().find(|b| &b.box_type == b"mdia")?;
+    let mdp = mdia.payload(trak_payload);
+    let mdia_children = iter_boxes(mdp).ok()?;
+    let mdhd = mdia_children.iter().find(|b| &b.box_type == b"mdhd")?;
+    let mdhd_p = mdhd.payload(mdp);
+    let track_ts = if mdhd_p.first() == Some(&0) && mdhd_p.len() >= 16 {
+        u32::from_be_bytes(mdhd_p[12..16].try_into().ok()?)
+    } else if mdhd_p.first() == Some(&1) && mdhd_p.len() >= 24 {
+        u32::from_be_bytes(mdhd_p[20..24].try_into().ok()?)
+    } else {
+        return None;
+    };
+    if track_ts == 0 {
+        return None;
+    }
+
+    let minf = mdia_children.iter().find(|b| &b.box_type == b"minf")?;
+    let minfp = minf.payload(mdp);
+    let minf_children = iter_boxes(minfp).ok()?;
+    let stbl = minf_children.iter().find(|b| &b.box_type == b"stbl")?;
+    let stblp = stbl.payload(minfp);
+    let stbl_children = iter_boxes(stblp).ok()?;
+    let stts = stbl_children.iter().find(|b| &b.box_type == b"stts")?;
+    let stts_p = stts.payload(stblp);
+    if stts_p.len() >= 24 {
+        let entry_count = u32::from_be_bytes(stts_p[4..8].try_into().ok()?);
+        if entry_count >= 2 {
+            let first_count = u32::from_be_bytes(stts_p[8..12].try_into().ok()?) as u64;
+            let first_delta = u32::from_be_bytes(stts_p[12..16].try_into().ok()?) as u64;
+            let ticks = first_count.saturating_mul(first_delta);
+            return Some(((ticks as u128 * 1_000_000) / track_ts as u128) as i64);
+        }
+    }
+
+    Some(0)
+}
+
+fn trak_handler_type(trak_payload: &[u8]) -> Option<[u8; 4]> {
+    let trak_children = iter_boxes(trak_payload).ok()?;
+    let mdia = trak_children.iter().find(|b| &b.box_type == b"mdia")?;
+    let mdia_payload = mdia.payload(trak_payload);
+    let mdia_children = iter_boxes(mdia_payload).ok()?;
+    let hdlr = mdia_children.iter().find(|b| &b.box_type == b"hdlr")?;
+    let hp = hdlr.payload(mdia_payload);
+    if hp.len() >= 12 {
+        hp[8..12].try_into().ok()
+    } else {
+        None
+    }
+}
+
+fn is_playable_av_trak(trak_payload: &[u8]) -> bool {
+    matches!(
+        trak_handler_type(trak_payload).as_ref(),
+        Some(b"vide") | Some(b"soun")
+    )
+}
+
+fn trak_has_lpcm_audio(trak_payload: &[u8]) -> bool {
+    if trak_handler_type(trak_payload).as_ref() != Some(b"soun") {
+        return false;
+    }
+    let Ok(trak_children) = iter_boxes(trak_payload) else {
+        return false;
+    };
+    let Some(mdia) = trak_children.iter().find(|b| &b.box_type == b"mdia") else {
+        return false;
+    };
+    let mdia_p = mdia.payload(trak_payload);
+    let Ok(mdia_children) = iter_boxes(mdia_p) else {
+        return false;
+    };
+    let Some(minf) = mdia_children.iter().find(|b| &b.box_type == b"minf") else {
+        return false;
+    };
+    let minf_p = minf.payload(mdia_p);
+    let Ok(minf_children) = iter_boxes(minf_p) else {
+        return false;
+    };
+    let Some(stbl) = minf_children.iter().find(|b| &b.box_type == b"stbl") else {
+        return false;
+    };
+    let stbl_p = stbl.payload(minf_p);
+    let Ok(stbl_children) = iter_boxes(stbl_p) else {
+        return false;
+    };
+    let Some(stsd) = stbl_children.iter().find(|b| &b.box_type == b"stsd") else {
+        return false;
+    };
+    let sp = stsd.payload(stbl_p);
+    if sp.len() < 16 {
+        return false;
+    }
+    matches!(
+        &sp[12..16],
+        b"lpcm" | b"sowt" | b"twos" | b"in24" | b"in32"
+    )
+}
+
+fn is_metadata_trak(trak_payload: &[u8]) -> bool {
+    let Ok(trak_children) = iter_boxes(trak_payload) else {
+        return false;
+    };
+    let Some(mdia) = trak_children.iter().find(|b| &b.box_type == b"mdia") else {
+        return false;
+    };
+    let mdia_payload = mdia.payload(trak_payload);
+    let Ok(mdia_children) = iter_boxes(mdia_payload) else {
+        return false;
+    };
+
+    if let Some(hdlr) = mdia_children.iter().find(|b| &b.box_type == b"hdlr") {
+        let hp = hdlr.payload(mdia_payload);
+        if hp.len() >= 12 && &hp[8..12] == b"meta" {
+            return true;
+        }
+    }
+
+    // Also inspect stsd entry type for `mebx`.
+    if let Some(minf) = mdia_children.iter().find(|b| &b.box_type == b"minf") {
+        let minf_payload = minf.payload(mdia_payload);
+        if let Ok(minf_children) = iter_boxes(minf_payload)
+            && let Some(stbl) = minf_children.iter().find(|b| &b.box_type == b"stbl")
+        {
+            let stbl_payload = stbl.payload(minf_payload);
+            if let Ok(stbl_children) = iter_boxes(stbl_payload)
+                && let Some(stsd) = stbl_children.iter().find(|b| &b.box_type == b"stsd")
+            {
+                let sp = stsd.payload(stbl_payload);
+                if sp.len() >= 16 && &sp[12..16] == b"mebx" {
+                    return true;
+                }
+            }
+        }
+    }
+
+    false
+}
+
+fn build_quicktime_ftyp() -> Vec<u8> {
+    let mut payload = Vec::with_capacity(12);
+    payload.extend_from_slice(b"qt  ");
+    payload.extend_from_slice(&0u32.to_be_bytes());
+    payload.extend_from_slice(b"qt  ");
+    make_box(*b"ftyp", &payload)
+}
+
+fn build_mp4_ftyp() -> Vec<u8> {
+    let mut payload = Vec::with_capacity(20);
+    payload.extend_from_slice(b"isom");
+    payload.extend_from_slice(&512u32.to_be_bytes());
+    payload.extend_from_slice(b"isom");
+    payload.extend_from_slice(b"iso2");
+    payload.extend_from_slice(b"mp41");
+    make_box(*b"ftyp", &payload)
+}
+
+fn build_quicktime_moov_meta(asset_id: &str) -> Vec<u8> {
+    // hdlr (FullBox v0 flags 0): component_type=0, component_subtype='mdta', reserved=0, name=""
+    let mut hdlr_payload = Vec::with_capacity(21);
+    hdlr_payload.extend_from_slice(&0u32.to_be_bytes());
+    hdlr_payload.extend_from_slice(b"mdta");
+    hdlr_payload.extend_from_slice(&[0u8; 12]);
+    hdlr_payload.push(0);
+    let hdlr = make_full_box(*b"hdlr", 0, 0, &hdlr_payload);
+
+    // keys (FullBox v0 flags 0): entry_count=1 + [key_size, "mdta", KEY_CONTENT_IDENTIFIER]
+    let key_size = (8 + KEY_CONTENT_IDENTIFIER.len()) as u32;
+    let mut keys_payload = Vec::with_capacity(4 + key_size as usize);
+    keys_payload.extend_from_slice(&1u32.to_be_bytes());
+    keys_payload.extend_from_slice(&key_size.to_be_bytes());
+    keys_payload.extend_from_slice(b"mdta");
+    keys_payload.extend_from_slice(KEY_CONTENT_IDENTIFIER);
+    let keys = make_full_box(*b"keys", 0, 0, &keys_payload);
+
+    // ilst -> [0,0,0,1] -> data (type=1 UTF-8, locale=0, asset_id)
+    let mut data_payload = Vec::with_capacity(8 + asset_id.len());
+    data_payload.extend_from_slice(&1u32.to_be_bytes()); // UTF-8
+    data_payload.extend_from_slice(&0u32.to_be_bytes()); // locale
+    data_payload.extend_from_slice(asset_id.as_bytes());
+    let data_box = make_box(*b"data", &data_payload);
+    let item_box = make_box(1u32.to_be_bytes(), &data_box);
+    let ilst = make_box(*b"ilst", &item_box);
+
+    let mut meta_children = Vec::with_capacity(hdlr.len() + keys.len() + ilst.len());
+    meta_children.extend_from_slice(&hdlr);
+    meta_children.extend_from_slice(&keys);
+    meta_children.extend_from_slice(&ilst);
+
+    // QuickTime moov/meta is a plain container box (NOT a FullBox).
+    make_box(*b"meta", &meta_children)
+}
+
+fn build_still_image_time_trak(
+    track_id: u32,
+    movie_timescale: u32,
+    movie_duration: u64,
+    still_image_time_us: u64,
+    sample_file_offset: u64,
+) -> Vec<u8> {
+    let track_timescale: u32 = 600;
+    let movie_ts = movie_timescale.max(1);
+    let effective_movie_dur = movie_duration.max(1);
+
+    // Convert still_image_time_us to movie timescale and track timescale.
+    let offset_movie_ticks =
+        ((still_image_time_us as u128 * movie_ts as u128) / 1_000_000) as u64;
+    let active_movie_ticks = effective_movie_dur
+        .saturating_sub(offset_movie_ticks)
+        .max(1);
+    let track_sample_duration =
+        ((active_movie_ticks as u128 * track_timescale as u128) / movie_ts as u128) as u32;
+    let track_sample_duration = track_sample_duration.max(1);
+
+    // tkhd v0 (flags=0x0F enabled/in-movie/in-preview/in-poster, 80 bytes payload)
+    let mut tkhd_payload = vec![0u8; 80];
+    tkhd_payload[8..12].copy_from_slice(&track_id.to_be_bytes());
+    tkhd_payload[16..20].copy_from_slice(&(effective_movie_dur.min(u32::MAX as u64) as u32).to_be_bytes());
+    // identity matrix at offset 36..72: a=0x00010000, d=0x00010000, w=0x40000000
+    tkhd_payload[36..40].copy_from_slice(&0x0001_0000u32.to_be_bytes());
+    tkhd_payload[52..56].copy_from_slice(&0x0001_0000u32.to_be_bytes());
+    tkhd_payload[68..72].copy_from_slice(&0x4000_0000u32.to_be_bytes());
+    let tkhd = make_full_box(*b"tkhd", 0, 0x00000F, &tkhd_payload);
+
+    // Optional edts/elst when still_image_time_us > 0.
+    let edts = if offset_movie_ticks > 0 {
+        let mut elst_payload = Vec::with_capacity(4 + 24);
+        elst_payload.extend_from_slice(&2u32.to_be_bytes()); // entry_count = 2
+        // Empty edit before still-image-time.
+        elst_payload.extend_from_slice(&(offset_movie_ticks.min(u32::MAX as u64) as u32).to_be_bytes());
+        elst_payload.extend_from_slice(&(-1i32).to_be_bytes());
+        elst_payload.extend_from_slice(&0x0001_0000u32.to_be_bytes());
+        // Active edit starting at sample media time 0.
+        elst_payload.extend_from_slice(&(active_movie_ticks.min(u32::MAX as u64) as u32).to_be_bytes());
+        elst_payload.extend_from_slice(&0i32.to_be_bytes());
+        elst_payload.extend_from_slice(&0x0001_0000u32.to_be_bytes());
+        let elst = make_full_box(*b"elst", 0, 0, &elst_payload);
+        make_box(*b"edts", &elst)
+    } else {
+        Vec::new()
+    };
+
+    // mdhd v0 (20 bytes payload)
+    let mut mdhd_payload = vec![0u8; 20];
+    mdhd_payload[8..12].copy_from_slice(&track_timescale.to_be_bytes());
+    mdhd_payload[12..16].copy_from_slice(&track_sample_duration.to_be_bytes());
+    mdhd_payload[16..18].copy_from_slice(&0x55C4u16.to_be_bytes()); // und
+    let mdhd = make_full_box(*b"mdhd", 0, 0, &mdhd_payload);
+
+    // hdlr: mhlr / meta
+    let mut hdlr_payload = Vec::with_capacity(21);
+    hdlr_payload.extend_from_slice(b"mhlr");
+    hdlr_payload.extend_from_slice(b"meta");
+    hdlr_payload.extend_from_slice(&[0u8; 12]);
+    hdlr_payload.push(0);
+    let hdlr = make_full_box(*b"hdlr", 0, 0, &hdlr_payload);
+
+    // minf -> nmhd, dinf/dref/url , stbl
+    let nmhd = make_full_box(*b"nmhd", 0, 0, &[]);
+    let url_box = make_full_box(*b"url ", 0, 1, &[]);
+    let mut dref_payload = Vec::with_capacity(4 + url_box.len());
+    dref_payload.extend_from_slice(&1u32.to_be_bytes());
+    dref_payload.extend_from_slice(&url_box);
+    let dref = make_full_box(*b"dref", 0, 0, &dref_payload);
+    let dinf = make_box(*b"dinf", &dref);
+
+    // stsd -> mebx -> keys -> [local_key=1] -> keyd + dtyp
+    let mut keyd_payload = Vec::with_capacity(4 + KEY_STILL_IMAGE_TIME.len());
+    keyd_payload.extend_from_slice(b"mdta");
+    keyd_payload.extend_from_slice(KEY_STILL_IMAGE_TIME);
+    let keyd = make_box(*b"keyd", &keyd_payload);
+
+    let mut dtyp_payload = Vec::with_capacity(8);
+    dtyp_payload.extend_from_slice(&0u32.to_be_bytes());
+    dtyp_payload.extend_from_slice(&0x0000_0043u32.to_be_bytes()); // datatype 0x43 (SInt8)
+    let dtyp = make_box(*b"dtyp", &dtyp_payload);
+
+    let mut key1_payload = Vec::with_capacity(keyd.len() + dtyp.len());
+    key1_payload.extend_from_slice(&keyd);
+    key1_payload.extend_from_slice(&dtyp);
+    let key1_box = make_box(1u32.to_be_bytes(), &key1_payload);
+    let mebx_keys = make_box(*b"keys", &key1_box);
+
+    let mut mebx_payload = Vec::with_capacity(8 + mebx_keys.len());
+    mebx_payload.extend_from_slice(&[0u8; 6]); // reserved
+    mebx_payload.extend_from_slice(&1u16.to_be_bytes()); // data_reference_index = 1
+    mebx_payload.extend_from_slice(&mebx_keys);
+    let mebx = make_box(*b"mebx", &mebx_payload);
+
+    let mut stsd_payload = Vec::with_capacity(4 + mebx.len());
+    stsd_payload.extend_from_slice(&1u32.to_be_bytes());
+    stsd_payload.extend_from_slice(&mebx);
+    let stsd = make_full_box(*b"stsd", 0, 0, &stsd_payload);
+
+    // stts: 1 entry (sample_count=1, sample_delta=track_sample_duration)
+    let mut stts_payload = Vec::with_capacity(12);
+    stts_payload.extend_from_slice(&1u32.to_be_bytes());
+    stts_payload.extend_from_slice(&1u32.to_be_bytes());
+    stts_payload.extend_from_slice(&track_sample_duration.to_be_bytes());
+    let stts = make_full_box(*b"stts", 0, 0, &stts_payload);
+
+    // stsc: 1 entry (first_chunk=1, samples_per_chunk=1, sample_description_index=1)
+    let mut stsc_payload = Vec::with_capacity(16);
+    stsc_payload.extend_from_slice(&1u32.to_be_bytes());
+    stsc_payload.extend_from_slice(&1u32.to_be_bytes());
+    stsc_payload.extend_from_slice(&1u32.to_be_bytes());
+    stsc_payload.extend_from_slice(&1u32.to_be_bytes());
+    let stsc = make_full_box(*b"stsc", 0, 0, &stsc_payload);
+
+    // stsz: sample_size = 9, sample_count = 1
+    let mut stsz_payload = Vec::with_capacity(8);
+    stsz_payload.extend_from_slice(&(STILL_IMAGE_SAMPLE_BYTES.len() as u32).to_be_bytes());
+    stsz_payload.extend_from_slice(&1u32.to_be_bytes());
+    let stsz = make_full_box(*b"stsz", 0, 0, &stsz_payload);
+
+    // stco or co64 pointing to the 9-byte sample appended to mdat
+    let chunk_offset_box = if let Ok(off32) = u32::try_from(sample_file_offset) {
+        let mut p = Vec::with_capacity(8);
+        p.extend_from_slice(&1u32.to_be_bytes());
+        p.extend_from_slice(&off32.to_be_bytes());
+        make_full_box(*b"stco", 0, 0, &p)
+    } else {
+        let mut p = Vec::with_capacity(12);
+        p.extend_from_slice(&1u32.to_be_bytes());
+        p.extend_from_slice(&sample_file_offset.to_be_bytes());
+        make_full_box(*b"co64", 0, 0, &p)
+    };
+
+    let mut stbl_payload = Vec::new();
+    stbl_payload.extend_from_slice(&stsd);
+    stbl_payload.extend_from_slice(&stts);
+    stbl_payload.extend_from_slice(&stsc);
+    stbl_payload.extend_from_slice(&stsz);
+    stbl_payload.extend_from_slice(&chunk_offset_box);
+    let stbl = make_box(*b"stbl", &stbl_payload);
+
+    let mut minf_payload = Vec::with_capacity(nmhd.len() + dinf.len() + stbl.len());
+    minf_payload.extend_from_slice(&nmhd);
+    minf_payload.extend_from_slice(&dinf);
+    minf_payload.extend_from_slice(&stbl);
+    let minf = make_box(*b"minf", &minf_payload);
+
+    let mut mdia_payload = Vec::with_capacity(mdhd.len() + hdlr.len() + minf.len());
+    mdia_payload.extend_from_slice(&mdhd);
+    mdia_payload.extend_from_slice(&hdlr);
+    mdia_payload.extend_from_slice(&minf);
+    let mdia = make_box(*b"mdia", &mdia_payload);
+
+    let mut trak_payload = Vec::with_capacity(tkhd.len() + edts.len() + mdia.len());
+    trak_payload.extend_from_slice(&tkhd);
+    trak_payload.extend_from_slice(&edts);
+    trak_payload.extend_from_slice(&mdia);
+    make_box(*b"trak", &trak_payload)
+}
+
+#[allow(dead_code)]
+fn _box_type_str(b: &BoxSlice) -> String {
+    String::from_utf8_lossy(&b.box_type).to_string()
+}

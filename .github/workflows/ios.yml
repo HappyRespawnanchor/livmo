@@ -1,0 +1,65 @@
+name: iOS Build
+
+on:
+  push:
+    branches: [ main, master ]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  build-ios:
+    runs-on: macos-15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Rust iOS target
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-ios
+
+      - name: Cache Cargo dependencies
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-ios-cargo-${{ hashFiles('**/Cargo.lock') }}
+
+      - name: Build Rust staticlib & UniFFI XCFramework
+        run: |
+          chmod +x scripts/build-ios-rust.sh
+          ./scripts/build-ios-rust.sh
+
+      - name: Generate Xcode project and archive unsigned app
+        run: |
+          brew install xcodegen
+          cd ios
+          xcodegen generate
+          xcodebuild \
+            -project Livmo.xcodeproj \
+            -scheme Livmo \
+            -configuration Release \
+            -sdk iphoneos \
+            -archivePath build/Livmo.xcarchive \
+            archive \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY=""
+
+      - name: Package unsigned IPA
+        run: |
+          cd ios
+          mkdir -p build/ipa/Payload
+          cp -R build/Livmo.xcarchive/Products/Applications/*.app build/ipa/Payload/
+          cd build/ipa
+          zip -r ../Livmo-ios-unsigned.ipa Payload
+          ls -lh ../Livmo-ios-unsigned.ipa
+          unzip -l ../Livmo-ios-unsigned.ipa | head -n 40
+
+      - name: Upload unsigned IPA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Livmo-ios-unsigned-ipa
+          path: ios/build/Livmo-ios-unsigned.ipa

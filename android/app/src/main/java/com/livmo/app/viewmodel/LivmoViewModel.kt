@@ -1,0 +1,687 @@
+package com.livmo.app.viewmodel
+
+import android.Manifest
+import android.app.Application
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Build
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.livmo.app.data.AppPreferences
+import com.livmo.app.data.ThemeMode
+import com.livmo.app.media.AndroidMediaTranscoder
+import com.livmo.app.media.GalleryIndexCache
+import com.livmo.app.media.GalleryIndexSnapshot
+import com.livmo.app.media.GalleryScanner
+import com.livmo.app.media.GalleryStorage
+import com.livmo.app.media.ScannedDynamicMedia
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import uniffi.livmo_ffi.FfiConvertMode
+import uniffi.livmo_ffi.FfiInspectReport
+import uniffi.livmo_ffi.FfiMediaKind
+import uniffi.livmo_ffi.convertLiveToMotion
+import uniffi.livmo_ffi.convertMotionToLive
+import uniffi.livmo_ffi.findLivePhotoPair
+import uniffi.livmo_ffi.inspectFile
+import java.io.File
+import java.util.Locale
+import java.util.UUID
+
+enum class TaskStatus {
+    Ready,
+    Converting,
+    Done,
+    Failed,
+    Skipped,
+}
+
+enum class AppTab {
+    Gallery,
+    Import,
+}
+
+enum class GalleryFilter {
+    All,
+    MotionOnly,
+    LiveOnly,
+}
+
+data class MediaTaskItem(
+    val id: String = UUID.randomUUID().toString(),
+    val contentUri: Uri? = null,
+    val inputPath: String,
+    val displayName: String,
+    val report: FfiInspectReport,
+    val pairedVideoPath: String? = null,
+    val pairedVideoUri: Uri? = null,
+    val status: TaskStatus = TaskStatus.Ready,
+    val outputFiles: List<String> = emptyList(),
+    val savedGalleryUris: List<Uri> = emptyList(),
+    val message: String? = null,
+    val selected: Boolean = true,
+) {
+    val isConvertible: Boolean
+        get() = report.kind == FfiMediaKind.MOTION_PHOTO ||
+            ((report.kind == FfiMediaKind.LIVE_PHOTO_IMAGE || report.kind == FfiMediaKind.STILL_IMAGE) &&
+                (pairedVideoPath != null || pairedVideoUri != null))
+
+    val isMotionPhoto: Boolean
+        get() = report.kind == FfiMediaKind.MOTION_PHOTO
+
+    val isLivePhoto: Boolean
+        get() = (report.kind == FfiMediaKind.LIVE_PHOTO_IMAGE || report.kind == FfiMediaKind.STILL_IMAGE) &&
+            (pairedVideoPath != null || pairedVideoUri != null)
+}
+
+data class LivmoUiState(
+    val activeTab: AppTab = AppTab.Import,
+    val hasGalleryPermission: Boolean = false,
+    val isScanningGallery: Boolean = false,
+    val isRefreshingGallery: Boolean = false,
+    val scanProgressText: String? = null,
+    val galleryFilter: GalleryFilter = GalleryFilter.All,
+    val galleryItems: List<MediaTaskItem> = emptyList(),
+    val importItems: List<MediaTaskItem> = emptyList(),
+    val selectedItemId: String? = null,
+    val compatMode: Boolean = true,
+    val autoSaveToGallery: Boolean = true,
+    val themeMode: ThemeMode = ThemeMode.System,
+    val dynamicColor: Boolean = true,
+    val cacheSizeBytes: Long = 0L,
+    val settingsMessage: String? = null,
+    val isProcessing: Boolean = false,
+    val statusBanner: String? = null,
+) {
+    val currentList: List<MediaTaskItem>
+        get() = when (activeTab) {
+            AppTab.Gallery -> when (galleryFilter) {
+                GalleryFilter.All -> galleryItems
+                GalleryFilter.MotionOnly -> galleryItems.filter { it.isMotionPhoto }
+                GalleryFilter.LiveOnly -> galleryItems.filter { it.isLivePhoto }
+            }
+            AppTab.Import -> importItems
+        }
+
+    val selectedItem: MediaTaskItem?
+        get() = currentList.firstOrNull { it.id == selectedItemId } ?: currentList.firstOrNull()
+}
+
+class LivmoViewModel(application: Application) : AndroidViewModel(application) {
+
+    private val _uiState = MutableStateFlow(
+        LivmoUiState(
+            hasGalleryPermission = checkGalleryPermission(application),
+            compatMode = AppPreferences.isCompatMode(application),
+            autoSaveToGallery = AppPreferences.isAutoSaveToGallery(application),
+            themeMode = AppPreferences.getThemeMode(application),
+            dynamicColor = AppPreferences.isDynamicColor(application),
+        )
+    )
+    val uiState: StateFlow<LivmoUiState> = _uiState.asStateFlow()
+
+    private val isZh: Boolean
+        get() = Locale.getDefault().language.startsWith("zh")
+
+    private val workRoot: File by lazy {
+        File(getApplication<Application>().cacheDir, "livmo_work").apply { mkdirs() }
+    }
+    private val transcoder by lazy {
+        AndroidMediaTranscoder(File(workRoot, "transcode").apply { mkdirs() })
+    }
+    private var cachedSnapshot: GalleryIndexSnapshot = GalleryIndexSnapshot()
+    private var galleryScanJob: Job? = null
+
+    init {
+        viewModelScope.launch(Dispatchers.IO) {
+            cleanupStaleWorkDirs()
+        }
+        if (_uiState.value.hasGalleryPermission) {
+            scanGallery(isUserRefresh = false)
+        }
+    }
+
+    private fun cleanupStaleWorkDirs() {
+        val cutoff = System.currentTimeMillis() - 24L * 60 * 60 * 1000L
+        workRoot.listFiles()?.forEach { child ->
+            if (child.isDirectory &&
+                (child.name.startsWith("import_") ||
+                    child.name.startsWith("out_") ||
+                    child.name.startsWith("convert_tmp_")) &&
+                child.lastModified() < cutoff
+            ) {
+                child.deleteRecursively()
+            }
+        }
+    }
+
+    fun setTab(tab: AppTab) {
+        _uiState.update { it.copy(activeTab = tab, statusBanner = null) }
+    }
+
+    fun setGalleryFilter(filter: GalleryFilter) {
+        _uiState.update { it.copy(galleryFilter = filter) }
+    }
+
+    fun selectItem(id: String) {
+        _uiState.update { it.copy(selectedItemId = id) }
+    }
+
+    fun toggleGallerySelection(id: String) {
+        _uiState.update { state ->
+            state.copy(
+                galleryItems = state.galleryItems.map {
+                    if (it.id == id) it.copy(selected = !it.selected) else it
+                }
+            )
+        }
+    }
+
+    fun setAllGallerySelected(selected: Boolean) {
+        _uiState.update { state ->
+            state.copy(
+                galleryItems = state.galleryItems.map { it.copy(selected = selected) }
+            )
+        }
+    }
+
+    fun setCompatMode(enabled: Boolean) {
+        AppPreferences.setCompatMode(getApplication(), enabled)
+        _uiState.update { it.copy(compatMode = enabled) }
+    }
+
+    fun setAutoSaveToGallery(enabled: Boolean) {
+        AppPreferences.setAutoSaveToGallery(getApplication(), enabled)
+        _uiState.update { it.copy(autoSaveToGallery = enabled) }
+    }
+
+    fun setThemeMode(mode: ThemeMode) {
+        AppPreferences.setThemeMode(getApplication(), mode)
+        _uiState.update { it.copy(themeMode = mode) }
+    }
+
+    fun setDynamicColor(enabled: Boolean) {
+        AppPreferences.setDynamicColor(getApplication(), enabled)
+        _uiState.update { it.copy(dynamicColor = enabled) }
+    }
+
+    fun clearSettingsMessage() {
+        _uiState.update { it.copy(settingsMessage = null) }
+    }
+
+    fun refreshCacheSize() {
+        viewModelScope.launch(Dispatchers.IO) {
+            val bytes = calculateWorkCacheBytes()
+            _uiState.update { it.copy(cacheSizeBytes = bytes) }
+        }
+    }
+
+    fun clearAppCache() {
+        viewModelScope.launch(Dispatchers.IO) {
+            val activePaths = _uiState.value.importItems.flatMap { item ->
+                listOfNotNull(item.inputPath, item.pairedVideoPath) + item.outputFiles
+            }.toSet()
+            workRoot.listFiles()?.forEach { child ->
+                if (child.name == "transcode") return@forEach
+                val containsActive = child.walkBottomUp().any { it.absolutePath in activePaths }
+                if (!containsActive) {
+                    child.deleteRecursively()
+                }
+            }
+            val remaining = calculateWorkCacheBytes()
+            _uiState.update {
+                it.copy(
+                    cacheSizeBytes = remaining,
+                    settingsMessage = if (isZh) "临时缓存已清理" else "Temporary cache cleared",
+                )
+            }
+        }
+    }
+
+    fun forceFullGalleryRescan() {
+        val ctx = getApplication<Application>()
+        if (!checkGalleryPermission(ctx)) {
+            _uiState.update { it.copy(hasGalleryPermission = false) }
+            return
+        }
+        galleryScanJob?.cancel()
+        galleryScanJob = null
+        viewModelScope.launch(Dispatchers.IO) {
+            GalleryIndexCache.clear(ctx)
+            cachedSnapshot = GalleryIndexSnapshot()
+            _uiState.update {
+                it.copy(
+                    galleryItems = emptyList(),
+                    activeTab = AppTab.Gallery,
+                    settingsMessage = if (isZh) "已重建相册索引，正在后台全量扫描…" else "Index cleared; full rescan started…",
+                )
+            }
+            scanGallery(isUserRefresh = true)
+        }
+    }
+
+    private fun calculateWorkCacheBytes(): Long {
+        val workBytes = workRoot.walkTopDown()
+            .filter { it.isFile }
+            .sumOf { it.length() }
+        val indexFile = File(getApplication<Application>().filesDir, "gallery_index_v1.json")
+        val indexBytes = if (indexFile.exists()) indexFile.length() else 0L
+        return workBytes + indexBytes
+    }
+
+    fun onGalleryPermissionResult(granted: Boolean) {
+        val actual = granted || checkGalleryPermission(getApplication())
+        _uiState.update { it.copy(hasGalleryPermission = actual) }
+        if (actual) {
+            scanGallery(isUserRefresh = false)
+        }
+    }
+
+    fun scanGallery(isUserRefresh: Boolean = false) {
+        val ctx = getApplication<Application>()
+        if (!checkGalleryPermission(ctx)) {
+            _uiState.update { it.copy(hasGalleryPermission = false) }
+            return
+        }
+        if (galleryScanJob?.isActive == true) {
+            if (isUserRefresh) {
+                _uiState.update { it.copy(isRefreshingGallery = true) }
+            }
+            return
+        }
+
+        galleryScanJob = viewModelScope.launch(Dispatchers.IO) {
+            try {
+                if (cachedSnapshot.images.isEmpty() && cachedSnapshot.videos.isEmpty()) {
+                    cachedSnapshot = GalleryIndexCache.load(ctx)
+                    if (cachedSnapshot.images.isNotEmpty() || cachedSnapshot.videos.isNotEmpty()) {
+                        val cachedList = GalleryIndexCache.buildDynamicMediaList(cachedSnapshot)
+                        _uiState.update { state ->
+                            val merged = mergeScannedItems(cachedList, state.galleryItems)
+                            state.copy(
+                                galleryItems = merged,
+                                selectedItemId = state.selectedItemId ?: merged.firstOrNull()?.id,
+                            )
+                        }
+                    }
+                }
+
+                _uiState.update {
+                    it.copy(
+                        hasGalleryPermission = true,
+                        isScanningGallery = true,
+                        isRefreshingGallery = isUserRefresh,
+                        scanProgressText = if (isZh) "正在检查新增照片…" else "Checking for new photos…",
+                        statusBanner = if (isUserRefresh) null else it.statusBanner,
+                    )
+                }
+
+                val scanCache = File(workRoot, "scan_cache").apply {
+                    deleteRecursively()
+                    mkdirs()
+                }
+                val (updatedSnapshot, finalList) = GalleryScanner.scanIncremental(
+                    context = ctx,
+                    tempCacheDir = scanCache,
+                    initialSnapshot = cachedSnapshot,
+                    onProgress = { done, total, found ->
+                        val text = if (isZh) {
+                            "正在增量扫描 $done / $total 张新照片 · 共 $found 张动态照片"
+                        } else {
+                            "Scanning $done / $total new photos · $found found"
+                        }
+                        _uiState.update { it.copy(scanProgressText = text) }
+                    },
+                    onPartialResults = { partialList ->
+                        _uiState.update { state ->
+                            val merged = mergeScannedItems(partialList, state.galleryItems)
+                            state.copy(
+                                galleryItems = merged,
+                                selectedItemId = state.selectedItemId ?: merged.firstOrNull()?.id,
+                            )
+                        }
+                    },
+                )
+
+                cachedSnapshot = updatedSnapshot
+                _uiState.update { state ->
+                    val merged = mergeScannedItems(finalList, state.galleryItems)
+                    state.copy(
+                        isScanningGallery = false,
+                        isRefreshingGallery = false,
+                        scanProgressText = null,
+                        galleryItems = merged,
+                        selectedItemId = state.selectedItemId?.takeIf { id -> merged.any { it.id == id } }
+                            ?: merged.firstOrNull()?.id,
+                    )
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                _uiState.update {
+                    it.copy(
+                        isScanningGallery = false,
+                        isRefreshingGallery = false,
+                        scanProgressText = null,
+                        statusBanner = t.message ?: t.javaClass.simpleName,
+                    )
+                }
+            }
+        }
+    }
+
+    private fun mergeScannedItems(
+        scanned: List<ScannedDynamicMedia>,
+        existing: List<MediaTaskItem>,
+    ): List<MediaTaskItem> {
+        val prevById = existing.associateBy { it.id }
+        return scanned.map { media ->
+            val prev = prevById[media.id]
+            MediaTaskItem(
+                id = media.id,
+                contentUri = media.contentUri,
+                inputPath = media.filePath.orEmpty(),
+                displayName = media.displayName,
+                report = media.report,
+                pairedVideoPath = media.pairedVideoPath,
+                pairedVideoUri = media.pairedVideoUri,
+                selected = prev?.selected ?: false,
+                status = prev?.status ?: TaskStatus.Ready,
+                outputFiles = prev?.outputFiles ?: emptyList(),
+                savedGalleryUris = prev?.savedGalleryUris ?: emptyList(),
+                message = prev?.message,
+            )
+        }
+    }
+
+    fun clearCompleted() {
+        _uiState.update { state ->
+            val remaining = state.importItems.filter { it.status != TaskStatus.Done }
+            state.copy(
+                importItems = remaining,
+                selectedItemId = remaining.firstOrNull()?.id,
+                statusBanner = null,
+            )
+        }
+    }
+
+    fun removeImportItem(id: String) {
+        _uiState.update { state ->
+            val remaining = state.importItems.filterNot { it.id == id }
+            state.copy(
+                importItems = remaining,
+                selectedItemId = if (state.selectedItemId == id) remaining.firstOrNull()?.id else state.selectedItemId,
+            )
+        }
+    }
+
+    fun importUris(uris: List<Uri>) {
+        if (uris.isEmpty()) return
+        val ctx = getApplication<Application>()
+        viewModelScope.launch(Dispatchers.IO) {
+            _uiState.update { it.copy(isProcessing = true, statusBanner = null) }
+            val batchDir = File(workRoot, "import_${System.currentTimeMillis()}").apply { mkdirs() }
+            val imported = uris.mapNotNull { uri ->
+                runCatching { uri to GalleryStorage.importUriToCache(ctx, uri, batchDir) }.getOrNull()
+            }
+
+            val inspected = imported.mapNotNull { (uri, file) ->
+                runCatching { Triple(uri, file, inspectFile(file.absolutePath)) }.getOrNull()
+            }
+
+            val pairedVideos = mutableSetOf<String>()
+            val pending = mutableListOf<MediaTaskItem>()
+
+            for ((uri, file, report) in inspected) {
+                when (report.kind) {
+                    FfiMediaKind.MOTION_PHOTO -> {
+                        pending += MediaTaskItem(
+                            contentUri = uri,
+                            inputPath = file.absolutePath,
+                            displayName = file.name,
+                            report = report,
+                        )
+                    }
+                    FfiMediaKind.LIVE_PHOTO_IMAGE, FfiMediaKind.STILL_IMAGE -> {
+                        val pair = findLivePhotoPair(file.absolutePath)
+                        if (pair != null) pairedVideos += pair
+                        val msg = if (pair == null) {
+                            if (isZh) {
+                                if (report.kind == FfiMediaKind.LIVE_PHOTO_IMAGE) {
+                                    "这是苹果实况照片，请用“选文件”同时选入对应的 .mov 视频"
+                                } else {
+                                    "这是普通静态照片（不含动态视频）；如为苹果实况图请同时选 .mov"
+                                }
+                            } else {
+                                if (report.kind == FfiMediaKind.LIVE_PHOTO_IMAGE) {
+                                    "Apple Live Photo image — please also select its matching .mov video via Files"
+                                } else {
+                                    "Ordinary still photo (not a Motion Photo); for Live Photos also pick .mov"
+                                }
+                            }
+                        } else {
+                            null
+                        }
+                        pending += MediaTaskItem(
+                            contentUri = uri,
+                            inputPath = file.absolutePath,
+                            displayName = file.name,
+                            report = report,
+                            pairedVideoPath = pair,
+                            status = if (pair != null) TaskStatus.Ready else TaskStatus.Skipped,
+                            message = msg,
+                        )
+                    }
+                    else -> Unit
+                }
+            }
+
+            for ((uri, file, report) in inspected) {
+                if ((report.kind == FfiMediaKind.LIVE_PHOTO_VIDEO || report.kind == FfiMediaKind.VIDEO) &&
+                    !pairedVideos.contains(file.absolutePath)
+                ) {
+                    val msg = if (isZh) {
+                        "单独的视频文件，请与同名的照片文件一起选入以配对转换"
+                    } else {
+                        "Standalone video — select together with its matching photo to convert"
+                    }
+                    pending += MediaTaskItem(
+                        contentUri = uri,
+                        inputPath = file.absolutePath,
+                        displayName = file.name,
+                        report = report,
+                        status = TaskStatus.Skipped,
+                        message = msg,
+                    )
+                }
+            }
+
+            _uiState.update { state ->
+                val merged = state.importItems + pending
+                state.copy(
+                    importItems = merged,
+                    selectedItemId = state.selectedItemId ?: merged.firstOrNull()?.id,
+                    isProcessing = false,
+                )
+            }
+        }
+    }
+
+    fun convertSelectedGalleryItems() {
+        val state = _uiState.value
+        val targets = state.galleryItems.filter { it.selected && it.isConvertible && it.status != TaskStatus.Done }
+        runBatchConvert(targets, isGallery = true)
+    }
+
+    fun convertImportQueue() {
+        val state = _uiState.value
+        val targets = state.importItems.filter { it.isConvertible && it.status != TaskStatus.Done }
+        runBatchConvert(targets, isGallery = false)
+    }
+
+    private fun runBatchConvert(targets: List<MediaTaskItem>, isGallery: Boolean) {
+        val state = _uiState.value
+        if (state.isProcessing || targets.isEmpty()) return
+
+        val ctx = getApplication<Application>()
+        val mode = if (state.compatMode) FfiConvertMode.COMPAT else FfiConvertMode.LOSSLESS
+        val tc = if (state.compatMode) transcoder else null
+        val saveGallery = state.autoSaveToGallery
+
+        viewModelScope.launch(Dispatchers.IO) {
+            _uiState.update { it.copy(isProcessing = true, statusBanner = null) }
+            val outDir = File(workRoot, "out_${System.currentTimeMillis()}").apply { mkdirs() }
+            val convertTempDir = File(workRoot, "convert_tmp_${System.currentTimeMillis()}").apply { mkdirs() }
+            var okCount = 0
+            var failCount = 0
+
+            try {
+                for (item in targets) {
+                    updateItem(item.id, isGallery) { it.copy(status = TaskStatus.Converting, message = null) }
+                    try {
+                        val outputPaths = mutableListOf<String>()
+                        val savedUris = mutableListOf<Uri>()
+                        val infoMsg: String
+
+                        val resolvedInputPath = if (item.inputPath.isNotEmpty() && File(item.inputPath).canRead()) {
+                            item.inputPath
+                        } else {
+                            val uri = item.contentUri ?: error("Missing media URI for ${item.displayName}")
+                            GalleryStorage.importUriToCache(ctx, uri, convertTempDir).absolutePath
+                        }
+
+                        if (item.report.kind == FfiMediaKind.MOTION_PHOTO) {
+                            val res = convertMotionToLive(
+                                inputPath = resolvedInputPath,
+                                outputDir = outDir.absolutePath,
+                                overwrite = true,
+                                assetId = null,
+                                mode = mode,
+                                transcoder = tc,
+                            )
+                            outputPaths += listOf(res.imagePath, res.videoPath)
+                            if (saveGallery) {
+                                savedUris += GalleryStorage.saveImageToGallery(ctx, File(res.imagePath))
+                                savedUris += GalleryStorage.saveVideoToGallery(ctx, File(res.videoPath))
+                            }
+                            infoMsg = if (isZh) "已转为实况照片（照片 + 视频）" else "Converted to Live Photo (photo + video)"
+                        } else {
+                            val resolvedVideoPath = when {
+                                item.pairedVideoPath != null && File(item.pairedVideoPath).canRead() -> item.pairedVideoPath
+                                item.pairedVideoUri != null ->
+                                    GalleryStorage.importUriToCache(ctx, item.pairedVideoUri, convertTempDir).absolutePath
+                                else -> item.pairedVideoPath
+                            }
+                            val res = convertLiveToMotion(
+                                imagePath = resolvedInputPath,
+                                videoPath = resolvedVideoPath,
+                                outputDir = outDir.absolutePath,
+                                overwrite = true,
+                                mode = mode,
+                                transcoder = tc,
+                            )
+                            outputPaths += res.outputPath
+                            if (saveGallery) {
+                                savedUris += GalleryStorage.saveImageToGallery(ctx, File(res.outputPath))
+                            }
+                            infoMsg = if (isZh) "已转为安卓动态照片" else "Converted to Motion Photo"
+                        }
+
+                        okCount++
+                        updateItem(item.id, isGallery) {
+                            it.copy(
+                                status = TaskStatus.Done,
+                                selected = false,
+                                outputFiles = outputPaths,
+                                savedGalleryUris = savedUris,
+                                message = infoMsg,
+                            )
+                        }
+                    } catch (t: Throwable) {
+                        failCount++
+                        updateItem(item.id, isGallery) {
+                            it.copy(
+                                status = TaskStatus.Failed,
+                                message = t.message ?: t.javaClass.simpleName,
+                            )
+                        }
+                    }
+                }
+            } finally {
+                convertTempDir.deleteRecursively()
+            }
+
+            val banner = if (isZh) {
+                "转换完成：成功 $okCount 张，失败 $failCount 张"
+            } else {
+                "Finished: $okCount succeeded, $failCount failed"
+            }
+            _uiState.update {
+                it.copy(
+                    isProcessing = false,
+                    statusBanner = banner,
+                )
+            }
+            if (saveGallery && okCount > 0 && _uiState.value.hasGalleryPermission) {
+                scanGallery(isUserRefresh = false)
+            }
+        }
+    }
+
+    private fun updateItem(
+        id: String,
+        isGallery: Boolean,
+        transform: (MediaTaskItem) -> MediaTaskItem,
+    ) {
+        _uiState.update { state ->
+            if (isGallery) {
+                state.copy(galleryItems = state.galleryItems.map { if (it.id == id) transform(it) else it })
+            } else {
+                state.copy(importItems = state.importItems.map { if (it.id == id) transform(it) else it })
+            }
+        }
+    }
+
+    companion object {
+        fun requiredGalleryPermissions(): Array<String> {
+            return when {
+                Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE -> arrayOf(
+                    Manifest.permission.READ_MEDIA_IMAGES,
+                    Manifest.permission.READ_MEDIA_VIDEO,
+                    Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED,
+                )
+                Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU -> arrayOf(
+                    Manifest.permission.READ_MEDIA_IMAGES,
+                    Manifest.permission.READ_MEDIA_VIDEO,
+                )
+                else -> arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE)
+            }
+        }
+
+        fun checkGalleryPermission(app: Application): Boolean {
+            return when {
+                Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE -> {
+                    ContextCompat.checkSelfPermission(app, Manifest.permission.READ_MEDIA_IMAGES) ==
+                        PackageManager.PERMISSION_GRANTED ||
+                        ContextCompat.checkSelfPermission(app, Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED) ==
+                        PackageManager.PERMISSION_GRANTED
+                }
+                Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU -> {
+                    ContextCompat.checkSelfPermission(app, Manifest.permission.READ_MEDIA_IMAGES) ==
+                        PackageManager.PERMISSION_GRANTED
+                }
+                else -> {
+                    ContextCompat.checkSelfPermission(app, Manifest.permission.READ_EXTERNAL_STORAGE) ==
+                        PackageManager.PERMISSION_GRANTED
+                }
+            }
+        }
+    }
+}

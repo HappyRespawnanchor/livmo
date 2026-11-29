@@ -1,0 +1,10 @@
+[package]
+name = "livmo-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Lossless Google Motion Photo <-> Apple Live Photo conversion core"
+
+[dependencies]
+thiserror = "2"
+uuid = { version = "1", features = ["v4"] }

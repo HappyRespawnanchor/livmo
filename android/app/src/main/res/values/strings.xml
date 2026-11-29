@@ -1,0 +1,64 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Livmo</string>
+    <string name="tagline">Motion Photo ↔ Live Photo</string>
+
+    <string name="tab_gallery">Gallery</string>
+    <string name="tab_import">Import</string>
+
+    <string name="pick_photos">Photos</string>
+    <string name="pick_files">Files</string>
+    <string name="convert_now">Convert</string>
+    <string name="clear_done">Clear Done</string>
+
+    <string name="compat_mode">Compatibility Mode</string>
+    <string name="compat_subtitle">Automatically adapt Apple image and audio formats for Android playback</string>
+    <string name="auto_save_gallery">Save to Gallery</string>
+    <string name="auto_save_subtitle">Save converted photos and videos directly to your system gallery</string>
+
+    <string name="empty_title">Import Photos to Convert</string>
+    <string name="empty_desc">Tap \"Photos\" for Android/Google Motion Photos, or \"Files\" to import an Apple Live Photo pair (.jpg/.heic + .mov) together.</string>
+    <string name="inspector_empty">Select an item to view details and converted files.</string>
+
+    <string name="gallery_perm_title">Scan Gallery for Dynamic Photos</string>
+    <string name="gallery_perm_desc">Grant gallery access to automatically find Google/Samsung Motion Photos and Apple Live Photos on your device.\n\nIf you prefer not to grant permission, you can always use the \"Import\" tab instead.</string>
+    <string name="gallery_grant_scan">Allow &amp; Scan Gallery</string>
+    <string name="gallery_go_import">Use Manual Import</string>
+    <string name="gallery_scanning">Scanning gallery…</string>
+    <string name="gallery_empty_result">No Motion Photos or Live Photos found. Pull down to rescan.</string>
+    <string name="gallery_rescan">Rescan</string>
+    <string name="filter_all">All</string>
+    <string name="filter_motion">Motion Photo</string>
+    <string name="filter_live">Live Photo</string>
+
+    <string name="kind_motion">Motion Photo</string>
+    <string name="kind_live">Live Photo</string>
+    <string name="kind_still">Still Photo</string>
+    <string name="kind_video">Video</string>
+    <string name="share_output">Share Output</string>
+
+    <string name="settings_title">Settings</string>
+    <string name="back">Back</string>
+    <string name="settings_section_conversion">Conversion</string>
+    <string name="settings_section_appearance">Appearance</string>
+    <string name="settings_theme">Theme</string>
+    <string name="theme_system">System</string>
+    <string name="theme_light">Light</string>
+    <string name="theme_dark">Dark</string>
+    <string name="settings_dynamic_color">Dynamic Color</string>
+    <string name="settings_dynamic_color_desc">Adapt colors from your system wallpaper (Android 12+)</string>
+    <string name="settings_section_storage">Gallery &amp; Storage</string>
+    <string name="settings_rebuild_index">Rebuild Gallery Index</string>
+    <string name="settings_rebuild_index_desc">Clear local scan index and perform a full gallery rescan</string>
+    <string name="settings_clear_cache">Clear Temporary Cache</string>
+    <string name="settings_clear_cache_desc">Cached work &amp; index files: %1$s</string>
+    <string name="settings_section_about">About &amp; Licenses</string>
+    <string name="settings_version_format">Version %1$s · Pure Rust Remuxer</string>
+    <string name="settings_license_mit">Released under the MIT License (Free &amp; Open Source Software)</string>
+    <string name="settings_open_source_licenses">Open Source Licenses</string>
+    <string name="settings_open_source_licenses_desc">Third-party free &amp; open source software notices</string>
+    <string name="active_mode_compat">Compat Mode</string>
+    <string name="active_mode_lossless">Lossless</string>
+    <string name="active_save_on">Save to Gallery</string>
+    <string name="active_save_off">App Storage Only</string>
+</resources>

@@ -1,0 +1,16 @@
+[package]
+name = "livmo-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Fast cross-platform CLI for Google Motion Photo <-> Apple Live Photo conversion"
+
+[[bin]]
+name = "livmo"
+path = "src/main.rs"
+
+[dependencies]
+livmo-core = { path = "../livmo-core" }
+clap = { version = "4", features = ["derive"] }
+rayon = "1"
+walkdir = "2"

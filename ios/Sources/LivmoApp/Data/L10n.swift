@@ -1,0 +1,87 @@
+import Foundation
+
+enum L10n {
+    static var isZh: Bool {
+        Locale.preferredLanguages.first?.hasPrefix("zh") == true
+    }
+
+    static func s(_ zh: String, _ en: String) -> String {
+        isZh ? zh : en
+    }
+
+    static let appName = "Livmo"
+    static var tagline: String { s("动态照片 ↔ 实况照片 互转", "Motion Photo ↔ Live Photo") }
+
+    static var tabImport: String { s("导入", "Import") }
+    static var tabGallery: String { s("相册", "Gallery") }
+
+    static var pickPhotos: String { s("选照片", "Photos") }
+    static var pickFiles: String { s("选文件", "Files") }
+    static var convertNow: String { s("开始转换", "Convert") }
+    static var clearDone: String { s("清理已完成", "Clear Done") }
+
+    static var activeModeCompat: String { s("兼容模式", "Compat Mode") }
+    static var activeModeLossless: String { s("无损原样", "Lossless") }
+    static var activeSaveOn: String { s("自动存相册", "Save to Photos") }
+    static var activeSaveOff: String { s("仅应用内输出", "App Storage Only") }
+
+    static var emptyTitle: String { s("导入要转换的动态照片", "Import Photos to Convert") }
+    static var emptyDesc: String {
+        s(
+            "点上方“选照片”可从系统相册直接导入实况照片；若导入安卓动态照片或散装的 .jpg/.heic + .mov 文件对，请使用“选文件”。",
+            "Tap \"Photos\" for Live Photos from your library, or \"Files\" for Android Motion Photos and (.jpg/.heic + .mov) pairs."
+        )
+    }
+    static var inspectorEmpty: String { s("选择一项以查看元数据与输出文件。", "Select an item to view details and output files.") }
+
+    static var galleryPermTitle: String { s("自动发现相册中的动态照片", "Scan Photos for Dynamic Media") }
+    static var galleryPermDesc: String {
+        s(
+            "授权访问系统相册后，可自动筛选出苹果实况照片与导入进来的安卓动态照片；若不想授权，也可以一直在“导入”页手动选取。",
+            "Allow Photos access to automatically find Apple Live Photos and Google Motion Photos, or continue using the Import tab manually."
+        )
+    }
+    static var galleryGrantScan: String { s("授权并扫描相册", "Allow & Scan Photos") }
+    static var galleryGoImport: String { s("去手动导入", "Use Manual Import") }
+    static var galleryScanning: String { s("正在扫描相册…", "Scanning library…") }
+    static var galleryEmptyResult: String {
+        s("相册里暂未发现动态照片或实况照片，下拉可重新扫描。", "No Motion Photos or Live Photos found. Pull down to rescan.")
+    }
+
+    static var filterAll: String { s("全部", "All") }
+    static var filterMotion: String { s("动态照片", "Motion Photo") }
+    static var filterLive: String { s("实况照片", "Live Photo") }
+
+    static var kindMotion: String { s("动态照片", "Motion Photo") }
+    static var kindLive: String { s("实况照片", "Live Photo") }
+    static var kindStill: String { s("普通照片", "Still Photo") }
+    static var kindVideo: String { s("视频", "Video") }
+
+    static var settingsTitle: String { s("设置", "Settings") }
+    static var sectionConversion: String { s("转换偏好", "Conversion") }
+    static var compatMode: String { s("兼容模式", "Compatibility Mode") }
+    static var compatSubtitle: String {
+        s("自动转换苹果 HEIC/LPCM 与安卓播放兼容格式（视频流无损直拷）", "Adapt HEIC & LPCM audio via ImageIO/AVFoundation (video copied bit-exact)")
+    }
+    static var autoSaveGallery: String { s("保存到相册", "Save to Photos") }
+    static var autoSaveSubtitle: String {
+        s("转换完成后自动写入系统“照片”图库（实况图以原生 Live Photo 保存）", "Automatically save converted Motion & native Live Photos to Photos")
+    }
+    static var sectionAppearance: String { s("外观显示", "Appearance") }
+    static var themeModeTitle: String { s("主题模式", "Theme") }
+    static var themeSystem: String { s("跟随系统", "System") }
+    static var themeLight: String { s("浅色", "Light") }
+    static var themeDark: String { s("深色", "Dark") }
+    static var sectionStorage: String { s("相册与存储", "Gallery & Storage") }
+    static var rebuildIndex: String { s("重建相册扫描索引", "Rebuild Gallery Index") }
+    static var rebuildIndexDesc: String { s("清空本地索引缓存并全量重新扫描相册", "Clear cached index and perform a full rescan") }
+    static var clearCache: String { s("清理临时缓存", "Clear Temporary Cache") }
+    static var sectionAbout: String { s("关于与许可", "About & Licenses") }
+    static var versionEngine: String { s("版本 0.1.0 · 纯 Rust 无损封装引擎", "Version 0.1.0 · Pure Rust Remuxer") }
+    static var licenseMit: String { s("基于 MIT 许可发布的自由与开源软件", "Released under the MIT License (Free & Open Source Software)") }
+    static var openSourceLicenses: String { s("自由与开源软件使用许可", "Open Source Licenses") }
+    static var openSourceLicensesDesc: String {
+        s("查看依赖的第三方开源组件与版权声明", "View third-party libraries and copyright notices")
+    }
+    static var shareOutput: String { s("分享或存储输出文件", "Share Output Files") }
+}

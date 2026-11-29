@@ -1,0 +1,140 @@
+import SwiftUI
+
+struct SettingsView: View {
+    @EnvironmentObject private var store: LivmoStore
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                if let msg = store.settingsMessage {
+                    Section {
+                        HStack(spacing: 8) {
+                            Image(systemName: "checkmark.circle.fill")
+                                .foregroundStyle(Color("AccentColor"))
+                            Text(msg)
+                                .font(.subheadline)
+                        }
+                    }
+                }
+
+                Section(L10n.sectionConversion) {
+                    Toggle(isOn: $store.compatMode) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(L10n.compatMode)
+                            Text(L10n.compatSubtitle)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    Toggle(isOn: $store.autoSaveToGallery) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(L10n.autoSaveGallery)
+                            Text(L10n.autoSaveSubtitle)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                }
+
+                Section(L10n.sectionAppearance) {
+                    Picker(L10n.themeModeTitle, selection: Binding(
+                        get: { store.themeMode },
+                        set: { store.themeMode = $0 }
+                    )) {
+                        Text(L10n.themeSystem).tag(ThemeMode.system)
+                        Text(L10n.themeLight).tag(ThemeMode.light)
+                        Text(L10n.themeDark).tag(ThemeMode.dark)
+                    }
+                }
+
+                Section(L10n.sectionStorage) {
+                    if store.hasGalleryPermission {
+                        Button {
+                            store.forceFullGalleryRescan()
+                            dismiss()
+                        } label: {
+                            HStack {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(L10n.rebuildIndex)
+                                        .foregroundStyle(.primary)
+                                    Text(L10n.rebuildIndexDesc)
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                }
+                                Spacer()
+                                Image(systemName: "arrow.clockwise")
+                            }
+                        }
+                    }
+
+                    Button {
+                        store.clearAppCache()
+                    } label: {
+                        HStack {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(L10n.clearCache)
+                                    .foregroundStyle(.primary)
+                                Text(
+                                    L10n.s(
+                                        "当前占用约 \(formatByteCount(UInt64(max(0, store.cacheSizeBytes))))（可安全释放）",
+                                        "Cached work & index files: \(formatByteCount(UInt64(max(0, store.cacheSizeBytes))))"
+                                    )
+                                )
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            Image(systemName: "trash")
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                }
+
+                Section(L10n.sectionAbout) {
+                    HStack(spacing: 12) {
+                        ZStack {
+                            RoundedRectangle(cornerRadius: 12)
+                                .fill(Color("AccentColor").opacity(0.16))
+                                .frame(width: 44, height: 44)
+                            Image(systemName: "photo.circle.fill")
+                                .font(.title2)
+                                .foregroundStyle(Color("AccentColor"))
+                        }
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(L10n.appName)
+                                .font(.headline)
+                            Text(L10n.versionEngine)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                            Text(L10n.licenseMit)
+                                .font(.caption2)
+                                .foregroundStyle(Color("AccentColor"))
+                        }
+                    }
+                    .padding(.vertical, 4)
+
+                    NavigationLink {
+                        OpenSourceLicensesView()
+                    } label: {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(L10n.openSourceLicenses)
+                            Text(L10n.openSourceLicensesDesc)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                }
+            }
+            .navigationTitle(L10n.settingsTitle)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button(L10n.s("完成", "Done")) { dismiss() }
+                }
+            }
+            .tint(Color("AccentColor"))
+            .onAppear { store.refreshCacheSize() }
+        }
+    }
+}

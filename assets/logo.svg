@@ -1,0 +1,41 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <linearGradient id="bg-p1" x1="48" y1="32" x2="464" y2="480" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#18C28B" />
+      <stop offset="100%" stop-color="#087F5B" />
+    </linearGradient>
+    <linearGradient id="card-p1" x1="180" y1="180" x2="332" y2="332" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF" />
+      <stop offset="100%" stop-color="#EDF8F4" />
+    </linearGradient>
+    <filter id="shadow-p1" x="-22%" y="-22%" width="144%" height="144%">
+      <feDropShadow dx="0" dy="8" stdDeviation="10" flood-color="#053829" flood-opacity="0.28" />
+    </filter>
+  </defs>
+
+  <!-- Emerald squircle -->
+  <rect x="24" y="24" width="464" height="464" rx="112" ry="112" fill="url(#bg-p1)" />
+
+  <!-- Top orbital arrow -->
+  <path d="M 135 171 A 148 148 0 0 1 393 200"
+        fill="none" stroke="#FFFFFF" stroke-width="20" stroke-linecap="round" />
+  <path d="M 363 184 L 393 200 L 404 168"
+        fill="none" stroke="#FFFFFF" stroke-width="20" stroke-linecap="round" stroke-linejoin="round" />
+
+  <!-- Bottom orbital arrow (exact 180-deg symmetry) -->
+  <g transform="rotate(180 256 256)">
+    <path d="M 135 171 A 148 148 0 0 1 393 200"
+          fill="none" stroke="#FFFFFF" stroke-width="20" stroke-linecap="round" />
+    <path d="M 363 184 L 393 200 L 404 168"
+          fill="none" stroke="#FFFFFF" stroke-width="20" stroke-linecap="round" stroke-linejoin="round" />
+  </g>
+
+  <!-- Centered crisp white photo card -->
+  <g filter="url(#shadow-p1)">
+    <rect x="180" y="180" width="152" height="152" rx="34" ry="34" fill="url(#card-p1)" />
+    <!-- Photo sun + minimalist mountain ridge -->
+    <circle cx="286" cy="224" r="14" fill="#14B07D" />
+    <path d="M 209 292 L 240 255 C 244 250 251 250 255 255 L 270 273 L 281 261 C 285 257 291 257 295 262 L 303 272"
+          fill="none" stroke="#0B8A63" stroke-width="14" stroke-linecap="round" stroke-linejoin="round" />
+  </g>
+</svg>

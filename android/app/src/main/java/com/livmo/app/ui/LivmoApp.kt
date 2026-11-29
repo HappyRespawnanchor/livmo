@@ -1,0 +1,1722 @@
+package com.livmo.app.ui
+
+import android.content.Intent
+import android.graphics.Bitmap
+import android.net.Uri
+import android.os.Build
+import android.util.LruCache
+import android.util.Size
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
+import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Collections
+import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.ErrorOutline
+import androidx.compose.material.icons.rounded.ExpandLess
+import androidx.compose.material.icons.rounded.ExpandMore
+import androidx.compose.material.icons.rounded.FolderOpen
+import androidx.compose.material.icons.rounded.Info
+import androidx.compose.material.icons.rounded.Movie
+import androidx.compose.material.icons.rounded.PhotoLibrary
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.Share
+import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material.icons.rounded.UploadFile
+import androidx.compose.material3.AssistChip
+import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationRail
+import androidx.compose.material3.NavigationRailItem
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.core.content.FileProvider
+import androidx.lifecycle.viewmodel.compose.viewModel
+import com.livmo.app.R
+import com.livmo.app.data.OpenSourceLicenses
+import com.livmo.app.data.OpenSourceLibrary
+import com.livmo.app.data.ThemeMode
+import com.livmo.app.viewmodel.AppTab
+import com.livmo.app.viewmodel.GalleryFilter
+import com.livmo.app.viewmodel.LivmoUiState
+import com.livmo.app.viewmodel.LivmoViewModel
+import com.livmo.app.viewmodel.MediaTaskItem
+import com.livmo.app.viewmodel.TaskStatus
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import uniffi.livmo_ffi.FfiMediaKind
+import java.io.File
+import java.util.Locale
+
+private enum class ScreenRoute {
+    Main,
+    Settings,
+    Licenses,
+}
+
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+fun LivmoApp(vm: LivmoViewModel = viewModel()) {
+    val state by vm.uiState.collectAsState()
+    val context = LocalContext.current
+    var route by remember { mutableStateOf(ScreenRoute.Main) }
+
+    BackHandler(enabled = route != ScreenRoute.Main) {
+        route = if (route == ScreenRoute.Licenses) ScreenRoute.Settings else ScreenRoute.Main
+    }
+
+    if (route == ScreenRoute.Licenses) {
+        OpenSourceLicensesScreen(onBack = { route = ScreenRoute.Settings })
+        return
+    }
+
+    if (route == ScreenRoute.Settings) {
+        SettingsScreen(
+            state = state,
+            onBack = { route = ScreenRoute.Main },
+            onCompatChanged = vm::setCompatMode,
+            onAutoSaveChanged = vm::setAutoSaveToGallery,
+            onThemeModeChanged = vm::setThemeMode,
+            onDynamicColorChanged = vm::setDynamicColor,
+            onRebuildGalleryIndex = {
+                vm.forceFullGalleryRescan()
+                route = ScreenRoute.Main
+            },
+            onClearCache = vm::clearAppCache,
+            onOpenLicenses = { route = ScreenRoute.Licenses },
+        )
+        return
+    }
+
+    val permissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestMultiplePermissions()
+    ) { result ->
+        val granted = result.values.any { it }
+        vm.onGalleryPermissionResult(granted)
+    }
+
+    val photoPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickMultipleVisualMedia(maxItems = 50)
+    ) { uris ->
+        vm.importUris(uris)
+    }
+
+    val filesPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenMultipleDocuments()
+    ) { uris ->
+        vm.importUris(uris)
+    }
+
+    var showMobileInspector by remember { mutableStateOf(false) }
+
+    val openPhotoPicker = {
+        photoPickerLauncher.launch(
+            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)
+        )
+    }
+    val openFilePicker = {
+        filesPickerLauncher.launch(arrayOf("image/*", "video/*", "*/*"))
+    }
+    val shareOutputs: (List<String>) -> Unit = { paths ->
+        val uris = ArrayList(paths.map { path ->
+            FileProvider.getUriForFile(
+                context,
+                "${context.packageName}.fileprovider",
+                File(path)
+            )
+        })
+        if (uris.isNotEmpty()) {
+            val intent = if (uris.size == 1) {
+                Intent(Intent.ACTION_SEND).apply {
+                    type = "*/*"
+                    putExtra(Intent.EXTRA_STREAM, uris.first())
+                }
+            } else {
+                Intent(Intent.ACTION_SEND_MULTIPLE).apply {
+                    type = "*/*"
+                    putParcelableArrayListExtra(Intent.EXTRA_STREAM, uris)
+                }
+            }.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            context.startActivity(Intent.createChooser(intent, context.getString(R.string.share_output)))
+        }
+    }
+
+    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+        val isExpanded = maxWidth >= 600.dp
+        val isCompactHeight = maxHeight < 480.dp
+
+        Scaffold(
+            topBar = {
+                TopAppBar(
+                    colors = TopAppBarDefaults.topAppBarColors(
+                        containerColor = MaterialTheme.colorScheme.background
+                    ),
+                    title = {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(36.dp)
+                                    .clip(MaterialTheme.shapes.small)
+                                    .background(MaterialTheme.colorScheme.primaryContainer),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    painter = painterResource(R.drawable.ic_livmo_mark),
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                    modifier = Modifier.size(22.dp)
+                                )
+                            }
+                            Column {
+                                Text(
+                                    text = stringResource(R.string.app_name),
+                                    style = MaterialTheme.typography.titleLarge
+                                )
+                                Text(
+                                    text = stringResource(R.string.tagline),
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    },
+                    actions = {
+                        if (state.activeTab == AppTab.Import && state.importItems.any { it.status == TaskStatus.Done }) {
+                            OutlinedButton(
+                                onClick = vm::clearCompleted,
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                            ) {
+                                Text(stringResource(R.string.clear_done), maxLines = 1)
+                            }
+                        }
+                        IconButton(
+                            onClick = {
+                                vm.clearSettingsMessage()
+                                vm.refreshCacheSize()
+                                route = ScreenRoute.Settings
+                            }
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Settings,
+                                contentDescription = stringResource(R.string.settings_title)
+                            )
+                        }
+                    }
+                )
+            },
+            bottomBar = {
+                if (!isExpanded) {
+                    NavigationBar {
+                        NavigationBarItem(
+                            selected = state.activeTab == AppTab.Import,
+                            onClick = { vm.setTab(AppTab.Import) },
+                            icon = { Icon(Icons.Rounded.UploadFile, contentDescription = null) },
+                            label = { Text(stringResource(R.string.tab_import), maxLines = 1) }
+                        )
+                        NavigationBarItem(
+                            selected = state.activeTab == AppTab.Gallery,
+                            onClick = { vm.setTab(AppTab.Gallery) },
+                            icon = { Icon(Icons.Rounded.Collections, contentDescription = null) },
+                            label = { Text(stringResource(R.string.tab_gallery), maxLines = 1) }
+                        )
+                    }
+                }
+            }
+        ) { innerPadding ->
+            Row(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(innerPadding)
+            ) {
+                if (isExpanded) {
+                    NavigationRail(
+                        containerColor = MaterialTheme.colorScheme.surfaceContainerLow
+                    ) {
+                        Spacer(Modifier.height(12.dp))
+                        NavigationRailItem(
+                            selected = state.activeTab == AppTab.Import,
+                            onClick = { vm.setTab(AppTab.Import) },
+                            icon = { Icon(Icons.Rounded.UploadFile, contentDescription = null) },
+                            label = { Text(stringResource(R.string.tab_import)) }
+                        )
+                        NavigationRailItem(
+                            selected = state.activeTab == AppTab.Gallery,
+                            onClick = { vm.setTab(AppTab.Gallery) },
+                            icon = { Icon(Icons.Rounded.Collections, contentDescription = null) },
+                            label = { Text(stringResource(R.string.tab_gallery)) }
+                        )
+                    }
+                }
+
+                Box(modifier = Modifier.weight(1f).fillMaxHeight()) {
+                    when (state.activeTab) {
+                        AppTab.Gallery -> GalleryTabContent(
+                            state = state,
+                            isExpanded = isExpanded,
+                            isCompactHeight = isCompactHeight,
+                            onRequestPermission = {
+                                permissionLauncher.launch(LivmoViewModel.requiredGalleryPermissions())
+                            },
+                            onRefreshGallery = { vm.scanGallery(isUserRefresh = true) },
+                            onSwitchToImport = { vm.setTab(AppTab.Import) },
+                            onFilterChanged = vm::setGalleryFilter,
+                            onToggleSelect = { item ->
+                                vm.selectItem(item.id)
+                                vm.toggleGallerySelection(item.id)
+                            },
+                            onInspect = { item ->
+                                vm.selectItem(item.id)
+                                if (!isExpanded) showMobileInspector = true
+                            },
+                            onConvertSelected = vm::convertSelectedGalleryItems,
+                            onOpenSettings = {
+                                vm.clearSettingsMessage()
+                                vm.refreshCacheSize()
+                                route = ScreenRoute.Settings
+                            },
+                            onShare = shareOutputs,
+                        )
+                        AppTab.Import -> ImportTabContent(
+                            state = state,
+                            isExpanded = isExpanded,
+                            isCompactHeight = isCompactHeight,
+                            onPickPhotos = openPhotoPicker,
+                            onPickFiles = openFilePicker,
+                            onConvert = vm::convertImportQueue,
+                            onSelectItem = { id ->
+                                vm.selectItem(id)
+                                if (!isExpanded) showMobileInspector = true
+                            },
+                            onRemoveItem = vm::removeImportItem,
+                            onOpenSettings = {
+                                vm.clearSettingsMessage()
+                                vm.refreshCacheSize()
+                                route = ScreenRoute.Settings
+                            },
+                            onShare = shareOutputs,
+                        )
+                    }
+                }
+            }
+        }
+
+        if (!isExpanded && showMobileInspector && state.selectedItem != null) {
+            ModalBottomSheet(onDismissRequest = { showMobileInspector = false }) {
+                InspectorDetailPane(
+                    item = state.selectedItem,
+                    onShare = shareOutputs,
+                    modifier = Modifier.padding(bottom = 24.dp)
+                )
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun GalleryTabContent(
+    state: LivmoUiState,
+    isExpanded: Boolean,
+    isCompactHeight: Boolean,
+    onRequestPermission: () -> Unit,
+    onRefreshGallery: () -> Unit,
+    onSwitchToImport: () -> Unit,
+    onFilterChanged: (GalleryFilter) -> Unit,
+    onToggleSelect: (MediaTaskItem) -> Unit,
+    onInspect: (MediaTaskItem) -> Unit,
+    onConvertSelected: () -> Unit,
+    onOpenSettings: () -> Unit,
+    onShare: (List<String>) -> Unit,
+) {
+    if (!state.hasGalleryPermission) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .verticalScroll(rememberScrollState())
+                .padding(if (isCompactHeight) 12.dp else 24.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Card(
+                shape = MaterialTheme.shapes.extraLarge,
+                colors = CardDefaults.cardColors(
+                    containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
+                ),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                if (isCompactHeight) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(44.dp)
+                                    .clip(CircleShape)
+                                    .background(MaterialTheme.colorScheme.primaryContainer),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Collections,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                    modifier = Modifier.size(22.dp)
+                                )
+                            }
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = stringResource(R.string.gallery_perm_title),
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Text(
+                                    text = stringResource(R.string.gallery_perm_desc),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Button(
+                                onClick = onRequestPermission,
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Text(stringResource(R.string.gallery_grant_scan), maxLines = 1)
+                            }
+                            OutlinedButton(
+                                onClick = onSwitchToImport,
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Text(stringResource(R.string.gallery_go_import), maxLines = 1)
+                            }
+                        }
+                    }
+                } else {
+                    Column(
+                        modifier = Modifier.padding(24.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(14.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(64.dp)
+                                .clip(CircleShape)
+                                .background(MaterialTheme.colorScheme.primaryContainer),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Collections,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                modifier = Modifier.size(32.dp)
+                            )
+                        }
+                        Text(
+                            text = stringResource(R.string.gallery_perm_title),
+                            style = MaterialTheme.typography.titleLarge,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = stringResource(R.string.gallery_perm_desc),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Button(
+                            onClick = onRequestPermission,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(stringResource(R.string.gallery_grant_scan))
+                        }
+                        TextButton(onClick = onSwitchToImport) {
+                            Text(stringResource(R.string.gallery_go_import))
+                        }
+                    }
+                }
+            }
+        }
+        return
+    }
+
+    val selectedCount = state.galleryItems.count { it.selected && it.isConvertible && it.status != TaskStatus.Done }
+
+    Row(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(horizontal = 16.dp),
+        horizontalArrangement = Arrangement.spacedBy(16.dp)
+    ) {
+        Column(
+            modifier = Modifier
+                .weight(1.2f)
+                .fillMaxHeight(),
+            verticalArrangement = Arrangement.spacedBy(if (isCompactHeight) 6.dp else 10.dp)
+        ) {
+            CompactSettingsRow(
+                compatMode = state.compatMode,
+                autoSave = state.autoSaveToGallery,
+                onOpenSettings = onOpenSettings,
+                statusBanner = state.statusBanner,
+            )
+
+            // Filter chips (scrollable on narrow screens or long locale strings)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                FilterChip(
+                    selected = state.galleryFilter == GalleryFilter.All,
+                    onClick = { onFilterChanged(GalleryFilter.All) },
+                    label = { Text("${stringResource(R.string.filter_all)} (${state.galleryItems.size})", maxLines = 1) }
+                )
+                FilterChip(
+                    selected = state.galleryFilter == GalleryFilter.MotionOnly,
+                    onClick = { onFilterChanged(GalleryFilter.MotionOnly) },
+                    label = {
+                        Text(
+                            "${stringResource(R.string.filter_motion)} (${state.galleryItems.count { it.isMotionPhoto }})",
+                            maxLines = 1
+                        )
+                    }
+                )
+                FilterChip(
+                    selected = state.galleryFilter == GalleryFilter.LiveOnly,
+                    onClick = { onFilterChanged(GalleryFilter.LiveOnly) },
+                    label = {
+                        Text(
+                            "${stringResource(R.string.filter_live)} (${state.galleryItems.count { it.isLivePhoto }})",
+                            maxLines = 1
+                        )
+                    }
+                )
+            }
+
+            if (state.isScanningGallery && state.galleryItems.isNotEmpty()) {
+                Surface(
+                    shape = MaterialTheme.shapes.medium,
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = state.scanProgressText ?: stringResource(R.string.gallery_scanning),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                    }
+                }
+            }
+
+            PullToRefreshBox(
+                isRefreshing = state.isRefreshingGallery,
+                onRefresh = onRefreshGallery,
+                modifier = Modifier.weight(1f).fillMaxWidth()
+            ) {
+                if (state.isScanningGallery && state.galleryItems.isEmpty()) {
+                    Surface(
+                        shape = MaterialTheme.shapes.large,
+                        color = MaterialTheme.colorScheme.surfaceContainerLow,
+                        modifier = Modifier.fillMaxSize()
+                    ) {
+                        Column(
+                            modifier = Modifier.fillMaxSize().padding(24.dp),
+                            verticalArrangement = Arrangement.Center,
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) {
+                            CircularProgressIndicator()
+                            Spacer(Modifier.height(14.dp))
+                            Text(
+                                text = state.scanProgressText ?: stringResource(R.string.gallery_scanning),
+                                style = MaterialTheme.typography.bodyMedium
+                            )
+                        }
+                    }
+                } else if (state.currentList.isEmpty()) {
+                    Surface(
+                        shape = MaterialTheme.shapes.large,
+                        color = MaterialTheme.colorScheme.surfaceContainerLow,
+                        modifier = Modifier.fillMaxSize()
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .verticalScroll(rememberScrollState())
+                                .padding(24.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = stringResource(R.string.gallery_empty_result),
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                } else {
+                    LazyVerticalGrid(
+                        columns = GridCells.Adaptive(minSize = 148.dp),
+                        modifier = Modifier.fillMaxSize(),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        contentPadding = PaddingValues(bottom = 10.dp)
+                    ) {
+                        items(state.currentList, key = { it.id }) { item ->
+                            GalleryPhotoCard(
+                                item = item,
+                                onClick = { onToggleSelect(item) },
+                                onInfoClick = { onInspect(item) }
+                            )
+                        }
+                    }
+                }
+            }
+
+            if (selectedCount > 0 || state.isProcessing) {
+                Button(
+                    onClick = onConvertSelected,
+                    enabled = selectedCount > 0 && !state.isProcessing,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = 8.dp)
+                        .height(48.dp)
+                ) {
+                    if (state.isProcessing) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(18.dp),
+                            strokeWidth = 2.dp,
+                            color = MaterialTheme.colorScheme.onPrimary
+                        )
+                        Spacer(Modifier.width(8.dp))
+                    } else {
+                        Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(20.dp))
+                        Spacer(Modifier.width(6.dp))
+                    }
+                    Text("${stringResource(R.string.convert_now)} ($selectedCount)")
+                }
+            }
+        }
+
+        if (isExpanded) {
+            Surface(
+                modifier = Modifier
+                    .weight(0.8f)
+                    .fillMaxHeight()
+                    .padding(bottom = 12.dp),
+                shape = MaterialTheme.shapes.extraLarge,
+                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                tonalElevation = 2.dp
+            ) {
+                InspectorDetailPane(item = state.selectedItem, onShare = onShare)
+            }
+        }
+    }
+}
+
+private object GalleryThumbnailCache {
+    private val cache = object : LruCache<Uri, Bitmap>(24 * 1024 * 1024) {
+        override fun sizeOf(key: Uri, value: Bitmap): Int = value.byteCount.coerceAtLeast(1)
+    }
+
+    fun get(uri: Uri): Bitmap? = cache.get(uri)
+
+    fun put(uri: Uri, bitmap: Bitmap) {
+        cache.put(uri, bitmap)
+    }
+}
+
+@Composable
+private fun GalleryPhotoCard(
+    item: MediaTaskItem,
+    onClick: () -> Unit,
+    onInfoClick: () -> Unit,
+) {
+    val context = LocalContext.current
+    val initialThumb = remember(item.contentUri) {
+        item.contentUri?.let { GalleryThumbnailCache.get(it) }
+    }
+    val thumbnail by produceState<Bitmap?>(initialValue = initialThumb, item.contentUri) {
+        if (value == null) {
+            value = withContext(Dispatchers.IO) {
+                item.contentUri?.let { uri ->
+                    GalleryThumbnailCache.get(uri) ?: runCatching {
+                        context.contentResolver.loadThumbnail(uri, Size(320, 320), null)
+                    }.getOrNull()?.also { bmp ->
+                        GalleryThumbnailCache.put(uri, bmp)
+                    }
+                }
+            }
+        }
+    }
+
+    Card(
+        shape = MaterialTheme.shapes.medium,
+        colors = CardDefaults.cardColors(
+            containerColor = if (item.selected) {
+                MaterialTheme.colorScheme.primaryContainer
+            } else {
+                MaterialTheme.colorScheme.surfaceContainer
+            }
+        ),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+    ) {
+        Column {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .aspectRatio(1f)
+                    .background(MaterialTheme.colorScheme.surfaceVariant)
+            ) {
+                if (thumbnail != null) {
+                    Image(
+                        bitmap = thumbnail!!.asImageBitmap(),
+                        contentDescription = item.displayName,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                } else {
+                    Icon(
+                        imageVector = if (item.isMotionPhoto) Icons.Rounded.Movie else Icons.Rounded.PhotoLibrary,
+                        contentDescription = null,
+                        modifier = Modifier.align(Alignment.Center).size(36.dp),
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+
+                // Type badge
+                Surface(
+                    shape = MaterialTheme.shapes.small,
+                    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.88f),
+                    modifier = Modifier.align(Alignment.TopStart).padding(6.dp)
+                ) {
+                    Text(
+                        text = if (item.isMotionPhoto) {
+                            stringResource(R.string.kind_motion)
+                        } else {
+                            stringResource(R.string.kind_live)
+                        },
+                        style = MaterialTheme.typography.labelSmall,
+                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp)
+                    )
+                }
+
+                // Selection / Done indicator
+                when {
+                    item.status == TaskStatus.Done -> {
+                        Icon(
+                            imageVector = Icons.Rounded.CheckCircle,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier
+                                .align(Alignment.TopEnd)
+                                .padding(6.dp)
+                                .size(24.dp)
+                                .background(Color.White, CircleShape)
+                        )
+                    }
+                    item.selected -> {
+                        Icon(
+                            imageVector = Icons.Rounded.CheckCircle,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier
+                                .align(Alignment.TopEnd)
+                                .padding(6.dp)
+                                .size(24.dp)
+                                .background(Color.White, CircleShape)
+                        )
+                    }
+                }
+            }
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 8.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = item.message ?: item.displayName,
+                    style = MaterialTheme.typography.labelMedium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                IconButton(onClick = onInfoClick, modifier = Modifier.size(28.dp)) {
+                    Icon(
+                        imageVector = Icons.Rounded.Info,
+                        contentDescription = "Details",
+                        modifier = Modifier.size(16.dp)
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ImportTabContent(
+    state: LivmoUiState,
+    isExpanded: Boolean,
+    isCompactHeight: Boolean,
+    onPickPhotos: () -> Unit,
+    onPickFiles: () -> Unit,
+    onConvert: () -> Unit,
+    onSelectItem: (String) -> Unit,
+    onRemoveItem: (String) -> Unit,
+    onOpenSettings: () -> Unit,
+    onShare: (List<String>) -> Unit,
+) {
+    val convertibleCount = state.importItems.count { it.isConvertible && it.status != TaskStatus.Done }
+
+    Row(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(horizontal = 16.dp),
+        horizontalArrangement = Arrangement.spacedBy(16.dp)
+    ) {
+        Column(
+            modifier = Modifier
+                .weight(1.1f)
+                .fillMaxHeight(),
+            verticalArrangement = Arrangement.spacedBy(if (isCompactHeight) 6.dp else 10.dp)
+        ) {
+            CompactSettingsRow(
+                compatMode = state.compatMode,
+                autoSave = state.autoSaveToGallery,
+                onOpenSettings = onOpenSettings,
+                statusBanner = state.statusBanner,
+            )
+
+            // Clean 2-button import row — plenty of room even on narrow portrait phones!
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                val btnHeight = if (isCompactHeight) 40.dp else 46.dp
+                FilledTonalButton(
+                    onClick = onPickPhotos,
+                    modifier = Modifier.weight(1f).height(btnHeight)
+                ) {
+                    Icon(Icons.Rounded.PhotoLibrary, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text(stringResource(R.string.pick_photos), maxLines = 1)
+                }
+                FilledTonalButton(
+                    onClick = onPickFiles,
+                    modifier = Modifier.weight(1f).height(btnHeight)
+                ) {
+                    Icon(Icons.Rounded.FolderOpen, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text(stringResource(R.string.pick_files), maxLines = 1)
+                }
+            }
+
+            if (state.importItems.isEmpty()) {
+                Surface(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .padding(bottom = if (isCompactHeight) 6.dp else 10.dp),
+                    shape = MaterialTheme.shapes.large,
+                    color = MaterialTheme.colorScheme.surfaceContainerLow
+                ) {
+                    if (isCompactHeight) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .verticalScroll(rememberScrollState())
+                                .padding(horizontal = 16.dp, vertical = 12.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(14.dp)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(44.dp)
+                                        .clip(CircleShape)
+                                        .background(MaterialTheme.colorScheme.primaryContainer),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.AutoAwesome,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                        modifier = Modifier.size(22.dp)
+                                    )
+                                }
+                                Column(
+                                    modifier = Modifier.weight(1f),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Text(
+                                        text = stringResource(R.string.empty_title),
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                    Text(
+                                        text = stringResource(R.string.empty_desc),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                        }
+                    } else {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .verticalScroll(rememberScrollState())
+                                .padding(24.dp),
+                            verticalArrangement = Arrangement.Center,
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(60.dp)
+                                    .clip(CircleShape)
+                                    .background(MaterialTheme.colorScheme.primaryContainer),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.AutoAwesome,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                    modifier = Modifier.size(30.dp)
+                                )
+                            }
+                            Spacer(Modifier.height(14.dp))
+                            Text(
+                                text = stringResource(R.string.empty_title),
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Spacer(Modifier.height(8.dp))
+                            Text(
+                                text = stringResource(R.string.empty_desc),
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+            } else {
+                LazyColumn(
+                    modifier = Modifier.weight(1f).fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    contentPadding = PaddingValues(bottom = 10.dp)
+                ) {
+                    items(state.importItems, key = { it.id }) { item ->
+                        val selected = item.id == state.selectedItemId
+                        Card(
+                            shape = MaterialTheme.shapes.medium,
+                            colors = CardDefaults.cardColors(
+                                containerColor = if (selected) {
+                                    MaterialTheme.colorScheme.secondaryContainer
+                                } else {
+                                    MaterialTheme.colorScheme.surfaceContainer
+                                }
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { onSelectItem(item.id) }
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                StatusLeadingIcon(item.status, item.report.kind)
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = item.displayName,
+                                        style = MaterialTheme.typography.titleSmall,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    val subtitle = item.message ?: kindSummary(item)
+                                    Text(
+                                        text = subtitle,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = if (item.status == TaskStatus.Failed) {
+                                            MaterialTheme.colorScheme.error
+                                        } else {
+                                            MaterialTheme.colorScheme.onSurfaceVariant
+                                        },
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                IconButton(onClick = { onRemoveItem(item.id) }) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.DeleteOutline,
+                                        contentDescription = "Remove"
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (convertibleCount > 0 || state.isProcessing) {
+                Button(
+                    onClick = onConvert,
+                    enabled = convertibleCount > 0 && !state.isProcessing,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = 10.dp)
+                        .height(48.dp)
+                ) {
+                    if (state.isProcessing) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(18.dp),
+                            strokeWidth = 2.dp,
+                            color = MaterialTheme.colorScheme.onPrimary
+                        )
+                        Spacer(Modifier.width(8.dp))
+                    } else {
+                        Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(20.dp))
+                        Spacer(Modifier.width(6.dp))
+                    }
+                    Text("${stringResource(R.string.convert_now)} ($convertibleCount)")
+                }
+            }
+        }
+
+        if (isExpanded) {
+            Surface(
+                modifier = Modifier
+                    .weight(0.9f)
+                    .fillMaxHeight()
+                    .padding(bottom = 12.dp),
+                shape = MaterialTheme.shapes.extraLarge,
+                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                tonalElevation = 2.dp
+            ) {
+                InspectorDetailPane(item = state.selectedItem, onShare = onShare)
+            }
+        }
+    }
+}
+
+@Composable
+private fun CompactSettingsRow(
+    compatMode: Boolean,
+    autoSave: Boolean,
+    onOpenSettings: () -> Unit,
+    statusBanner: String?,
+) {
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        Surface(
+            shape = MaterialTheme.shapes.medium,
+            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(MaterialTheme.shapes.medium)
+                .clickable(onClick = onOpenSettings)
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 9.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Tune,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(18.dp)
+                )
+                val modeText = stringResource(if (compatMode) R.string.active_mode_compat else R.string.active_mode_lossless)
+                val saveText = stringResource(if (autoSave) R.string.active_save_on else R.string.active_save_off)
+                Text(
+                    text = "$modeText · $saveText",
+                    style = MaterialTheme.typography.labelLarge,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                Icon(
+                    imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                    contentDescription = stringResource(R.string.settings_title),
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(18.dp)
+                )
+            }
+        }
+        AnimatedVisibility(visible = statusBanner != null) {
+            Surface(
+                shape = MaterialTheme.shapes.small,
+                color = MaterialTheme.colorScheme.tertiaryContainer,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(
+                    text = statusBanner.orEmpty(),
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.onTertiaryContainer,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                )
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun SettingsScreen(
+    state: LivmoUiState,
+    onBack: () -> Unit,
+    onCompatChanged: (Boolean) -> Unit,
+    onAutoSaveChanged: (Boolean) -> Unit,
+    onThemeModeChanged: (ThemeMode) -> Unit,
+    onDynamicColorChanged: (Boolean) -> Unit,
+    onRebuildGalleryIndex: () -> Unit,
+    onClearCache: () -> Unit,
+    onOpenLicenses: () -> Unit,
+) {
+    Scaffold(
+        topBar = {
+            TopAppBar(
+                colors = TopAppBarDefaults.topAppBarColors(
+                    containerColor = MaterialTheme.colorScheme.background
+                ),
+                navigationIcon = {
+                    IconButton(onClick = onBack) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                            contentDescription = stringResource(R.string.back)
+                        )
+                    }
+                },
+                title = { Text(stringResource(R.string.settings_title)) }
+            )
+        }
+    ) { innerPadding ->
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(innerPadding),
+            contentAlignment = Alignment.TopCenter
+        ) {
+            Column(
+                modifier = Modifier
+                    .widthIn(max = 720.dp)
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(16.dp)
+            ) {
+                AnimatedVisibility(visible = state.settingsMessage != null) {
+                    Surface(
+                        shape = MaterialTheme.shapes.medium,
+                        color = MaterialTheme.colorScheme.primaryContainer,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = state.settingsMessage.orEmpty(),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
+                        )
+                    }
+                }
+
+                // Conversion settings
+                SettingsSectionHeader(stringResource(R.string.settings_section_conversion))
+                Card(
+                    shape = MaterialTheme.shapes.large,
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh)
+                ) {
+                    Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
+                        SettingsSwitchItem(
+                            title = stringResource(R.string.compat_mode),
+                            subtitle = stringResource(R.string.compat_subtitle),
+                            checked = state.compatMode,
+                            onCheckedChange = onCompatChanged,
+                        )
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+                        SettingsSwitchItem(
+                            title = stringResource(R.string.auto_save_gallery),
+                            subtitle = stringResource(R.string.auto_save_subtitle),
+                            checked = state.autoSaveToGallery,
+                            onCheckedChange = onAutoSaveChanged,
+                        )
+                    }
+                }
+
+                // Appearance settings
+                SettingsSectionHeader(stringResource(R.string.settings_section_appearance))
+                Card(
+                    shape = MaterialTheme.shapes.large,
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh)
+                ) {
+                    Column(
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Text(
+                            text = stringResource(R.string.settings_theme),
+                            style = MaterialTheme.typography.titleSmall
+                        )
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            FilterChip(
+                                selected = state.themeMode == ThemeMode.System,
+                                onClick = { onThemeModeChanged(ThemeMode.System) },
+                                label = { Text(stringResource(R.string.theme_system)) }
+                            )
+                            FilterChip(
+                                selected = state.themeMode == ThemeMode.Light,
+                                onClick = { onThemeModeChanged(ThemeMode.Light) },
+                                label = { Text(stringResource(R.string.theme_light)) }
+                            )
+                            FilterChip(
+                                selected = state.themeMode == ThemeMode.Dark,
+                                onClick = { onThemeModeChanged(ThemeMode.Dark) },
+                                label = { Text(stringResource(R.string.theme_dark)) }
+                            )
+                        }
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+                            SettingsSwitchItem(
+                                title = stringResource(R.string.settings_dynamic_color),
+                                subtitle = stringResource(R.string.settings_dynamic_color_desc),
+                                checked = state.dynamicColor,
+                                onCheckedChange = onDynamicColorChanged,
+                            )
+                        }
+                    }
+                }
+
+                // Storage & Gallery index
+                SettingsSectionHeader(stringResource(R.string.settings_section_storage))
+                Card(
+                    shape = MaterialTheme.shapes.large,
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh)
+                ) {
+                    Column {
+                        if (state.hasGalleryPermission) {
+                            SettingsActionItem(
+                                title = stringResource(R.string.settings_rebuild_index),
+                                subtitle = stringResource(R.string.settings_rebuild_index_desc),
+                                trailing = {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Refresh,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary
+                                    )
+                                },
+                                onClick = onRebuildGalleryIndex,
+                            )
+                            HorizontalDivider(
+                                modifier = Modifier.padding(horizontal = 16.dp),
+                                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
+                            )
+                        }
+                        SettingsActionItem(
+                            title = stringResource(R.string.settings_clear_cache),
+                            subtitle = stringResource(
+                                R.string.settings_clear_cache_desc,
+                                formatSize(state.cacheSizeBytes.coerceAtLeast(0L).toULong())
+                            ),
+                            trailing = {
+                                Icon(
+                                    imageVector = Icons.Rounded.DeleteOutline,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            },
+                            onClick = onClearCache,
+                        )
+                    }
+                }
+
+                // About & FOSS Licenses
+                SettingsSectionHeader(stringResource(R.string.settings_section_about))
+                Card(
+                    shape = MaterialTheme.shapes.large,
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh)
+                ) {
+                    Column {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 14.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(44.dp)
+                                    .clip(MaterialTheme.shapes.medium)
+                                    .background(MaterialTheme.colorScheme.primaryContainer),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    painter = painterResource(R.drawable.ic_livmo_mark),
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                    modifier = Modifier.size(26.dp)
+                                )
+                            }
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = stringResource(R.string.app_name),
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Text(
+                                    text = stringResource(R.string.settings_version_format, "0.1.0"),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                Text(
+                                    text = stringResource(R.string.settings_license_mit),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                            }
+                        }
+                        HorizontalDivider(
+                            modifier = Modifier.padding(horizontal = 16.dp),
+                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
+                        )
+                        SettingsActionItem(
+                            title = stringResource(R.string.settings_open_source_licenses),
+                            subtitle = stringResource(R.string.settings_open_source_licenses_desc),
+                            trailing = {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            },
+                            onClick = onOpenLicenses,
+                        )
+                    }
+                }
+                Spacer(Modifier.height(16.dp))
+            }
+        }
+    }
+}
+
+@Composable
+private fun SettingsSectionHeader(title: String) {
+    Text(
+        text = title,
+        style = MaterialTheme.typography.labelLarge,
+        color = MaterialTheme.colorScheme.primary,
+        modifier = Modifier.padding(horizontal = 4.dp)
+    )
+}
+
+@Composable
+private fun SettingsSwitchItem(
+    title: String,
+    subtitle: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 8.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+            Text(text = title, style = MaterialTheme.typography.titleSmall)
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+        Switch(checked = checked, onCheckedChange = onCheckedChange)
+    }
+}
+
+@Composable
+private fun SettingsActionItem(
+    title: String,
+    subtitle: String,
+    trailing: @Composable () -> Unit,
+    onClick: () -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .padding(horizontal = 16.dp, vertical = 14.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+            Text(text = title, style = MaterialTheme.typography.titleSmall)
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+        trailing()
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun OpenSourceLicensesScreen(onBack: () -> Unit) {
+    Scaffold(
+        topBar = {
+            TopAppBar(
+                colors = TopAppBarDefaults.topAppBarColors(
+                    containerColor = MaterialTheme.colorScheme.background
+                ),
+                navigationIcon = {
+                    IconButton(onClick = onBack) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                            contentDescription = stringResource(R.string.back)
+                        )
+                    }
+                },
+                title = { Text(stringResource(R.string.settings_open_source_licenses)) }
+            )
+        }
+    ) { innerPadding ->
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(innerPadding),
+            contentAlignment = Alignment.TopCenter
+        ) {
+            LazyColumn(
+                modifier = Modifier
+                    .widthIn(max = 720.dp)
+                    .fillMaxSize(),
+                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                items(OpenSourceLicenses.all, key = { it.name }) { lib ->
+                    LicenseCard(lib = lib)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun LicenseCard(lib: OpenSourceLibrary) {
+    var expanded by remember { mutableStateOf(false) }
+
+    Card(
+        shape = MaterialTheme.shapes.large,
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable { expanded = !expanded }
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = lib.name,
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Text(
+                        text = "${lib.author} · ${lib.license}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                }
+                Icon(
+                    imageVector = if (expanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+
+            AnimatedVisibility(visible = expanded) {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+                    Text(
+                        text = lib.url,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Text(
+                        text = lib.notice,
+                        style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun StatusLeadingIcon(status: TaskStatus, kind: FfiMediaKind) {
+    val bg = when (status) {
+        TaskStatus.Done -> MaterialTheme.colorScheme.primaryContainer
+        TaskStatus.Failed -> MaterialTheme.colorScheme.errorContainer
+        else -> MaterialTheme.colorScheme.surfaceVariant
+    }
+    Box(
+        modifier = Modifier
+            .size(40.dp)
+            .clip(MaterialTheme.shapes.small)
+            .background(bg),
+        contentAlignment = Alignment.Center
+    ) {
+        when (status) {
+            TaskStatus.Converting -> CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
+            TaskStatus.Done -> Icon(Icons.Rounded.CheckCircle, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+            TaskStatus.Failed -> Icon(Icons.Rounded.ErrorOutline, contentDescription = null, tint = MaterialTheme.colorScheme.error)
+            else -> Icon(
+                imageVector = if (kind == FfiMediaKind.MOTION_PHOTO) Icons.Rounded.Movie else Icons.Rounded.PhotoLibrary,
+                contentDescription = null
+            )
+        }
+    }
+}
+
+@Composable
+private fun InspectorDetailPane(
+    item: MediaTaskItem?,
+    onShare: (List<String>) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    if (item == null) {
+        Box(
+            modifier = modifier.fillMaxSize().padding(24.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Text(
+                text = stringResource(R.string.inspector_empty),
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+        return
+    }
+
+    val isZh = Locale.getDefault().language.startsWith("zh")
+
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .verticalScroll(rememberScrollState())
+            .padding(20.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Text(text = item.displayName, style = MaterialTheme.typography.titleLarge)
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            AssistChip(onClick = {}, label = { Text(friendlyKindLabel(item, isZh)) })
+            item.report.imageFormat?.let { fmt ->
+                AssistChip(onClick = {}, label = { Text(fmt.uppercase()) })
+            }
+        }
+
+        MetaRow(if (isZh) "文件大小" else "File Size", formatSize(item.report.fileSize))
+        item.report.videoLength?.let {
+            MetaRow(if (isZh) "内嵌视频大小" else "Embedded Video", formatSize(it))
+        }
+        item.report.presentationTimestampUs?.let {
+            MetaRow(if (isZh) "封面时间点" else "Cover Frame", "${it / 1000} ms")
+        }
+        val pairedDisplay = item.pairedVideoPath?.let { File(it).name } ?: item.pairedVideoUri?.lastPathSegment
+        pairedDisplay?.let {
+            MetaRow(if (isZh) "配对视频" else "Paired Video", it)
+        }
+        item.message?.let {
+            MetaRow(if (isZh) "状态说明" else "Status", it)
+        }
+
+        if (item.outputFiles.isNotEmpty()) {
+            HorizontalDivider()
+            Text(if (isZh) "转换结果" else "Output Files", style = MaterialTheme.typography.titleMedium)
+            item.outputFiles.forEach { path ->
+                Text(
+                    text = "• ${File(path).name}",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.primary
+                )
+            }
+            Button(
+                onClick = { onShare(item.outputFiles) },
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Icon(Icons.Rounded.Share, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(8.dp))
+                Text(stringResource(R.string.share_output))
+            }
+        }
+    }
+}
+
+@Composable
+private fun MetaRow(label: String, value: String) {
+    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        Text(
+            text = value,
+            style = MaterialTheme.typography.bodyMedium,
+            fontWeight = FontWeight.Medium
+        )
+    }
+}
+
+private fun formatSize(bytes: ULong): String {
+    val kb = bytes.toDouble() / 1024.0
+    return if (kb >= 1024.0) {
+        String.format(Locale.US, "%.2f MB", kb / 1024.0)
+    } else {
+        "${bytes / 1024u} KB"
+    }
+}
+
+private fun friendlyKindLabel(item: MediaTaskItem, isZh: Boolean): String {
+    return when {
+        item.isMotionPhoto -> if (isZh) "动态照片" else "Motion Photo"
+        item.isLivePhoto -> if (isZh) "实况照片" else "Live Photo"
+        item.report.kind == FfiMediaKind.LIVE_PHOTO_VIDEO || item.report.kind == FfiMediaKind.VIDEO ->
+            if (isZh) "视频" else "Video"
+        else -> if (isZh) "普通照片" else "Still Photo"
+    }
+}
+
+private fun kindSummary(item: MediaTaskItem): String {
+    val isZh = Locale.getDefault().language.startsWith("zh")
+    return when {
+        item.isMotionPhoto -> if (isZh) "动态照片 · 可转为实况照片" else "Motion Photo · Ready to convert"
+        item.isLivePhoto -> {
+            val pairedName = item.pairedVideoPath?.let { File(it).name }
+                ?: item.pairedVideoUri?.lastPathSegment
+                ?: ".mov"
+            if (isZh) "实况照片（已配对 $pairedName）" else "Live Photo (paired $pairedName)"
+        }
+        else -> if (isZh) "普通照片" else "Still Photo"
+    }
+}

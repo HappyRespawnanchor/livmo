@@ -1,0 +1,51 @@
+package com.livmo.app.data
+
+import android.content.Context
+
+enum class ThemeMode {
+    System,
+    Light,
+    Dark,
+}
+
+object AppPreferences {
+    private const val PREFS_NAME = "livmo_prefs"
+    private const val KEY_COMPAT_MODE = "compat_mode"
+    private const val KEY_AUTO_SAVE = "auto_save_gallery"
+    private const val KEY_THEME_MODE = "theme_mode"
+    private const val KEY_DYNAMIC_COLOR = "dynamic_color"
+
+    private fun prefs(context: Context) =
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+
+    fun isCompatMode(context: Context): Boolean =
+        prefs(context).getBoolean(KEY_COMPAT_MODE, true)
+
+    fun setCompatMode(context: Context, enabled: Boolean) {
+        prefs(context).edit().putBoolean(KEY_COMPAT_MODE, enabled).apply()
+    }
+
+    fun isAutoSaveToGallery(context: Context): Boolean =
+        prefs(context).getBoolean(KEY_AUTO_SAVE, true)
+
+    fun setAutoSaveToGallery(context: Context, enabled: Boolean) {
+        prefs(context).edit().putBoolean(KEY_AUTO_SAVE, enabled).apply()
+    }
+
+    fun getThemeMode(context: Context): ThemeMode {
+        val raw = prefs(context).getString(KEY_THEME_MODE, ThemeMode.System.name)
+        return runCatching { ThemeMode.valueOf(raw ?: ThemeMode.System.name) }
+            .getOrDefault(ThemeMode.System)
+    }
+
+    fun setThemeMode(context: Context, mode: ThemeMode) {
+        prefs(context).edit().putString(KEY_THEME_MODE, mode.name).apply()
+    }
+
+    fun isDynamicColor(context: Context): Boolean =
+        prefs(context).getBoolean(KEY_DYNAMIC_COLOR, true)
+
+    fun setDynamicColor(context: Context, enabled: Boolean) {
+        prefs(context).edit().putBoolean(KEY_DYNAMIC_COLOR, enabled).apply()
+    }
+}
