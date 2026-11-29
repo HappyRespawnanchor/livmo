@@ -47,6 +47,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
+import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.ArrowDropDown
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Check
@@ -581,6 +582,15 @@ private fun GalleryTabContent(
                         spacing = 6.dp,
                         modifier = Modifier.weight(1f)
                     )
+                    if (state.isPartialGalleryPermission) {
+                        AssistChip(
+                            onClick = onRequestPermission,
+                            leadingIcon = {
+                                Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                            },
+                            label = { Text(stringResource(R.string.add_more_photos), maxLines = 1) }
+                        )
+                    }
                     CompactSettingsPill(
                         compatMode = state.compatMode,
                         autoSave = state.autoSaveToGallery,
@@ -597,15 +607,30 @@ private fun GalleryTabContent(
                     statusBanner = state.statusBanner,
                 )
 
-                GalleryFilterChipsRow(
-                    state = state,
-                    onFilterChanged = onFilterChanged,
-                    spacing = 8.dp,
-                    modifier = Modifier.fillMaxWidth()
-                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    GalleryFilterChipsRow(
+                        state = state,
+                        onFilterChanged = onFilterChanged,
+                        spacing = 8.dp,
+                        modifier = Modifier.weight(1f)
+                    )
+                    if (state.isPartialGalleryPermission) {
+                        AssistChip(
+                            onClick = onRequestPermission,
+                            leadingIcon = {
+                                Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                            },
+                            label = { Text(stringResource(R.string.add_more_photos), maxLines = 1) }
+                        )
+                    }
+                }
             }
 
-            if (state.isScanningGallery && state.galleryItems.isNotEmpty()) {
+            if (state.isScanningGallery && !state.isRefreshingGallery && state.galleryItems.isNotEmpty()) {
                 Surface(
                     shape = MaterialTheme.shapes.medium,
                     color = MaterialTheme.colorScheme.surfaceContainerLow,

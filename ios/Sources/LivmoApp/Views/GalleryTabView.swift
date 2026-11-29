@@ -19,9 +19,23 @@ struct GalleryTabView: View {
                 VStack(spacing: 10) {
                     ActiveSettingsStrip(onTap: onOpenSettings)
 
-                    filterChipsBar
+                    HStack(spacing: 8) {
+                        filterChipsBar
+                        if store.isLimitedGalleryAccess {
+                            Button {
+                                store.presentLimitedLibraryPicker()
+                            } label: {
+                                Label(L10n.addMorePhotos, systemImage: "plus.circle.fill")
+                                    .font(.subheadline.weight(.medium))
+                                    .padding(.horizontal, 12)
+                                    .padding(.vertical, 7)
+                                    .livmoGlassSurface(cornerRadius: 999, interactive: true)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
 
-                    if store.isScanningGallery && !store.galleryItems.isEmpty {
+                    if store.isScanningGallery && !store.isRefreshingGallery && !store.galleryItems.isEmpty {
                         VStack(alignment: .leading, spacing: 6) {
                             Text(store.scanProgressText ?? L10n.galleryScanning)
                                 .font(.caption)
@@ -175,10 +189,7 @@ struct GalleryTabView: View {
                 }
             }
             .refreshable {
-                store.scanGallery()
-                while store.isScanningGallery {
-                    try? await Task.sleep(nanoseconds: 150_000_000)
-                }
+                await store.refreshGallery()
             }
         }
     }

@@ -75,13 +75,8 @@ struct LivmoRootView: View {
             .navigationTitle(store.activeTab == .import ? L10n.tabImport : L10n.tabGallery)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
-                    HStack(spacing: 8) {
-                        Image(systemName: "photo.circle.fill")
-                            .foregroundStyle(Color("AccentColor"))
-                        Text(L10n.appName)
-                            .font(.headline)
-                    }
+                if !isRegularWidth {
+                    brandToolbarItem
                 }
                 ToolbarItemGroup(placement: .topBarTrailing) {
                     if store.activeTab == .import && store.importItems.contains(where: { $0.status == .done }) {
@@ -97,6 +92,35 @@ struct LivmoRootView: View {
                     .accessibilityLabel(L10n.settingsTitle)
                 }
             }
+        }
+    }
+
+    @ToolbarContentBuilder
+    private var brandToolbarItem: some ToolbarContent {
+        #if compiler(>=6.2)
+        if #available(iOS 26.0, *) {
+            ToolbarItem(placement: .topBarLeading) {
+                brandBadge
+            }
+            .sharedBackgroundVisibility(.hidden)
+        } else {
+            ToolbarItem(placement: .topBarLeading) {
+                brandBadge
+            }
+        }
+        #else
+        ToolbarItem(placement: .topBarLeading) {
+            brandBadge
+        }
+        #endif
+    }
+
+    private var brandBadge: some View {
+        HStack(spacing: 6) {
+            Image(systemName: "photo.circle.fill")
+                .foregroundStyle(Color("AccentColor"))
+            Text(L10n.appName)
+                .font(.headline)
         }
     }
 

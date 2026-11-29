@@ -23,6 +23,7 @@
     <string name="gallery_perm_title">自动发现相册中的动态照片</string>
     <string name="gallery_perm_desc">授权访问相册后，可自动筛选出手机里的谷歌/三星动态照片与苹果实况照片，无需在一堆普通照片里翻找。\n\n如果不想授权，也可以随时切到“导入”页手动选择。</string>
     <string name="gallery_grant_scan">授权并扫描相册</string>
+    <string name="add_more_photos">添加照片</string>
     <string name="gallery_go_import">去手动导入</string>
     <string name="gallery_scanning">正在扫描相册…</string>
     <string name="gallery_empty_result">相册里暂未发现动态照片或实况照片，下拉可重新扫描。</string>

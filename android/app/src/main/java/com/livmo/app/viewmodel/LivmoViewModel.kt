@@ -85,6 +85,7 @@ data class MediaTaskItem(
 data class LivmoUiState(
     val activeTab: AppTab = AppTab.Import,
     val hasGalleryPermission: Boolean = false,
+    val isPartialGalleryPermission: Boolean = false,
     val isScanningGallery: Boolean = false,
     val isRefreshingGallery: Boolean = false,
     val scanProgressText: String? = null,
@@ -121,6 +122,7 @@ class LivmoViewModel(application: Application) : AndroidViewModel(application) {
     private val _uiState = MutableStateFlow(
         LivmoUiState(
             hasGalleryPermission = checkGalleryPermission(application),
+            isPartialGalleryPermission = isPartialGalleryPermission(application),
             compatMode = AppPreferences.isCompatMode(application),
             autoSaveToGallery = AppPreferences.isAutoSaveToGallery(application),
             themeMode = AppPreferences.getThemeMode(application),
@@ -289,8 +291,15 @@ class LivmoViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun onGalleryPermissionResult(granted: Boolean) {
-        val actual = granted || checkGalleryPermission(getApplication())
-        _uiState.update { it.copy(hasGalleryPermission = actual) }
+        val app = getApplication<Application>()
+        val actual = granted || checkGalleryPermission(app)
+        val partial = isPartialGalleryPermission(app)
+        _uiState.update {
+            it.copy(
+                hasGalleryPermission = actual,
+                isPartialGalleryPermission = partial,
+            )
+        }
         if (actual) {
             scanGallery(isUserRefresh = false)
         }
@@ -299,9 +308,10 @@ class LivmoViewModel(application: Application) : AndroidViewModel(application) {
     fun scanGallery(isUserRefresh: Boolean = false) {
         val ctx = getApplication<Application>()
         if (!checkGalleryPermission(ctx)) {
-            _uiState.update { it.copy(hasGalleryPermission = false) }
+            _uiState.update { it.copy(hasGalleryPermission = false, isPartialGalleryPermission = false) }
             return
         }
+        _uiState.update { it.copy(isPartialGalleryPermission = isPartialGalleryPermission(ctx)) }
         if (galleryScanJob?.isActive == true) {
             if (isUserRefresh) {
                 _uiState.update { it.copy(isRefreshingGallery = true) }
@@ -694,6 +704,15 @@ class LivmoViewModel(application: Application) : AndroidViewModel(application) {
                         PackageManager.PERMISSION_GRANTED
                 }
             }
+        }
+
+        fun isPartialGalleryPermission(app: Application): Boolean {
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE) return false
+            val hasFullImages = ContextCompat.checkSelfPermission(app, Manifest.permission.READ_MEDIA_IMAGES) ==
+                PackageManager.PERMISSION_GRANTED
+            val hasSelected = ContextCompat.checkSelfPermission(app, Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED) ==
+                PackageManager.PERMISSION_GRANTED
+            return !hasFullImages && hasSelected
         }
     }
 }

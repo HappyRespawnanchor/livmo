@@ -56,6 +56,7 @@ enum L10n {
         )
     }
     static var galleryGrantScan: String { s("授权并扫描相册", "Allow & Scan Photos") }
+    static var addMorePhotos: String { s("添加照片", "Add Photos") }
     static var galleryGoImport: String { s("去手动导入", "Use Manual Import") }
     static var galleryScanning: String { s("正在扫描相册…", "Scanning library…") }
     static var galleryEmptyResult: String {

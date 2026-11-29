@@ -5,6 +5,7 @@ import LivmoFFI
 import Photos
 import PhotosUI
 import SwiftUI
+import UIKit
 import UniformTypeIdentifiers
 
 enum AppTab: String, CaseIterable, Identifiable {
@@ -85,7 +86,9 @@ final class LivmoStore: ObservableObject {
     @Published var activeTab: AppTab = .import
     @Published var galleryFilter: GalleryFilter = .all
     @Published var hasGalleryPermission: Bool = false
+    @Published var isLimitedGalleryAccess: Bool = false
     @Published var isScanningGallery: Bool = false
+    @Published var isRefreshingGallery: Bool = false
     @Published var scanProgressText: String? = nil
     @Published var galleryItems: [MediaTaskItem] = []
     @Published var importItems: [MediaTaskItem] = []
@@ -97,6 +100,7 @@ final class LivmoStore: ObservableObject {
 
     private let transcoder = AppleMediaTranscoder()
     private var scanTask: Task<Void, Never>? = nil
+    private var photoObserver: PhotoLibraryObserver? = nil
 
     private lazy var workRoot: URL = {
         let base = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
@@ -156,12 +160,32 @@ final class LivmoStore: ObservableObject {
     }
 
     init() {
-        let status = PHPhotoLibrary.authorizationStatus(for: .readWrite)
-        hasGalleryPermission = (status == .authorized || status == .limited)
+        updateGalleryAuthorizationState()
+        let observer = PhotoLibraryObserver { [weak self] in
+            guard let self else { return }
+            self.updateGalleryAuthorizationState()
+            if self.hasGalleryPermission && self.scanTask == nil && !self.isProcessing {
+                self.scanGallery()
+            }
+        }
+        photoObserver = observer
+        PHPhotoLibrary.shared().register(observer)
         cleanupStaleWorkDirs()
         if hasGalleryPermission {
             scanGallery()
         }
+    }
+
+    deinit {
+        if let observer = photoObserver {
+            PHPhotoLibrary.shared().unregisterChangeObserver(observer)
+        }
+    }
+
+    private func updateGalleryAuthorizationState() {
+        let status = PHPhotoLibrary.authorizationStatus(for: .readWrite)
+        hasGalleryPermission = (status == .authorized || status == .limited)
+        isLimitedGalleryAccess = (status == .limited)
     }
 
     func requestGalleryAccessAndScan() {
@@ -169,27 +193,51 @@ final class LivmoStore: ObservableObject {
             let status = await PHPhotoLibrary.requestAuthorization(for: .readWrite)
             let granted = (status == .authorized || status == .limited)
             hasGalleryPermission = granted
+            isLimitedGalleryAccess = (status == .limited)
             if granted {
                 scanGallery()
             }
         }
     }
 
-    func scanGallery() {
-        let status = PHPhotoLibrary.authorizationStatus(for: .readWrite)
-        guard status == .authorized || status == .limited else {
-            hasGalleryPermission = false
+    func presentLimitedLibraryPicker() {
+        guard let scene = UIApplication.shared.connectedScenes
+            .compactMap({ $0 as? UIWindowScene })
+            .first(where: { $0.activationState == .foregroundActive }),
+              let rootVC = scene.windows.first(where: { $0.isKeyWindow })?.rootViewController
+        else { return }
+        var topVC = rootVC
+        while let presented = topVC.presentedViewController {
+            topVC = presented
+        }
+        PHPhotoLibrary.shared().presentLimitedLibraryPicker(from: topVC)
+    }
+
+    func refreshGallery() async {
+        scanGallery(isUserRefresh: true)
+        if let task = scanTask {
+            await task.value
+        }
+    }
+
+    func scanGallery(isUserRefresh: Bool = false) {
+        updateGalleryAuthorizationState()
+        guard hasGalleryPermission else { return }
+        if scanTask != nil {
+            if isUserRefresh { isRefreshingGallery = true }
             return
         }
-        hasGalleryPermission = true
-        if scanTask != nil { return }
 
         isScanningGallery = true
+        if isUserRefresh {
+            isRefreshingGallery = true
+        }
         scanProgressText = L10n.galleryScanning
 
         scanTask = Task {
             defer {
                 isScanningGallery = false
+                isRefreshingGallery = false
                 scanProgressText = nil
                 scanTask = nil
             }
@@ -622,7 +670,7 @@ final class LivmoStore: ObservableObject {
 
     private func applyGalleryScanResults(_ scanned: [ScannedGalleryAsset]) {
         let existingById = Dictionary(uniqueKeysWithValues: galleryItems.map { ($0.id, $0) })
-        galleryItems = scanned.map { asset in
+        let updated = scanned.map { asset in
             let prev = existingById[asset.id]
             return MediaTaskItem(
                 id: asset.id,
@@ -641,6 +689,9 @@ final class LivmoStore: ObservableObject {
                 message: prev?.message,
                 selected: prev?.selected ?? false
             )
+        }
+        if updated != galleryItems {
+            galleryItems = updated
         }
         if activeTab == .gallery && selectedItemID == nil {
             selectedItemID = galleryItems.first?.id
@@ -702,5 +753,19 @@ final class LivmoStore: ObservableObject {
             total += Int64(vals.fileSize ?? 0)
         }
         return total
+    }
+}
+
+private final class PhotoLibraryObserver: NSObject, PHPhotoLibraryChangeObserver, @unchecked Sendable {
+    private let onChange: @MainActor () -> Void
+
+    init(onChange: @escaping @MainActor () -> Void) {
+        self.onChange = onChange
+    }
+
+    func photoLibraryDidChange(_ changeInstance: PHChange) {
+        Task { @MainActor in
+            onChange()
+        }
     }
 }
