@@ -25,10 +25,11 @@ let package = Package(
         .target(
             name: "LivmoApp",
             dependencies: ["LivmoFFI"],
-            resources: [
-                .process("Resources"),
+            exclude: [
+                "Resources",
             ],
             linkerSettings: [
+                .linkedFramework("AppIntents"),
                 .linkedFramework("AVFoundation"),
                 .linkedFramework("ImageIO"),
                 .linkedFramework("Photos"),

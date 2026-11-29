@@ -9,7 +9,9 @@
 /android/app/src/main/jniLibs
 /android/app/src/main/java/uniffi
 /ios/.build
+/ios/.bsp
 /ios/.xtool
+/ios/xtool
 /ios/build
 /ios/Livmo.xcodeproj
 /ios/Frameworks/LivmoFFI.xcframework
