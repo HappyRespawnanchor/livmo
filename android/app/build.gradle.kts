@@ -7,8 +7,6 @@ plugins {
 android {
     namespace = "com.livmo.app"
     compileSdk = 36
-    buildToolsVersion = "37.0.0"
-    ndkVersion = "28.2.13676358"
 
     defaultConfig {
         applicationId = "com.livmo.app"

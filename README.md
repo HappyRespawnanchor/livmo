@@ -8,52 +8,196 @@
   Lossless bidirectional converter between <strong>Google Motion Photo</strong> (<code>.jpg</code>/<code>.heic</code>) and <strong>Apple Live Photo</strong> (paired <code>.jpg</code>/<code>.heic</code> + QuickTime <code>.mov</code>).
 </p>
 
-## Features (Phase 1)
+<p align="center">
+  <a href="README.md"><strong>English</strong></a> | <a href="README.zh-CN.md">简体中文</a>
+</p>
 
-- **Zero external runtime dependencies**: Pure-Rust container remuxing and metadata rewriting — no `ffmpeg` or `exiftool` required.
-- **Google Motion Photo → Apple Live Photo (`to-live`)**:
-  - Supports Motion Photo v1 (`GCamera:MotionPhoto` + `Container:Directory`) and legacy `MicroVideo` (`GCamera:MicroVideoOffset`).
-  - Extracts the embedded MP4 and remuxes it losslessly into a QuickTime `.mov` (`ftyp qt  `) with `com.apple.quicktime.content.identifier` and a `mebx` `com.apple.quicktime.still-image-time` metadata track.
-  - Injects Apple MakerNote Tag `17` (`0x0011`) with the matching UUID into the JPEG EXIF while preserving existing EXIF tags, and strips Motion Photo XMP tags.
-- **Apple Live Photo → Google Motion Photo (`to-motion`)**:
-  - Auto-discovers paired `.mov` / `.MOV` files by stem (or accepts `--video`).
-  - Validates matching `AssetIdentifier` / `content.identifier` when present on both sides.
-  - Remuxes the QuickTime `.mov` back into a clean MP4 (`ftyp isom`, stripping `meta` tracks) and writes a single-file JPEG with Motion Photo v1 XMP (`Container:Directory`).
-- **Batch & Inspection**:
-  - `livmo inspect` (human-readable or `--json`)
-  - `livmo convert` (auto-detects Motion Photos and Live Photo pairs across files/directories in parallel with `rayon`).
+<p align="center">
+  <a href="https://github.com/HappyRespawnanchor/livmo/actions/workflows/cli.yml"><img src="https://github.com/HappyRespawnanchor/livmo/actions/workflows/cli.yml/badge.svg" alt="CLI Build" /></a>
+  <a href="https://github.com/HappyRespawnanchor/livmo/actions/workflows/android.yml"><img src="https://github.com/HappyRespawnanchor/livmo/actions/workflows/android.yml/badge.svg" alt="Android Build" /></a>
+  <a href="https://github.com/HappyRespawnanchor/livmo/actions/workflows/ios.yml"><img src="https://github.com/HappyRespawnanchor/livmo/actions/workflows/ios.yml/badge.svg" alt="iOS Build" /></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-087F5B.svg" alt="MIT License" /></a>
+</p>
+
+---
+
+## Highlights
+
+- **Pure-Rust Lossless Remuxer (`livmo-core`)**: Bit-exact MP4 ↔ QuickTime `.mov` (`ftyp qt  ` ↔ `ftyp isom`) remuxing, EXIF/MakerNote Tag `17` (`0x0011`) preservation & injection, Motion Photo v1 (`GCamera:MotionPhoto` + `Container:Directory`) & legacy `MicroVideo` (`GCamera:MicroVideoOffset`) + Samsung SEF trailer support — **zero external dependencies** in lossless mode.
+- **Selective Compatibility Mode (`-c` / Native Platform Codecs)**: Video streams (`H.264` / `HEVC`) are **always copied bit-exact without re-encoding**. Only incompatible still-image formats (`HEIC` → `JPEG`) or incompatible audio tracks (`LPCM` → `AAC`) are selectively adapted via `ffmpeg` (CLI), `ImageDecoder` + `MediaCodec`/`MediaMuxer` (Android), or `ImageIO` + `AVAssetReader`/`AVAssetWriter` (iOS).
+- **Cross-Platform Delivery**: Single Rust core shared across **CLI** (Linux / macOS / Windows), **Android** (Jetpack Compose Material 3 Expressive), and **iOS / iPadOS** (SwiftUI + iOS 26 Liquid Glass).
+
+---
+
+## Platform Editions
+
+| Platform | Tech Stack | Minimum OS / Target | Key Capabilities |
+| :--- | :--- | :--- | :--- |
+| **CLI (`livmo`)** | Rust (`clap` + `rayon` + `walkdir`) | Linux / macOS / Windows | Parallel batch directory conversion, `inspect --json`, shorthand `livmo ./dir`, POSIX locale auto-i18n (`zh`/`en`), optional `-c` via `ffmpeg` |
+| **Android (`com.livmo.app`)** | Kotlin + Jetpack Compose MD3E + UniFFI | Android 10+ (`minSdk 29`, `targetSdk 37`) | Zero-permission Photo Picker & SAF import, on-demand incremental MediaStore scanner with pull-to-refresh & `LruCache`, MediaStore export to `Pictures/Livmo` & `Movies/Livmo`, live language (`System`/`zh`/`en`) & Material theme switching |
+| **iOS / iPadOS (`com.livmo.app`)** | SwiftUI + PhotoKit + UniFFI (`Swift 5.9+`) | iOS 16+ (Liquid Glass on iOS 26+) | `PhotosPicker` & Files import, incremental `PHAsset` scanner (`photoLive` zero-I/O fast path + Motion Photo inspection), native Live Photo saving via `PHAssetCreationRequest`, `ShareLink`, live language & theme switching, unsigned `.ipa` for LiveContainer / AltStore |
+
+---
+
+## Architecture
+
+```mermaid
+flowchart TB
+    subgraph Rust["Rust Workspace"]
+        CORE["livmo-core<br/>Pure-Rust Parser & Lossless Remuxer<br/>(JPEG / HEIC / EXIF / XMP / ISOBMFF / QuickTime)"]
+        CLI["livmo-cli<br/>CLI Binary + rayon Parallelism<br/>Optional FfmpegTranscoder (-c)"]
+        FFI["livmo-ffi<br/>UniFFI 0.29 Bindings<br/>FfiTranscoder Callback Trait"]
+        CLI --> CORE
+        FFI --> CORE
+    end
+
+    subgraph Mobile["Native Mobile Apps"]
+        AND["Android (Jetpack Compose MD3E)<br/>AndroidMediaTranscoder<br/>(ImageDecoder + MediaCodec)<br/>Photo Picker / MediaStore Scanner"]
+        IOS["iOS / iPadOS (SwiftUI + iOS 26 Liquid Glass)<br/>AppleMediaTranscoder<br/>(ImageIO + AVFoundation)<br/>PhotosPicker / PhotoKit Live Photo Writer"]
+        AND -->|"JNI (.so) + Kotlin"| FFI
+        IOS -->|"XCFramework (.a) + Swift"| FFI
+    end
+```
+
+### Repository Layout
+
+```text
+livmo/
+├── .github/workflows/
+│   ├── cli.yml              # CI: Rust test + clippy + Linux/macOS/Windows CLI binaries
+│   ├── android.yml          # CI: Rust Android JNI libs + Gradle Debug APK
+│   ├── ios.yml              # CI: macos-26 Rust XCFramework + XcodeGen + unsigned iOS IPA
+│   └── release.yml          # Tag v* Release: publishes CLI, Android APK & iOS IPA
+├── assets/
+│   ├── logo.svg             # Official P1 logo vector
+│   └── logo.png             # 512x512 rendered logo
+├── crates/
+│   ├── livmo-core/          # Core remuxer, EXIF/MakerNote, XMP, HEIC/ISO-BMFF, Motion/Live logic
+│   ├── livmo-cli/           # CLI entry point, i18n, selective ffmpeg compatibility adapter
+│   └── livmo-ffi/           # UniFFI scaffolding & Kotlin/Swift bindgen binary
+├── android/                 # Android Studio / Gradle project (Kotlin, Compose MD3E)
+├── ios/                     # SwiftPM / xtool.yml / XcodeGen (project.yml) SwiftUI app
+└── scripts/
+    ├── build-android-rust.sh # Cross-compile arm64-v8a & x86_64 liblivmo_ffi.so + Kotlin bindings
+    └── build-ios-rust.sh     # Cross-compile aarch64-apple-ios liblivmo_ffi.a + LivmoFFI.xcframework
+```
+
+### Core Conversion Pipeline (`livmo-core`)
+
+1. **Inspection (`inspect_path`)**:
+   - Detects **Google Motion Photo v1** (`GCamera:MotionPhoto` + `Container:Directory`), **legacy MicroVideo** (`GCamera:MicroVideoOffset`), **Samsung SEF Motion Photo** (`MotionPhoto_Data`), **Apple Live Photo images** (Apple MakerNote tag `0x0011` UUID / XMP), and paired **QuickTime `.mov`** files (`com.apple.quicktime.content.identifier` + `still-image-time`).
+2. **Motion Photo → Live Photo (`motion_to_live_with_transcoder`)**:
+   - Extracts the appended MP4 container, remuxes it into a QuickTime `.mov` (`ftyp qt  `) with `com.apple.quicktime.content.identifier` and a synchronized `mebx` `com.apple.quicktime.still-image-time` metadata track.
+   - Injects the matching UUID into EXIF Apple MakerNote tag `17` (`0x0011`) while preserving all original EXIF/GPS/camera tags and stripping Motion Photo XMP tags.
+3. **Live Photo → Motion Photo (`live_to_motion_with_transcoder`)**:
+   - Discovers matching `.mov` by asset UUID or filename stem.
+   - Remuxes QuickTime `.mov` into a clean MP4 (`ftyp isom`, stripping Apple metadata tracks) and optionally invokes platform `MediaTranscoder` in `Compat` mode for HEIC → JPEG / LPCM → AAC.
+   - Appends the MP4 stream and writes Motion Photo v1 XMP (`Container:Directory` + `GCamera:MotionPhotoPresentationTimestampUs`).
+
+---
 
 ## CLI Usage
 
 ```bash
-# Auto-detect and batch-convert a directory in parallel (shorthand & explicit)
+# Auto-detect and batch-convert files or directories in parallel (shorthand or explicit)
 livmo ./photos -o ./converted -y
 livmo convert ./photos -o ./converted -y
 
-# Compatibility mode: transcode only HEIC -> JPG and LPCM -> AAC (video stream copied bit-exact)
+# Compatibility mode: transcode HEIC -> JPEG and LPCM -> AAC when needed (video stream copied bit-exact)
 livmo ./iphone_photos -o ./converted -c -y
 
-# Inspect files or directories
+# Inspect files or directories (supports machine-readable JSON)
 livmo inspect photo.jpg pair.mov --json
 
-# Convert Motion Photo -> Live Photo pair (.jpg/.heic + .mov)
-livmo to-live IMG_001.jpg -o ./out
+# Explicitly convert Motion Photo -> Apple Live Photo pair (.jpg/.heic + .mov)
+livmo to-live PXL_001.jpg -o ./out
 
-# Convert Live Photo pair -> Motion Photo (.jpg)
+# Explicitly convert Apple Live Photo pair -> Google Motion Photo (.jpg)
 livmo to-motion IMG_002.jpg -o ./out
 livmo to-motion IMG_002.HEIC -c -o ./out
 livmo to-motion IMG_002.jpg --video IMG_002.MOV -o ./out
 ```
 
-## Architecture
+Useful flags: `-o/--output <DIR>`, `-y/--overwrite`, `-c/--compat`, `-q/--quiet`, `--json`, `-v/--version`.
 
-```text
-livmo/
-├── crates/
-│   ├── livmo-core/   # Pure-Rust lossless parser, EXIF/MakerNote, XMP, ISOBMFF/QuickTime remuxer
-│   └── livmo-cli/    # Multi-threaded CLI (clap + rayon + walkdir)
-└── (Roadmap)
-    ├── crates/livmo-ffi/   # UniFFI bindings
-    ├── ios/                # SwiftUI (iOS 15+, Liquid Glass on iOS 26+) + PhotoKit
-    └── android/            # Jetpack Compose (Material 3 Expressive, targetSdk 37) + MediaStore
+---
+
+## Build Instructions
+
+### 1. CLI (Rust)
+
+```bash
+# Prerequisites: Rust toolchain (1.85+ / Edition 2024)
+cargo test --workspace
+cargo clippy --workspace --all-targets -- -D warnings
+cargo build --release -p livmo-cli
+# Binary output: target/release/livmo
 ```
+
+*(Optional `-c` compatibility mode on CLI uses `ffmpeg` in `PATH`; lossless mode requires zero external binaries.)*
+
+### 2. Android APK
+
+**Prerequisites:**
+- Rust toolchain with Android targets:
+  ```bash
+  rustup target add aarch64-linux-android x86_64-linux-android
+  ```
+- Android SDK (API 36 platform + NDK) & JDK 17 + Gradle 9.5+
+
+**Build steps:**
+```bash
+# 1. Cross-compile Rust JNI libraries (.so) & regenerate UniFFI Kotlin bindings
+chmod +x scripts/build-android-rust.sh
+./scripts/build-android-rust.sh
+
+# 2. Build Debug APK (or assembleRelease with signing config)
+gradle -p android assembleDebug
+# Output: android/app/build/outputs/apk/debug/app-debug.apk
+```
+
+### 3. iOS IPA (`macos` / GitHub Actions / `xtool`)
+
+**Option A — macOS (`Xcode 26` + `XcodeGen`, also used by `.github/workflows/ios.yml`):**
+```bash
+rustup target add aarch64-apple-ios
+brew install xcodegen
+
+# 1. Build arm64 static library & LivmoFFI.xcframework + Swift bindings
+chmod +x scripts/build-ios-rust.sh
+./scripts/build-ios-rust.sh
+
+# 2. Generate Livmo.xcodeproj & archive unsigned .ipa (for LiveContainer / AltStore / SideStore)
+cd ios
+xcodegen generate
+xcodebuild -project Livmo.xcodeproj -scheme Livmo -configuration Release -sdk iphoneos \
+  -archivePath build/Livmo.xcarchive archive \
+  CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY=""
+
+mkdir -p build/ipa/Payload
+cp -R build/Livmo.xcarchive/Products/Applications/*.app build/ipa/Payload/
+(cd build/ipa && zip -r ../Livmo-ios-unsigned.ipa Payload)
+```
+
+**Option B — Linux cross-build via `xtool` (with valid Swift 6 + official Darwin SDK):**
+```bash
+./scripts/build-ios-rust.sh
+xtool sdk install /path/to/Xcode.xip --slim
+cd ios && xtool dev build --configuration release --ipa
+```
+
+---
+
+## GitHub Actions & Releases
+
+- Every push to `main` automatically runs:
+  - [`CLI Build`](.github/workflows/cli.yml) — tests, `clippy`, and binaries for **Linux (`x86_64`)**, **macOS (`aarch64`)**, and **Windows (`x86_64`)**.
+  - [`Android Build`](.github/workflows/android.yml) — builds `liblivmo_ffi.so` + `Livmo-android-debug-apk`.
+  - [`iOS Build`](.github/workflows/ios.yml) — runs on **`macos-26`** (Xcode 26 / iOS 26 SDK with native **Liquid Glass**) and uploads **`Livmo-ios-unsigned-ipa`** for LiveContainer / AltStore / SideStore.
+- Pushing a version tag (e.g. `git tag v0.1.0 && git push origin v0.1.0`) triggers [`Release`](.github/workflows/release.yml) to publish all 3 platform artifacts under **GitHub Releases**.
+
+---
+
+## License
+
+Released under the [MIT License](LICENSE).
