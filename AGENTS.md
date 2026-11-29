@@ -67,17 +67,17 @@ cargo test --workspace --offline
   ```bash
   ./scripts/build-ios-rust.sh
   ```
-- **Linux `xtool` build** (Swift 6.4.3 via `swiftly` + `Darwin SDK` installed from `/home/Daniel/Downloads/Xcode_27.2.xip`):
-  ```bash
-  cd ios && LD_LIBRARY_PATH="/home/Daniel/.local/share/swiftly/lib" \
-    PATH="/home/Daniel/.local/share/swiftly/bin:/home/Daniel/.local/bin:$PATH" \
-    xtool dev build
-  # Output: ios/xtool/LivmoApp.app
-  ```
-  - Note: On Arch Linux (system `libxml2.so.16`), `swift-package` needs `LD_LIBRARY_PATH="/home/Daniel/.local/share/swiftly/lib"` so it picks up swiftly's bundled `libxml2.so.2`.
-  - `ios/Package.swift` keeps `exclude: ["Resources"]` because Linux SwiftPM cannot run macOS `actool` on `.xcassets`; `xtool` injects the icon from `xtool.yml`, while `ios/project.yml` (XcodeGen on macOS CI) compiles the full `Assets.xcassets`.
-  - Keep `ios/Package.swift` frameworks (`AppIntents`, `AVFoundation`, `ImageIO`, `Photos`, `PhotosUI`, `UniformTypeIdentifiers`) synced with `ios/project.yml`.
-- **GitHub Actions CI**: `.github/workflows/ios.yml` runs on `macos-26` (Xcode 26 + Liquid Glass SDK) with `xcodegen generate` and unsigned `xcodebuild archive`.
+- **Linux `xtool` (syntax check ONLY — DO NOT use or debug its IPA artifacts)**:
+  - The user has explicitly abandoned `xtool`-packaged `.ipa` artifacts due to Linux cross-compilation/UI bugs. Do **not** spend time fixing `xtool` packaging/runtime issues.
+  - Use `xtool dev build` only as an optional fast local Swift compile/type-check on Linux if desired:
+    ```bash
+    cd ios && LD_LIBRARY_PATH="/home/Daniel/.local/share/swiftly/lib" \
+      PATH="/home/Daniel/.local/share/swiftly/bin:/home/Daniel/.local/bin:$PATH" \
+      xtool dev build
+    ```
+- **Official iOS IPA builds (Source of Truth)**:
+  - `.github/workflows/ios.yml` (`macos-26` native Xcode + `xcodegen generate` + `xcodebuild archive` unsigned IPA, including `Assets.xcassets`, `LivmoShareExtension`, and `AppIntents`).
+  - **CRITICAL XcodeGen rule**: Never use `info: { path: ... }` blocks in `ios/project.yml` (XcodeGen overwrites the plist and wipes `UILaunchScreen`, `NSPhotoLibraryUsageDescription`, and `NSExtension`). Always keep `GENERATE_INFOPLIST_FILE: NO` + `INFOPLIST_FILE: ...` in `settings.base`.
 
 ---
 
