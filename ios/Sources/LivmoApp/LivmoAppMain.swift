@@ -10,6 +10,9 @@ public struct LivmoAppMain: App {
         WindowGroup {
             LivmoRootView()
                 .environmentObject(store)
+                .onOpenURL { url in
+                    store.handleIncomingURL(url)
+                }
         }
     }
 }

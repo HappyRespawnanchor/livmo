@@ -19,21 +19,11 @@ struct GalleryTabView: View {
                 VStack(spacing: 10) {
                     ActiveSettingsStrip(onTap: onOpenSettings)
 
-                    HStack(spacing: 8) {
-                        filterChipsBar
-                        if store.isLimitedGalleryAccess {
-                            Button {
-                                store.presentLimitedLibraryPicker()
-                            } label: {
-                                Label(L10n.addMorePhotos, systemImage: "plus.circle.fill")
-                                    .font(.subheadline.weight(.medium))
-                                    .padding(.horizontal, 12)
-                                    .padding(.vertical, 7)
-                                    .livmoGlassSurface(cornerRadius: 999, interactive: true)
-                            }
-                            .buttonStyle(.plain)
-                        }
+                    if store.isLimitedGalleryAccess {
+                        partialAccessBanner
                     }
+
+                    filterChipsBar
 
                     if store.isScanningGallery && !store.isRefreshingGallery && !store.galleryItems.isEmpty {
                         VStack(alignment: .leading, spacing: 6) {
@@ -125,6 +115,29 @@ struct GalleryTabView: View {
         }
     }
 
+    private var partialAccessBanner: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "photo.badge.plus")
+                .foregroundStyle(Color("AccentColor"))
+            Text(L10n.partialAccessHint)
+                .font(.footnote.weight(.medium))
+                .foregroundStyle(.secondary)
+            Spacer()
+            Button {
+                store.presentLimitedLibraryPicker()
+            } label: {
+                Label(L10n.addMorePhotos, systemImage: "plus")
+                    .font(.footnote.weight(.semibold))
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 5)
+            }
+            .livmoGlassButtonStyle(prominent: false)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12))
+    }
+
     private var filterChipsBar: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             LivmoGlassContainer(spacing: 8) {
@@ -162,13 +175,24 @@ struct GalleryTabView: View {
         } else {
             ScrollView {
                 if store.currentList.isEmpty {
-                    Text(L10n.galleryEmptyResult)
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
-                        .multilineTextAlignment(.center)
-                        .padding(32)
-                        .frame(maxWidth: .infinity, minHeight: 260)
-                        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 20))
+                    VStack(spacing: 14) {
+                        Text(L10n.galleryEmptyResult)
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                            .multilineTextAlignment(.center)
+                        if store.isLimitedGalleryAccess {
+                            Button {
+                                store.presentLimitedLibraryPicker()
+                            } label: {
+                                Label(L10n.addMorePhotos, systemImage: "plus")
+                                    .font(.subheadline.weight(.semibold))
+                            }
+                            .livmoGlassButtonStyle(prominent: false)
+                        }
+                    }
+                    .padding(32)
+                    .frame(maxWidth: .infinity, minHeight: 260)
+                    .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 20))
                 } else {
                     LazyVGrid(
                         columns: [GridItem(.adaptive(minimum: 148), spacing: 10)],

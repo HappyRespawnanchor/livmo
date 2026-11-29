@@ -1,0 +1,147 @@
+import UIKit
+import UniformTypeIdentifiers
+
+final class ShareViewController: UIViewController {
+    private let appGroupID = "group.com.livmo.app"
+    private var didStart = false
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        view.backgroundColor = UIColor.systemBackground.withAlphaComponent(0.92)
+
+        let stack = UIStackView()
+        stack.axis = .vertical
+        stack.alignment = .center
+        stack.spacing = 12
+        stack.translatesAutoresizingMaskIntoConstraints = false
+
+        let spinner = UIActivityIndicatorView(style: .large)
+        spinner.startAnimating()
+
+        let label = UILabel()
+        label.text = "Livmo"
+        label.font = UIFont.preferredFont(forTextStyle: .headline)
+
+        stack.addArrangedSubview(spinner)
+        stack.addArrangedSubview(label)
+        view.addSubview(stack)
+
+        NSLayoutConstraint.activate([
+            stack.centerXAnchor.constraint(equalTo: view.centerXAnchor),
+            stack.centerYAnchor.constraint(equalTo: view.centerYAnchor),
+        ])
+    }
+
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        guard !didStart else { return }
+        didStart = true
+        Task { await handleSharedItems() }
+    }
+
+    private func handleSharedItems() async {
+        guard let containerURL = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: appGroupID) else {
+            finishExtension()
+            return
+        }
+
+        let batchID = UUID().uuidString
+        let batchDir = containerURL
+            .appendingPathComponent("SharedInbox", isDirectory: true)
+            .appendingPathComponent(batchID, isDirectory: true)
+        try? FileManager.default.createDirectory(at: batchDir, withIntermediateDirectories: true)
+
+        let items = (extensionContext?.inputItems as? [NSExtensionItem]) ?? []
+        var savedCount = 0
+
+        for item in items {
+            let providers = item.attachments ?? []
+            for provider in providers {
+                let hasImage = provider.hasItemConformingToTypeIdentifier(UTType.image.identifier)
+                let hasMovie = provider.hasItemConformingToTypeIdentifier(UTType.movie.identifier)
+
+                if hasImage && hasMovie {
+                    if await copyAttachment(provider: provider, typeIdentifier: UTType.image.identifier, to: batchDir) {
+                        savedCount += 1
+                    }
+                    if await copyAttachment(provider: provider, typeIdentifier: UTType.movie.identifier, to: batchDir) {
+                        savedCount += 1
+                    }
+                } else if hasMovie {
+                    if await copyAttachment(provider: provider, typeIdentifier: UTType.movie.identifier, to: batchDir) {
+                        savedCount += 1
+                    }
+                } else if hasImage {
+                    if await copyAttachment(provider: provider, typeIdentifier: UTType.image.identifier, to: batchDir) {
+                        savedCount += 1
+                    }
+                } else if provider.hasItemConformingToTypeIdentifier(UTType.data.identifier) {
+                    if await copyAttachment(provider: provider, typeIdentifier: UTType.data.identifier, to: batchDir) {
+                        savedCount += 1
+                    }
+                }
+            }
+        }
+
+        if savedCount > 0, let url = URL(string: "livmo://import?batch=\(batchID)") {
+            await openHostApp(url: url)
+        } else {
+            try? FileManager.default.removeItem(at: batchDir)
+        }
+        finishExtension()
+    }
+
+    private func copyAttachment(provider: NSItemProvider, typeIdentifier: String, to dir: URL) async -> Bool {
+        await withCheckedContinuation { continuation in
+            provider.loadFileRepresentation(forTypeIdentifier: typeIdentifier) { srcURL, _ in
+                guard let srcURL else {
+                    continuation.resume(returning: false)
+                    return
+                }
+                let filename = srcURL.lastPathComponent.isEmpty ? UUID().uuidString : srcURL.lastPathComponent
+                var dest = dir.appendingPathComponent(filename)
+                if FileManager.default.fileExists(atPath: dest.path) {
+                    let stem = dest.deletingPathExtension().lastPathComponent
+                    let ext = dest.pathExtension
+                    let suffix = String(UUID().uuidString.prefix(5))
+                    dest = dir.appendingPathComponent(ext.isEmpty ? "\(stem)_\(suffix)" : "\(stem)_\(suffix).\(ext)")
+                }
+                do {
+                    try FileManager.default.copyItem(at: srcURL, to: dest)
+                    continuation.resume(returning: true)
+                } catch {
+                    continuation.resume(returning: false)
+                }
+            }
+        }
+    }
+
+    @MainActor
+    private func openHostApp(url: URL) async {
+        let opened = await withCheckedContinuation { (continuation: CheckedContinuation<Bool, Never>) in
+            guard let context = extensionContext else {
+                continuation.resume(returning: false)
+                return
+            }
+            context.open(url) { success in
+                continuation.resume(returning: success)
+            }
+        }
+        if !opened {
+            var responder: UIResponder? = self
+            let selector = NSSelectorFromString("openURL:")
+            while let current = responder {
+                if current.responds(to: selector) {
+                    current.perform(selector, with: url)
+                    break
+                }
+                responder = current.next
+            }
+        }
+    }
+
+    @MainActor
+    private func finishExtension() {
+        extensionContext?.completeRequest(returningItems: nil)
+    }
+}

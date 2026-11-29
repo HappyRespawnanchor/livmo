@@ -2,12 +2,15 @@ package com.livmo.app
 
 import android.content.Context
 import android.content.ContextWrapper
+import android.content.Intent
 import android.content.res.Configuration
 import android.content.res.Resources
+import android.net.Uri
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.viewModels
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.collectAsState
@@ -15,7 +18,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
-import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.core.content.IntentCompat
 import com.livmo.app.data.AppLanguage
 import com.livmo.app.data.ThemeMode
 import com.livmo.app.ui.LivmoApp
@@ -24,11 +27,15 @@ import com.livmo.app.viewmodel.LivmoViewModel
 import java.util.Locale
 
 class MainActivity : ComponentActivity() {
+    private val vm: LivmoViewModel by viewModels()
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        if (savedInstanceState == null) {
+            dispatchShareIntent(intent)
+        }
         setContent {
-            val vm: LivmoViewModel = viewModel()
             val state by vm.uiState.collectAsState()
             val darkTheme = when (state.themeMode) {
                 ThemeMode.System -> isSystemInDarkTheme()
@@ -65,6 +72,29 @@ class MainActivity : ComponentActivity() {
                     LivmoApp(vm = vm)
                 }
             }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        dispatchShareIntent(intent)
+    }
+
+    private fun dispatchShareIntent(intent: Intent?) {
+        if (intent == null) return
+        val uris: List<Uri> = when (intent.action) {
+            Intent.ACTION_SEND -> {
+                listOfNotNull(IntentCompat.getParcelableExtra(intent, Intent.EXTRA_STREAM, Uri::class.java))
+            }
+            Intent.ACTION_SEND_MULTIPLE -> {
+                IntentCompat.getParcelableArrayListExtra(intent, Intent.EXTRA_STREAM, Uri::class.java).orEmpty()
+            }
+            else -> emptyList()
+        }
+        if (uris.isNotEmpty()) {
+            vm.handleSharedUris(uris)
+            intent.action = null
         }
     }
 }

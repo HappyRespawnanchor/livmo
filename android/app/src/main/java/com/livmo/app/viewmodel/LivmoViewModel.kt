@@ -175,6 +175,21 @@ class LivmoViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update { it.copy(activeTab = tab, statusBanner = null) }
     }
 
+    fun handleSharedUris(uris: List<Uri>) {
+        if (uris.isEmpty()) return
+        _uiState.update {
+            it.copy(
+                activeTab = AppTab.Import,
+                statusBanner = if (isZh) {
+                    "已从系统分享导入 ${uris.size} 个文件"
+                } else {
+                    "Imported ${uris.size} shared file(s)"
+                }
+            )
+        }
+        importUris(uris)
+    }
+
     fun setGalleryFilter(filter: GalleryFilter) {
         _uiState.update { it.copy(galleryFilter = filter) }
     }

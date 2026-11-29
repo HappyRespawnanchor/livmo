@@ -283,6 +283,38 @@ final class LivmoStore: ObservableObject {
         selectedItemID = id
     }
 
+    func handleIncomingURL(_ url: URL) {
+        if url.scheme?.lowercased() == "livmo",
+           url.host?.lowercased() == "import",
+           let components = URLComponents(url: url, resolvingAgainstBaseURL: false),
+           let batchID = components.queryItems?.first(where: { $0.name == "batch" })?.value,
+           !batchID.isEmpty,
+           let container = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: "group.com.livmo.app") {
+            let batchDir = container
+                .appendingPathComponent("SharedInbox", isDirectory: true)
+                .appendingPathComponent(batchID, isDirectory: true)
+            let files = (try? FileManager.default.contentsOfDirectory(
+                at: batchDir,
+                includingPropertiesForKeys: nil
+            ))?.filter { !$0.hasDirectoryPath } ?? []
+            guard !files.isEmpty else { return }
+            activeTab = .import
+            statusBanner = L10n.s("已从系统分享导入 \(files.count) 个文件", "Imported \(files.count) shared file(s)")
+            importFileURLs(files)
+            Task.detached(priority: .utility) {
+                try? await Task.sleep(nanoseconds: 5_000_000_000)
+                try? FileManager.default.removeItem(at: batchDir)
+            }
+            return
+        }
+
+        if url.isFileURL {
+            activeTab = .import
+            statusBanner = L10n.s("已导入共享文件", "Imported shared file")
+            importFileURLs([url])
+        }
+    }
+
     func importPickedPhotoItems(_ items: [PhotosPickerItem]) {
         guard !items.isEmpty else { return }
         Task {

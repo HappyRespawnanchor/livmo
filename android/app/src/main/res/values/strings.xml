@@ -24,6 +24,7 @@
     <string name="gallery_perm_desc">Grant gallery access to automatically find Google/Samsung Motion Photos and Apple Live Photos on your device.\n\nIf you prefer not to grant permission, you can always use the \"Import\" tab instead.</string>
     <string name="gallery_grant_scan">Allow &amp; Scan Gallery</string>
     <string name="add_more_photos">Add Photos</string>
+    <string name="partial_access_hint">Limited photo access</string>
     <string name="gallery_go_import">Use Manual Import</string>
     <string name="gallery_scanning">Scanning gallery…</string>
     <string name="gallery_empty_result">No Motion Photos or Live Photos found. Pull down to rescan.</string>
