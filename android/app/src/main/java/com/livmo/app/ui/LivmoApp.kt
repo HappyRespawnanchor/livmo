@@ -4,6 +4,7 @@ import android.content.Intent
 import android.graphics.Bitmap
 import android.net.Uri
 import android.os.Build
+import android.provider.Settings
 import android.util.LruCache
 import android.util.Size
 import androidx.activity.compose.BackHandler
@@ -441,6 +442,15 @@ private fun GalleryTabContent(
     onOpenSettings: () -> Unit,
     onShare: (List<String>) -> Unit,
 ) {
+    val context = LocalContext.current
+    val openSystemAppSettings = {
+        val intent = Intent(
+            Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+            Uri.fromParts("package", context.packageName, null)
+        ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        context.startActivity(intent)
+    }
+
     if (!state.hasGalleryPermission) {
         Box(
             modifier = Modifier
@@ -497,10 +507,17 @@ private fun GalleryTabContent(
                             horizontalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
                             Button(
-                                onClick = onRequestPermission,
+                                onClick = {
+                                    if (state.permissionDeniedOnce) openSystemAppSettings() else onRequestPermission()
+                                },
                                 modifier = Modifier.weight(1f)
                             ) {
-                                Text(stringResource(R.string.gallery_grant_scan), maxLines = 1)
+                                Text(
+                                    stringResource(
+                                        if (state.permissionDeniedOnce) R.string.open_app_settings else R.string.gallery_grant_scan
+                                    ),
+                                    maxLines = 1
+                                )
                             }
                             OutlinedButton(
                                 onClick = onSwitchToImport,
@@ -541,10 +558,16 @@ private fun GalleryTabContent(
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                         Button(
-                            onClick = onRequestPermission,
+                            onClick = {
+                                if (state.permissionDeniedOnce) openSystemAppSettings() else onRequestPermission()
+                            },
                             modifier = Modifier.fillMaxWidth()
                         ) {
-                            Text(stringResource(R.string.gallery_grant_scan))
+                            Text(
+                                stringResource(
+                                    if (state.permissionDeniedOnce) R.string.open_app_settings else R.string.gallery_grant_scan
+                                )
+                            )
                         }
                         TextButton(onClick = onSwitchToImport) {
                             Text(stringResource(R.string.gallery_go_import))
@@ -651,7 +674,10 @@ private fun GalleryTabContent(
                     onToggleSelect = onToggleSelect,
                     onInspect = onInspect,
                     onAddMorePhotos = onRequestPermission,
-                    modifier = Modifier.weight(1f).fillMaxWidth()
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .padding(bottom = if (selectedCount > 0 || state.isProcessing) 0.dp else 12.dp)
                 )
                 if (selectedCount > 0 || state.isProcessing) {
                     ConvertActionButton(
@@ -1221,7 +1247,10 @@ private fun ImportTabContent(
                     isCompactHeight = false,
                     onSelectItem = onSelectItem,
                     onRemoveItem = onRemoveItem,
-                    modifier = Modifier.weight(1f).fillMaxWidth()
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .padding(bottom = if (convertibleCount > 0 || state.isProcessing) 0.dp else 12.dp)
                 )
 
                 if (convertibleCount > 0 || state.isProcessing) {
@@ -1543,32 +1572,16 @@ private fun SettingsScreen(
                         modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        Text(
-                            text = stringResource(R.string.settings_theme),
-                            style = MaterialTheme.typography.titleSmall
+                        SettingsDropdownRow(
+                            title = stringResource(R.string.settings_theme),
+                            selected = state.themeMode,
+                            options = listOf(
+                                ThemeMode.System to stringResource(R.string.theme_system),
+                                ThemeMode.Light to stringResource(R.string.theme_light),
+                                ThemeMode.Dark to stringResource(R.string.theme_dark),
+                            ),
+                            onSelected = onThemeModeChanged
                         )
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            FilterChip(
-                                selected = state.themeMode == ThemeMode.System,
-                                onClick = { onThemeModeChanged(ThemeMode.System) },
-                                label = { Text(stringResource(R.string.theme_system)) }
-                            )
-                            FilterChip(
-                                selected = state.themeMode == ThemeMode.Light,
-                                onClick = { onThemeModeChanged(ThemeMode.Light) },
-                                label = { Text(stringResource(R.string.theme_light)) }
-                            )
-                            FilterChip(
-                                selected = state.themeMode == ThemeMode.Dark,
-                                onClick = { onThemeModeChanged(ThemeMode.Dark) },
-                                label = { Text(stringResource(R.string.theme_dark)) }
-                            )
-                        }
                         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
                             SettingsSwitchItem(
@@ -1579,85 +1592,16 @@ private fun SettingsScreen(
                             )
                         }
                         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
-                        var languageMenuExpanded by remember { mutableStateOf(false) }
-                        val languageLabel = when (state.appLanguage) {
-                            AppLanguage.System -> stringResource(R.string.lang_system)
-                            AppLanguage.Zh -> stringResource(R.string.lang_zh)
-                            AppLanguage.En -> stringResource(R.string.lang_en)
-                        }
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(MaterialTheme.shapes.medium)
-                                .clickable { languageMenuExpanded = true }
-                                .padding(vertical = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Text(
-                                text = stringResource(R.string.settings_language),
-                                style = MaterialTheme.typography.titleSmall
-                            )
-                            Box {
-                                Surface(
-                                    shape = MaterialTheme.shapes.medium,
-                                    color = MaterialTheme.colorScheme.surfaceContainerHighest
-                                ) {
-                                    Row(
-                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
-                                    ) {
-                                        Text(
-                                            text = languageLabel,
-                                            style = MaterialTheme.typography.labelLarge,
-                                            color = MaterialTheme.colorScheme.onSurface
-                                        )
-                                        Icon(
-                                            imageVector = Icons.Rounded.ArrowDropDown,
-                                            contentDescription = null,
-                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            modifier = Modifier.size(20.dp)
-                                        )
-                                    }
-                                }
-                                DropdownMenu(
-                                    expanded = languageMenuExpanded,
-                                    onDismissRequest = { languageMenuExpanded = false }
-                                ) {
-                                    listOf(
-                                        AppLanguage.System to R.string.lang_system,
-                                        AppLanguage.Zh to R.string.lang_zh,
-                                        AppLanguage.En to R.string.lang_en,
-                                    ).forEach { (lang, labelRes) ->
-                                        val selected = state.appLanguage == lang
-                                        DropdownMenuItem(
-                                            text = {
-                                                Text(
-                                                    text = stringResource(labelRes),
-                                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal
-                                                )
-                                            },
-                                            trailingIcon = if (selected) {
-                                                {
-                                                    Icon(
-                                                        imageVector = Icons.Rounded.Check,
-                                                        contentDescription = null,
-                                                        tint = MaterialTheme.colorScheme.primary
-                                                    )
-                                                }
-                                            } else {
-                                                null
-                                            },
-                                            onClick = {
-                                                languageMenuExpanded = false
-                                                onLanguageChanged(lang)
-                                            }
-                                        )
-                                    }
-                                }
-                            }
-                        }
+                        SettingsDropdownRow(
+                            title = stringResource(R.string.settings_language),
+                            selected = state.appLanguage,
+                            options = listOf(
+                                AppLanguage.System to stringResource(R.string.lang_system),
+                                AppLanguage.Zh to stringResource(R.string.lang_zh),
+                                AppLanguage.En to stringResource(R.string.lang_en),
+                            ),
+                            onSelected = onLanguageChanged
+                        )
                     }
                 }
 
@@ -1769,6 +1713,87 @@ private fun SettingsScreen(
                     }
                 }
                 Spacer(Modifier.height(16.dp))
+            }
+        }
+    }
+}
+
+@Composable
+private fun <T> SettingsDropdownRow(
+    title: String,
+    selected: T,
+    options: List<Pair<T, String>>,
+    onSelected: (T) -> Unit,
+) {
+    var expanded by remember { mutableStateOf(false) }
+    val selectedLabel = options.firstOrNull { it.first == selected }?.second.orEmpty()
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(MaterialTheme.shapes.medium)
+            .clickable { expanded = true }
+            .padding(vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        Text(
+            text = title,
+            style = MaterialTheme.typography.titleSmall
+        )
+        Box {
+            Surface(
+                shape = MaterialTheme.shapes.medium,
+                color = MaterialTheme.colorScheme.surfaceContainerHighest
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Text(
+                        text = selectedLabel,
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Icon(
+                        imageVector = Icons.Rounded.ArrowDropDown,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+            }
+            DropdownMenu(
+                expanded = expanded,
+                onDismissRequest = { expanded = false }
+            ) {
+                options.forEach { (value, label) ->
+                    val isSelected = value == selected
+                    DropdownMenuItem(
+                        text = {
+                            Text(
+                                text = label,
+                                fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal
+                            )
+                        },
+                        trailingIcon = if (isSelected) {
+                            {
+                                Icon(
+                                    imageVector = Icons.Rounded.Check,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary
+                                )
+                            }
+                        } else {
+                            null
+                        },
+                        onClick = {
+                            expanded = false
+                            onSelected(value)
+                        }
+                    )
+                }
             }
         }
     }

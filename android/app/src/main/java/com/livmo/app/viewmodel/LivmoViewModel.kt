@@ -86,6 +86,7 @@ data class LivmoUiState(
     val activeTab: AppTab = AppTab.Import,
     val hasGalleryPermission: Boolean = false,
     val isPartialGalleryPermission: Boolean = false,
+    val permissionDeniedOnce: Boolean = false,
     val isScanningGallery: Boolean = false,
     val isRefreshingGallery: Boolean = false,
     val scanProgressText: String? = null,
@@ -305,6 +306,23 @@ class LivmoViewModel(application: Application) : AndroidViewModel(application) {
         return workBytes + indexBytes
     }
 
+    fun refreshGalleryPermission() {
+        val app = getApplication<Application>()
+        val granted = checkGalleryPermission(app)
+        val partial = isPartialGalleryPermission(app)
+        val wasGranted = _uiState.value.hasGalleryPermission
+        _uiState.update {
+            it.copy(
+                hasGalleryPermission = granted,
+                isPartialGalleryPermission = partial,
+                permissionDeniedOnce = if (granted) false else it.permissionDeniedOnce,
+            )
+        }
+        if (granted && (!wasGranted || _uiState.value.galleryItems.isEmpty())) {
+            scanGallery(isUserRefresh = false)
+        }
+    }
+
     fun onGalleryPermissionResult(granted: Boolean) {
         val app = getApplication<Application>()
         val actual = granted || checkGalleryPermission(app)
@@ -313,6 +331,7 @@ class LivmoViewModel(application: Application) : AndroidViewModel(application) {
             it.copy(
                 hasGalleryPermission = actual,
                 isPartialGalleryPermission = partial,
+                permissionDeniedOnce = !actual,
             )
         }
         if (actual) {

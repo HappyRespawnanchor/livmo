@@ -46,6 +46,7 @@ struct SettingsView: View {
                         Text(L10n.themeLight).tag(ThemeMode.light)
                         Text(L10n.themeDark).tag(ThemeMode.dark)
                     }
+                    .pickerStyle(.menu)
                     Picker(L10n.languageTitle, selection: Binding(
                         get: { store.appLanguage },
                         set: { store.appLanguage = $0 }

@@ -56,6 +56,13 @@ enum L10n {
         )
     }
     static var galleryGrantScan: String { s("授权并扫描相册", "Allow & Scan Photos") }
+    static var galleryDeniedDesc: String {
+        s(
+            "你之前已拒绝访问系统相册。请前往系统“设置 → Livmo → 照片”开启访问权限，开启后切回应用即可自动扫描。",
+            "Photos access was previously denied. Please enable Photos access in Settings → Livmo → Photos, then return to the app."
+        )
+    }
+    static var openSystemSettings: String { s("前往系统设置开启", "Open Settings") }
     static var partialAccessHint: String { s("仅授权访问部分照片", "Limited photo access") }
     static var addMorePhotos: String { s("添加照片", "Add Photos") }
     static var galleryGoImport: String { s("去手动导入", "Use Manual Import") }

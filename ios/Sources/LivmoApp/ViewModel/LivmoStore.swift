@@ -87,6 +87,7 @@ final class LivmoStore: ObservableObject {
     @Published var galleryFilter: GalleryFilter = .all
     @Published var hasGalleryPermission: Bool = false
     @Published var isLimitedGalleryAccess: Bool = false
+    @Published var isGalleryPermissionDenied: Bool = false
     @Published var isScanningGallery: Bool = false
     @Published var isRefreshingGallery: Bool = false
     @Published var scanProgressText: String? = nil
@@ -186,18 +187,38 @@ final class LivmoStore: ObservableObject {
         let status = PHPhotoLibrary.authorizationStatus(for: .readWrite)
         hasGalleryPermission = (status == .authorized || status == .limited)
         isLimitedGalleryAccess = (status == .limited)
+        isGalleryPermissionDenied = (status == .denied || status == .restricted)
+    }
+
+    func refreshGalleryPermissionOnForeground() {
+        let wasGranted = hasGalleryPermission
+        updateGalleryAuthorizationState()
+        if hasGalleryPermission && (!wasGranted || galleryItems.isEmpty) {
+            scanGallery()
+        }
     }
 
     func requestGalleryAccessAndScan() {
+        let current = PHPhotoLibrary.authorizationStatus(for: .readWrite)
+        if current == .denied || current == .restricted {
+            openSystemSettings()
+            return
+        }
         Task {
             let status = await PHPhotoLibrary.requestAuthorization(for: .readWrite)
             let granted = (status == .authorized || status == .limited)
             hasGalleryPermission = granted
             isLimitedGalleryAccess = (status == .limited)
+            isGalleryPermissionDenied = (status == .denied || status == .restricted)
             if granted {
                 scanGallery()
             }
         }
+    }
+
+    func openSystemSettings() {
+        guard let url = URL(string: UIApplication.openSettingsURLString) else { return }
+        UIApplication.shared.open(url)
     }
 
     func presentLimitedLibraryPicker() {

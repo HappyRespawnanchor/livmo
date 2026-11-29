@@ -89,14 +89,16 @@ struct GalleryTabView: View {
                 Text(L10n.galleryPermTitle)
                     .font(.title3.bold())
                     .multilineTextAlignment(.center)
-                Text(L10n.galleryPermDesc)
+                Text(store.isGalleryPermissionDenied ? L10n.galleryDeniedDesc : L10n.galleryPermDesc)
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)
                 Button {
                     store.requestGalleryAccessAndScan()
                 } label: {
-                    Text(L10n.galleryGrantScan)
+                    Text(store.isGalleryPermissionDenied ? L10n.openSystemSettings : L10n.galleryGrantScan)
+                        .foregroundStyle(.white)
+                        .fontWeight(.semibold)
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 6)
                 }
