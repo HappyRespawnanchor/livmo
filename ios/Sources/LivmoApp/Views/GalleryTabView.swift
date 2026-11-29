@@ -44,7 +44,7 @@ struct GalleryTabView: View {
                             } label: {
                                 Label(
                                     allVisibleSelected ? L10n.deselectAll : L10n.selectAll,
-                                    systemImage: allVisibleSelected ? "checkmark.circle.badge.xmark" : "checklist"
+                                    systemImage: allVisibleSelected ? "xmark.circle" : "checklist"
                                 )
                                 .font(.footnote.weight(.semibold))
                                 .padding(.horizontal, 10)
@@ -110,11 +110,11 @@ struct GalleryTabView: View {
             VStack(spacing: 16) {
                 ZStack {
                     Circle()
-                        .fill(Color("AccentColor").opacity(0.16))
+                        .fill(Color.livmoAccent.opacity(0.16))
                         .frame(width: 68, height: 68)
                     Image(systemName: "photo.on.rectangle.angled")
                         .font(.system(size: 30, weight: .semibold))
-                        .foregroundStyle(Color("AccentColor"))
+                        .foregroundStyle(Color.livmoAccent)
                 }
                 Text(L10n.galleryPermTitle)
                     .font(.title3.bold())
@@ -149,8 +149,8 @@ struct GalleryTabView: View {
 
     private var partialAccessBanner: some View {
         HStack(spacing: 10) {
-            Image(systemName: "photo.badge.plus")
-                .foregroundStyle(Color("AccentColor"))
+            Image(systemName: "photo.on.rectangle")
+                .foregroundStyle(Color.livmoAccent)
             Text(L10n.partialAccessHint)
                 .font(.footnote.weight(.medium))
                 .foregroundStyle(.secondary)
@@ -362,7 +362,7 @@ private struct GalleryPhotoTile: View {
                             Spacer()
                             Image(systemName: "checkmark.circle.fill")
                                 .font(.title3)
-                                .foregroundStyle(Color("AccentColor"))
+                                .foregroundStyle(Color.livmoAccent)
                                 .background(Color.white, in: Circle())
                                 .padding(6)
                         }
@@ -389,7 +389,7 @@ private struct GalleryPhotoTile: View {
             .padding(.vertical, 7)
         }
         .background(
-            item.selected ? Color("AccentColor").opacity(0.16) : Color(.secondarySystemGroupedBackground),
+            item.selected ? Color.livmoAccent.opacity(0.16) : Color(.secondarySystemGroupedBackground),
             in: RoundedRectangle(cornerRadius: 14)
         )
         .clipShape(RoundedRectangle(cornerRadius: 14))

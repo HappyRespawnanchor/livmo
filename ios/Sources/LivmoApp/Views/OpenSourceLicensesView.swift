@@ -20,7 +20,7 @@ struct OpenSourceLicensesView: View {
                                 .foregroundStyle(.primary)
                             Text("\(lib.author) · \(lib.license)")
                                 .font(.caption)
-                                .foregroundStyle(Color("AccentColor"))
+                                .foregroundStyle(Color.livmoAccent)
                         }
                         Spacer()
                         Image(systemName: expandedIDs.contains(lib.id) ? "chevron.up" : "chevron.down")

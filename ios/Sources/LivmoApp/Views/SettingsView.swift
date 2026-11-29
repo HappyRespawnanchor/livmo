@@ -14,7 +14,7 @@ struct SettingsView: View {
                     Section {
                         HStack(spacing: 8) {
                             Image(systemName: "checkmark.circle.fill")
-                                .foregroundStyle(Color("AccentColor"))
+                                .foregroundStyle(Color.livmoAccent)
                             Text(msg)
                                 .font(.subheadline)
                         }
@@ -108,11 +108,11 @@ struct SettingsView: View {
                     HStack(spacing: 12) {
                         ZStack {
                             RoundedRectangle(cornerRadius: 12)
-                                .fill(Color("AccentColor").opacity(0.16))
+                                .fill(Color.livmoAccent.opacity(0.16))
                                 .frame(width: 44, height: 44)
                             Image(systemName: "photo.circle.fill")
                                 .font(.title2)
-                                .foregroundStyle(Color("AccentColor"))
+                                .foregroundStyle(Color.livmoAccent)
                         }
                         VStack(alignment: .leading, spacing: 2) {
                             Text(L10n.appName)
@@ -122,7 +122,7 @@ struct SettingsView: View {
                                 .foregroundStyle(.secondary)
                             Text(L10n.licenseMit)
                                 .font(.caption2)
-                                .foregroundStyle(Color("AccentColor"))
+                                .foregroundStyle(Color.livmoAccent)
                         }
                     }
                     .padding(.vertical, 4)
@@ -142,11 +142,11 @@ struct SettingsView: View {
             .navigationTitle(L10n.settingsTitle)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
+                ToolbarItem(placement: .navigationBarTrailing) {
                     Button(L10n.s("完成", "Done")) { dismiss() }
                 }
             }
-            .tint(Color("AccentColor"))
+            .tint(Color.livmoAccent)
             .onAppear { store.refreshCacheSize() }
         }
     }

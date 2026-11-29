@@ -55,6 +55,18 @@ jobs:
           cd ios
           mkdir -p build/ipa/Payload
           cp -R build/Livmo.xcarchive/Products/Applications/*.app build/ipa/Payload/
+          python3 - <<'PY'
+          import plistlib, pathlib
+          app = next(pathlib.Path("build/ipa/Payload").glob("*.app"))
+          info = plistlib.load((app / "Info.plist").open("rb"))
+          for key in ("UILaunchScreen", "NSPhotoLibraryUsageDescription", "NSPhotoLibraryAddUsageDescription", "CFBundleExecutable"):
+              assert key in info, f"Missing {key} in main Info.plist!"
+          ext_plist = app / "PlugIns" / "LivmoShareExtension.appex" / "Info.plist"
+          assert ext_plist.exists(), "Missing LivmoShareExtension.appex/Info.plist!"
+          ext_info = plistlib.load(ext_plist.open("rb"))
+          assert "NSExtension" in ext_info, "Missing NSExtension in ShareExtension Info.plist!"
+          print("Verified main & ShareExtension Info.plist successfully.")
+          PY
           cd build/ipa
           zip -r ../Livmo-ios-unsigned.ipa Payload
           ls -lh ../Livmo-ios-unsigned.ipa

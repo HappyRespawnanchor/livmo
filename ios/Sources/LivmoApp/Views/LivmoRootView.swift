@@ -26,7 +26,7 @@ struct LivmoRootView: View {
                         }
                         .navigationTitle(L10n.appName)
                     } detail: {
-                        tabDetailStack(isRegularWidth: true)
+                        tabDetailStack(tab: store.activeTab, isRegularWidth: true)
                     }
                 } else {
                     NavigationView {
@@ -44,18 +44,18 @@ struct LivmoRootView: View {
                         }
                         .navigationTitle(L10n.appName)
 
-                        tabDetailStack(isRegularWidth: true)
+                        tabDetailContent(tab: store.activeTab, isRegularWidth: true)
                     }
                 }
             } else {
                 TabView(selection: $store.activeTab) {
-                    tabDetailStack(isRegularWidth: false)
+                    tabDetailStack(tab: .import, isRegularWidth: false)
                         .tabItem {
                             Label(L10n.tabImport, systemImage: "square.and.arrow.down")
                         }
                         .tag(AppTab.import)
 
-                    tabDetailStack(isRegularWidth: false)
+                    tabDetailStack(tab: .gallery, isRegularWidth: false)
                         .tabItem {
                             Label(L10n.tabGallery, systemImage: "photo.on.rectangle.angled")
                         }
@@ -63,7 +63,7 @@ struct LivmoRootView: View {
                 }
             }
         }
-        .tint(Color("AccentColor"))
+        .tint(Color.livmoAccent)
         .preferredColorScheme(store.preferredColorScheme)
         .environment(\.locale, store.appLocale)
         .sheet(isPresented: $showSettings) {
@@ -76,34 +76,39 @@ struct LivmoRootView: View {
     }
 
     @ViewBuilder
-    private func tabDetailStack(isRegularWidth: Bool) -> some View {
+    private func tabDetailStack(tab: AppTab, isRegularWidth: Bool) -> some View {
         LivmoNavigationContainer {
-            Group {
-                if store.activeTab == .import {
-                    ImportTabView(
-                        isRegularWidth: isRegularWidth,
-                        onOpenSettings: openSettings,
-                        onInspectMobile: { showMobileInspector = true }
-                    )
-                } else {
-                    GalleryTabView(
-                        isRegularWidth: isRegularWidth,
-                        onOpenSettings: openSettings,
-                        onInspectMobile: { showMobileInspector = true }
-                    )
-                }
-            }
-            .navigationTitle(store.activeTab == .import ? L10n.tabImport : L10n.tabGallery)
-            .navigationBarTitleDisplayMode(.inline)
-            .modifier(
-                RootToolbarModifier(
-                    isRegularWidth: isRegularWidth,
-                    showClearDone: store.activeTab == .import && store.importItems.contains(where: { $0.status == .done }),
-                    onClearDone: { store.clearCompletedImports() },
-                    onOpenSettings: openSettings
-                )
-            )
+            tabDetailContent(tab: tab, isRegularWidth: isRegularWidth)
         }
+    }
+
+    @ViewBuilder
+    private func tabDetailContent(tab: AppTab, isRegularWidth: Bool) -> some View {
+        Group {
+            if tab == .import {
+                ImportTabView(
+                    isRegularWidth: isRegularWidth,
+                    onOpenSettings: openSettings,
+                    onInspectMobile: { showMobileInspector = true }
+                )
+            } else {
+                GalleryTabView(
+                    isRegularWidth: isRegularWidth,
+                    onOpenSettings: openSettings,
+                    onInspectMobile: { showMobileInspector = true }
+                )
+            }
+        }
+        .navigationTitle(tab == .import ? L10n.tabImport : L10n.tabGallery)
+        .navigationBarTitleDisplayMode(.inline)
+        .modifier(
+            RootToolbarModifier(
+                isRegularWidth: isRegularWidth,
+                showClearDone: tab == .import && store.importItems.contains(where: { $0.status == .done }),
+                onClearDone: { store.clearCompletedImports() },
+                onOpenSettings: openSettings
+            )
+        )
     }
 
     private func openSettings() {
@@ -123,7 +128,7 @@ private struct RootToolbarModifier: ViewModifier {
         HStack(spacing: 6) {
             if !isRegularWidth {
                 Image(systemName: "photo.circle.fill")
-                    .foregroundStyle(Color("AccentColor"))
+                    .foregroundStyle(Color.livmoAccent)
             }
             if !isRegularWidth {
                 Text(L10n.appName)
@@ -148,11 +153,11 @@ private struct RootToolbarModifier: ViewModifier {
         #if compiler(>=6.2)
         if #available(iOS 26.0, *) {
             content.toolbar {
-                ToolbarItem(placement: .topBarLeading) {
+                ToolbarItem(placement: .navigationBarLeading) {
                     brandBadge
                 }
                 .sharedBackgroundVisibility(.hidden)
-                ToolbarItem(placement: .topBarTrailing) {
+                ToolbarItem(placement: .navigationBarTrailing) {
                     trailingContent
                 }
             }
@@ -166,10 +171,10 @@ private struct RootToolbarModifier: ViewModifier {
 
     private func legacyToolbar(_ content: Content) -> some View {
         content.toolbar {
-            ToolbarItem(placement: .topBarLeading) {
+            ToolbarItem(placement: .navigationBarLeading) {
                 brandBadge
             }
-            ToolbarItem(placement: .topBarTrailing) {
+            ToolbarItem(placement: .navigationBarTrailing) {
                 trailingContent
             }
         }
@@ -185,7 +190,7 @@ struct ActiveSettingsStrip: View {
             Button(action: onTap) {
                 HStack(spacing: 10) {
                     Image(systemName: "slider.horizontal.3")
-                        .foregroundStyle(Color("AccentColor"))
+                        .foregroundStyle(Color.livmoAccent)
                     let modeText = store.compatMode ? L10n.activeModeCompat : L10n.activeModeLossless
                     let saveText = store.autoSaveToGallery ? L10n.activeSaveOn : L10n.activeSaveOff
                     Text("\(modeText) · \(saveText)")
@@ -206,14 +211,14 @@ struct ActiveSettingsStrip: View {
             if let banner = store.statusBanner {
                 HStack {
                     Image(systemName: "checkmark.circle.fill")
-                        .foregroundStyle(Color("AccentColor"))
+                        .foregroundStyle(Color.livmoAccent)
                     Text(banner)
                         .font(.footnote.weight(.medium))
                     Spacer()
                 }
                 .padding(.horizontal, 14)
                 .padding(.vertical, 9)
-                .background(Color("AccentColor").opacity(0.12), in: RoundedRectangle(cornerRadius: 12))
+                .background(Color.livmoAccent.opacity(0.12), in: RoundedRectangle(cornerRadius: 12))
             }
         }
     }
@@ -259,7 +264,7 @@ struct InspectorPaneView: View {
                         ForEach(item.outputURLs, id: \.path) { url in
                             Text("• \(url.lastPathComponent)")
                                 .font(.subheadline)
-                                .foregroundStyle(Color("AccentColor"))
+                                .foregroundStyle(Color.livmoAccent)
                         }
                         if #available(iOS 16.0, *) {
                             ShareLink(items: item.outputURLs) {
@@ -319,7 +324,7 @@ struct InspectorSheetView: View {
                 .navigationTitle(L10n.s("文件详情", "Details"))
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
-                    ToolbarItem(placement: .topBarTrailing) {
+                    ToolbarItem(placement: .navigationBarTrailing) {
                         Button(L10n.s("关闭", "Done")) { dismiss() }
                     }
                 }
@@ -361,8 +366,8 @@ private struct TagBadge: View {
             .font(.caption.weight(.semibold))
             .padding(.horizontal, 10)
             .padding(.vertical, 5)
-            .background(Color("AccentColor").opacity(0.14), in: Capsule())
-            .foregroundStyle(Color("AccentColor"))
+            .background(Color.livmoAccent.opacity(0.14), in: Capsule())
+            .foregroundStyle(Color.livmoAccent)
     }
 }
 
@@ -435,18 +440,18 @@ extension View {
         #if compiler(>=6.2)
         if #available(iOS 26.0, *) {
             self.glassEffect(
-                selected ? .regular.tint(Color("AccentColor")).interactive() : .regular.interactive(),
+                selected ? .regular.tint(Color.livmoAccent).interactive() : .regular.interactive(),
                 in: .capsule
             )
         } else {
             self.background(
-                selected ? Color("AccentColor") : Color(.secondarySystemGroupedBackground),
+                selected ? Color.livmoAccent : Color(.secondarySystemGroupedBackground),
                 in: Capsule()
             )
         }
         #else
         self.background(
-            selected ? Color("AccentColor") : Color(.secondarySystemGroupedBackground),
+            selected ? Color.livmoAccent : Color(.secondarySystemGroupedBackground),
             in: Capsule()
         )
         #endif
@@ -474,4 +479,14 @@ extension View {
         }
         #endif
     }
+}
+
+extension Color {
+    static let livmoAccent: Color = Color(
+        UIColor(named: "AccentColor") ?? UIColor { trait in
+            trait.userInterfaceStyle == .dark
+                ? UIColor(red: 0.051, green: 0.580, blue: 0.408, alpha: 1.0)
+                : UIColor(red: 0.031, green: 0.498, blue: 0.357, alpha: 1.0)
+        }
+    )
 }

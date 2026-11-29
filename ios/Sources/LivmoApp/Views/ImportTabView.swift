@@ -34,7 +34,7 @@ struct ImportTabView: View {
                                     .padding(.vertical, 6)
                             }
                             .livmoGlassButtonStyle(prominent: false)
-                            .tint(Color("AccentColor"))
+                            .tint(Color.livmoAccent)
                         }
 
                         Button {
@@ -45,7 +45,7 @@ struct ImportTabView: View {
                                 .padding(.vertical, 6)
                         }
                         .livmoGlassButtonStyle(prominent: false)
-                        .tint(Color("AccentColor"))
+                        .tint(Color.livmoAccent)
                     }
                 }
 
@@ -159,11 +159,11 @@ struct ImportTabView: View {
     private func starIcon(size: CGFloat, iconSize: CGFloat) -> some View {
         ZStack {
             Circle()
-                .fill(Color("AccentColor").opacity(0.16))
+                .fill(Color.livmoAccent.opacity(0.16))
                 .frame(width: size, height: size)
             Image(systemName: "sparkles")
                 .font(.system(size: iconSize, weight: .semibold))
-                .foregroundStyle(Color("AccentColor"))
+                .foregroundStyle(Color.livmoAccent)
         }
     }
 }
@@ -197,7 +197,7 @@ private struct ImportQueueRow: View {
             .padding(.horizontal, 14)
             .padding(.vertical, 12)
             .background(
-                isSelected ? Color("AccentColor").opacity(0.14) : Color(.secondarySystemGroupedBackground),
+                isSelected ? Color.livmoAccent.opacity(0.14) : Color(.secondarySystemGroupedBackground),
                 in: RoundedRectangle(cornerRadius: 16)
             )
         }
@@ -207,20 +207,20 @@ private struct ImportQueueRow: View {
     private var statusIcon: some View {
         ZStack {
             RoundedRectangle(cornerRadius: 10)
-                .fill(Color("AccentColor").opacity(0.14))
+                .fill(Color.livmoAccent.opacity(0.14))
                 .frame(width: 40, height: 40)
             switch item.status {
             case .converting:
                 ProgressView()
             case .done:
                 Image(systemName: "checkmark.circle.fill")
-                    .foregroundStyle(Color("AccentColor"))
+                    .foregroundStyle(Color.livmoAccent)
             case .failed:
                 Image(systemName: "exclamationmark.triangle.fill")
                     .foregroundStyle(.red)
             default:
                 Image(systemName: item.isMotionPhoto ? "film" : "photo")
-                    .foregroundStyle(Color("AccentColor"))
+                    .foregroundStyle(Color.livmoAccent)
             }
         }
     }
@@ -254,7 +254,7 @@ private struct ModernPhotosPickerButton: View {
                 .padding(.vertical, 6)
         }
         .livmoGlassButtonStyle(prominent: false)
-        .tint(Color("AccentColor"))
+        .tint(Color.livmoAccent)
         .onChange(of: pickedItems) { newItems in
             guard !newItems.isEmpty else { return }
             store.importPickedPhotoItems(newItems)
