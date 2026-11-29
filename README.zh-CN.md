@@ -197,7 +197,11 @@ cd ios && xtool dev build --configuration release --ipa
 
 ---
 
-## 开源许可
+## 开发文档
+
+如需了解完整的多端架构关系网、逐文件模块职责、UniFFI 契约、本地构建命令及发版红线，请参阅 [**完整开发与架构接手指南（`DEVELOPMENT.md`）**](DEVELOPMENT.md)。
+
+---
 
 ## 独立版本体系与发版规范
 

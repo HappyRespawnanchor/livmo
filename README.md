@@ -198,7 +198,11 @@ cd ios && xtool dev build --configuration release --ipa
 
 ---
 
-## License
+## Documentation
+
+For full architecture diagrams, file-by-file module maps, FFI contracts, local build instructions, and release workflows, see the [**Developer Handover Guide (`DEVELOPMENT.md`)**](DEVELOPMENT.md).
+
+---
 
 ## Versioning & Independent Releases
 
