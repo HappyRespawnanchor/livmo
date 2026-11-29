@@ -22,15 +22,20 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
@@ -223,24 +228,29 @@ fun LivmoApp(vm: LivmoViewModel = viewModel()) {
     }
 
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-        // Keep phone layout consistent across portrait/landscape; only true tablets (>=600dp short side) expand.
-        val isExpanded = minOf(maxWidth, maxHeight) >= 600.dp
+        // 3 adaptive classes:
+        // - Phone portrait: bottom NavigationBar + single pane
+        // - Phone landscape (isCompactHeight && maxWidth >= 600.dp): left NavigationRail + slim TopAppBar + full-width single pane
+        // - Tablet (minOf >= 600.dp): left NavigationRail + permanent split-pane inspector
         val isCompactHeight = maxHeight < 480.dp
+        val useNavRail = maxWidth >= 600.dp
+        val showSideInspector = minOf(maxWidth, maxHeight) >= 600.dp
 
         Scaffold(
             topBar = {
                 TopAppBar(
+                    expandedHeight = if (isCompactHeight) 48.dp else TopAppBarDefaults.TopAppBarExpandedHeight,
                     colors = TopAppBarDefaults.topAppBarColors(
                         containerColor = MaterialTheme.colorScheme.background
                     ),
                     title = {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            horizontalArrangement = Arrangement.spacedBy(if (isCompactHeight) 8.dp else 10.dp)
                         ) {
                             Box(
                                 modifier = Modifier
-                                    .size(36.dp)
+                                    .size(if (isCompactHeight) 28.dp else 36.dp)
                                     .clip(MaterialTheme.shapes.small)
                                     .background(MaterialTheme.colorScheme.primaryContainer),
                                 contentAlignment = Alignment.Center
@@ -249,19 +259,26 @@ fun LivmoApp(vm: LivmoViewModel = viewModel()) {
                                     painter = painterResource(R.drawable.ic_livmo_mark),
                                     contentDescription = null,
                                     tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                                    modifier = Modifier.size(22.dp)
+                                    modifier = Modifier.size(if (isCompactHeight) 18.dp else 22.dp)
                                 )
                             }
-                            Column {
+                            if (isCompactHeight) {
                                 Text(
                                     text = stringResource(R.string.app_name),
-                                    style = MaterialTheme.typography.titleLarge
+                                    style = MaterialTheme.typography.titleMedium
                                 )
-                                Text(
-                                    text = stringResource(R.string.tagline),
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
+                            } else {
+                                Column {
+                                    Text(
+                                        text = stringResource(R.string.app_name),
+                                        style = MaterialTheme.typography.titleLarge
+                                    )
+                                    Text(
+                                        text = stringResource(R.string.tagline),
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
                             }
                         }
                     },
@@ -290,7 +307,7 @@ fun LivmoApp(vm: LivmoViewModel = viewModel()) {
                 )
             },
             bottomBar = {
-                if (!isExpanded) {
+                if (!useNavRail) {
                     NavigationBar {
                         NavigationBarItem(
                             selected = state.activeTab == AppTab.Import,
@@ -313,31 +330,37 @@ fun LivmoApp(vm: LivmoViewModel = viewModel()) {
                     .fillMaxSize()
                     .padding(innerPadding)
             ) {
-                if (isExpanded) {
+                if (useNavRail) {
                     NavigationRail(
-                        containerColor = MaterialTheme.colorScheme.surfaceContainerLow
+                        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                        windowInsets = WindowInsets.displayCutout.only(WindowInsetsSides.Start)
                     ) {
-                        Spacer(Modifier.height(12.dp))
+                        Spacer(Modifier.height(if (isCompactHeight) 4.dp else 12.dp))
                         NavigationRailItem(
                             selected = state.activeTab == AppTab.Import,
                             onClick = { vm.setTab(AppTab.Import) },
                             icon = { Icon(Icons.Rounded.UploadFile, contentDescription = null) },
-                            label = { Text(stringResource(R.string.tab_import)) }
+                            label = { Text(stringResource(R.string.tab_import), maxLines = 1) }
                         )
                         NavigationRailItem(
                             selected = state.activeTab == AppTab.Gallery,
                             onClick = { vm.setTab(AppTab.Gallery) },
                             icon = { Icon(Icons.Rounded.Collections, contentDescription = null) },
-                            label = { Text(stringResource(R.string.tab_gallery)) }
+                            label = { Text(stringResource(R.string.tab_gallery), maxLines = 1) }
                         )
                     }
                 }
 
-                Box(modifier = Modifier.weight(1f).fillMaxHeight()) {
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxHeight()
+                        .windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.End))
+                ) {
                     when (state.activeTab) {
                         AppTab.Gallery -> GalleryTabContent(
                             state = state,
-                            isExpanded = isExpanded,
+                            isExpanded = showSideInspector,
                             isCompactHeight = isCompactHeight,
                             onRequestPermission = {
                                 permissionLauncher.launch(LivmoViewModel.requiredGalleryPermissions())
@@ -351,7 +374,7 @@ fun LivmoApp(vm: LivmoViewModel = viewModel()) {
                             },
                             onInspect = { item ->
                                 vm.selectItem(item.id)
-                                if (!isExpanded) showMobileInspector = true
+                                if (!showSideInspector) showMobileInspector = true
                             },
                             onConvertSelected = vm::convertSelectedGalleryItems,
                             onOpenSettings = {
@@ -363,14 +386,14 @@ fun LivmoApp(vm: LivmoViewModel = viewModel()) {
                         )
                         AppTab.Import -> ImportTabContent(
                             state = state,
-                            isExpanded = isExpanded,
+                            isExpanded = showSideInspector,
                             isCompactHeight = isCompactHeight,
                             onPickPhotos = openPhotoPicker,
                             onPickFiles = openFilePicker,
                             onConvert = vm::convertImportQueue,
                             onSelectItem = { id ->
                                 vm.selectItem(id)
-                                if (!isExpanded) showMobileInspector = true
+                                if (!showSideInspector) showMobileInspector = true
                             },
                             onRemoveItem = vm::removeImportItem,
                             onOpenSettings = {
@@ -385,7 +408,7 @@ fun LivmoApp(vm: LivmoViewModel = viewModel()) {
             }
         }
 
-        if (!isExpanded && showMobileInspector && state.selectedItem != null) {
+        if (!showSideInspector && showMobileInspector && state.selectedItem != null) {
             ModalBottomSheet(onDismissRequest = { showMobileInspector = false }) {
                 InspectorDetailPane(
                     item = state.selectedItem,
@@ -542,45 +565,39 @@ private fun GalleryTabContent(
                 .fillMaxHeight(),
             verticalArrangement = Arrangement.spacedBy(if (isCompactHeight) 6.dp else 10.dp)
         ) {
-            CompactSettingsRow(
-                compatMode = state.compatMode,
-                autoSave = state.autoSaveToGallery,
-                onOpenSettings = onOpenSettings,
-                statusBanner = state.statusBanner,
-            )
+            if (isCompactHeight) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    GalleryFilterChipsRow(
+                        state = state,
+                        onFilterChanged = onFilterChanged,
+                        spacing = 6.dp,
+                        modifier = Modifier.weight(1f)
+                    )
+                    CompactSettingsPill(
+                        compatMode = state.compatMode,
+                        autoSave = state.autoSaveToGallery,
+                        onOpenSettings = onOpenSettings,
+                        modifier = Modifier.widthIn(max = 220.dp)
+                    )
+                }
+                StatusBannerStrip(state.statusBanner)
+            } else {
+                CompactSettingsRow(
+                    compatMode = state.compatMode,
+                    autoSave = state.autoSaveToGallery,
+                    onOpenSettings = onOpenSettings,
+                    statusBanner = state.statusBanner,
+                )
 
-            // Filter chips (scrollable on narrow screens or long locale strings)
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                FilterChip(
-                    selected = state.galleryFilter == GalleryFilter.All,
-                    onClick = { onFilterChanged(GalleryFilter.All) },
-                    label = { Text("${stringResource(R.string.filter_all)} (${state.galleryItems.size})", maxLines = 1) }
-                )
-                FilterChip(
-                    selected = state.galleryFilter == GalleryFilter.MotionOnly,
-                    onClick = { onFilterChanged(GalleryFilter.MotionOnly) },
-                    label = {
-                        Text(
-                            "${stringResource(R.string.filter_motion)} (${state.galleryItems.count { it.isMotionPhoto }})",
-                            maxLines = 1
-                        )
-                    }
-                )
-                FilterChip(
-                    selected = state.galleryFilter == GalleryFilter.LiveOnly,
-                    onClick = { onFilterChanged(GalleryFilter.LiveOnly) },
-                    label = {
-                        Text(
-                            "${stringResource(R.string.filter_live)} (${state.galleryItems.count { it.isLivePhoto }})",
-                            maxLines = 1
-                        )
-                    }
+                GalleryFilterChipsRow(
+                    state = state,
+                    onFilterChanged = onFilterChanged,
+                    spacing = 8.dp,
+                    modifier = Modifier.fillMaxWidth()
                 )
             }
 
@@ -652,11 +669,11 @@ private fun GalleryTabContent(
                     }
                 } else {
                     LazyVerticalGrid(
-                        columns = GridCells.Adaptive(minSize = 148.dp),
+                        columns = GridCells.Adaptive(minSize = if (isCompactHeight) 132.dp else 148.dp),
                         modifier = Modifier.fillMaxSize(),
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        contentPadding = PaddingValues(bottom = 10.dp)
+                        verticalArrangement = Arrangement.spacedBy(if (isCompactHeight) 6.dp else 10.dp),
+                        horizontalArrangement = Arrangement.spacedBy(if (isCompactHeight) 8.dp else 10.dp),
+                        contentPadding = PaddingValues(bottom = if (isCompactHeight) 6.dp else 10.dp)
                     ) {
                         items(state.currentList, key = { it.id }) { item ->
                             GalleryPhotoCard(
@@ -675,8 +692,8 @@ private fun GalleryTabContent(
                     enabled = selectedCount > 0 && !state.isProcessing,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(bottom = 8.dp)
-                        .height(48.dp)
+                        .padding(bottom = if (isCompactHeight) 6.dp else 8.dp)
+                        .height(if (isCompactHeight) 40.dp else 48.dp)
                 ) {
                     if (state.isProcessing) {
                         CircularProgressIndicator(
@@ -707,6 +724,46 @@ private fun GalleryTabContent(
                 InspectorDetailPane(item = state.selectedItem, onShare = onShare)
             }
         }
+    }
+}
+
+@Composable
+private fun GalleryFilterChipsRow(
+    state: LivmoUiState,
+    onFilterChanged: (GalleryFilter) -> Unit,
+    spacing: androidx.compose.ui.unit.Dp,
+    modifier: Modifier = Modifier,
+) {
+    Row(
+        modifier = modifier.horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(spacing),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        FilterChip(
+            selected = state.galleryFilter == GalleryFilter.All,
+            onClick = { onFilterChanged(GalleryFilter.All) },
+            label = { Text("${stringResource(R.string.filter_all)} (${state.galleryItems.size})", maxLines = 1) }
+        )
+        FilterChip(
+            selected = state.galleryFilter == GalleryFilter.MotionOnly,
+            onClick = { onFilterChanged(GalleryFilter.MotionOnly) },
+            label = {
+                Text(
+                    "${stringResource(R.string.filter_motion)} (${state.galleryItems.count { it.isMotionPhoto }})",
+                    maxLines = 1
+                )
+            }
+        )
+        FilterChip(
+            selected = state.galleryFilter == GalleryFilter.LiveOnly,
+            onClick = { onFilterChanged(GalleryFilter.LiveOnly) },
+            label = {
+                Text(
+                    "${stringResource(R.string.filter_live)} (${state.galleryItems.count { it.isLivePhoto }})",
+                    maxLines = 1
+                )
+            }
+        )
     }
 }
 
@@ -880,34 +937,68 @@ private fun ImportTabContent(
                 .fillMaxHeight(),
             verticalArrangement = Arrangement.spacedBy(if (isCompactHeight) 6.dp else 10.dp)
         ) {
-            CompactSettingsRow(
-                compatMode = state.compatMode,
-                autoSave = state.autoSaveToGallery,
-                onOpenSettings = onOpenSettings,
-                statusBanner = state.statusBanner,
-            )
-
-            // Clean 2-button import row — plenty of room even on narrow portrait phones!
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                val btnHeight = if (isCompactHeight) 40.dp else 46.dp
-                FilledTonalButton(
-                    onClick = onPickPhotos,
-                    modifier = Modifier.weight(1f).height(btnHeight)
+            if (isCompactHeight) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Icon(Icons.Rounded.PhotoLibrary, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text(stringResource(R.string.pick_photos), maxLines = 1)
+                    FilledTonalButton(
+                        onClick = onPickPhotos,
+                        contentPadding = PaddingValues(horizontal = 14.dp),
+                        modifier = Modifier.height(38.dp)
+                    ) {
+                        Icon(Icons.Rounded.PhotoLibrary, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(stringResource(R.string.pick_photos), maxLines = 1)
+                    }
+                    FilledTonalButton(
+                        onClick = onPickFiles,
+                        contentPadding = PaddingValues(horizontal = 14.dp),
+                        modifier = Modifier.height(38.dp)
+                    ) {
+                        Icon(Icons.Rounded.FolderOpen, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(stringResource(R.string.pick_files), maxLines = 1)
+                    }
+                    Spacer(Modifier.weight(1f))
+                    CompactSettingsPill(
+                        compatMode = state.compatMode,
+                        autoSave = state.autoSaveToGallery,
+                        onOpenSettings = onOpenSettings,
+                        modifier = Modifier.widthIn(max = 220.dp)
+                    )
                 }
-                FilledTonalButton(
-                    onClick = onPickFiles,
-                    modifier = Modifier.weight(1f).height(btnHeight)
+                StatusBannerStrip(state.statusBanner)
+            } else {
+                CompactSettingsRow(
+                    compatMode = state.compatMode,
+                    autoSave = state.autoSaveToGallery,
+                    onOpenSettings = onOpenSettings,
+                    statusBanner = state.statusBanner,
+                )
+
+                // Clean 2-button import row — plenty of room even on narrow portrait phones!
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    Icon(Icons.Rounded.FolderOpen, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text(stringResource(R.string.pick_files), maxLines = 1)
+                    FilledTonalButton(
+                        onClick = onPickPhotos,
+                        modifier = Modifier.weight(1f).height(46.dp)
+                    ) {
+                        Icon(Icons.Rounded.PhotoLibrary, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(stringResource(R.string.pick_photos), maxLines = 1)
+                    }
+                    FilledTonalButton(
+                        onClick = onPickFiles,
+                        modifier = Modifier.weight(1f).height(46.dp)
+                    ) {
+                        Icon(Icons.Rounded.FolderOpen, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(stringResource(R.string.pick_files), maxLines = 1)
+                    }
                 }
             }
 
@@ -1069,8 +1160,8 @@ private fun ImportTabContent(
                     enabled = convertibleCount > 0 && !state.isProcessing,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(bottom = 10.dp)
-                        .height(48.dp)
+                        .padding(bottom = if (isCompactHeight) 6.dp else 10.dp)
+                        .height(if (isCompactHeight) 40.dp else 48.dp)
                 ) {
                     if (state.isProcessing) {
                         CircularProgressIndicator(
@@ -1115,57 +1206,76 @@ private fun CompactSettingsRow(
         modifier = Modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {
-        Surface(
-            shape = MaterialTheme.shapes.medium,
-            color = MaterialTheme.colorScheme.surfaceContainerHigh,
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(MaterialTheme.shapes.medium)
-                .clickable(onClick = onOpenSettings)
+        CompactSettingsPill(
+            compatMode = compatMode,
+            autoSave = autoSave,
+            onOpenSettings = onOpenSettings,
+            fillWidth = true,
+            modifier = Modifier.fillMaxWidth()
+        )
+        StatusBannerStrip(statusBanner)
+    }
+}
+
+@Composable
+private fun CompactSettingsPill(
+    compatMode: Boolean,
+    autoSave: Boolean,
+    onOpenSettings: () -> Unit,
+    fillWidth: Boolean = false,
+    modifier: Modifier = Modifier,
+) {
+    Surface(
+        shape = MaterialTheme.shapes.medium,
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        modifier = modifier
+            .clip(MaterialTheme.shapes.medium)
+            .clickable(onClick = onOpenSettings)
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 12.dp, vertical = 9.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.Tune,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(18.dp)
-                )
-                val modeText = stringResource(if (compatMode) R.string.active_mode_compat else R.string.active_mode_lossless)
-                val saveText = stringResource(if (autoSave) R.string.active_save_on else R.string.active_save_off)
-                Text(
-                    text = "$modeText · $saveText",
-                    style = MaterialTheme.typography.labelLarge,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f)
-                )
-                Icon(
-                    imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
-                    contentDescription = stringResource(R.string.settings_title),
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(18.dp)
-                )
-            }
+            Icon(
+                imageVector = Icons.Rounded.Tune,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(18.dp)
+            )
+            val modeText = stringResource(if (compatMode) R.string.active_mode_compat else R.string.active_mode_lossless)
+            val saveText = stringResource(if (autoSave) R.string.active_save_on else R.string.active_save_off)
+            Text(
+                text = "$modeText · $saveText",
+                style = MaterialTheme.typography.labelLarge,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f, fill = fillWidth)
+            )
+            Icon(
+                imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                contentDescription = stringResource(R.string.settings_title),
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(18.dp)
+            )
         }
-        AnimatedVisibility(visible = statusBanner != null) {
-            Surface(
-                shape = MaterialTheme.shapes.small,
-                color = MaterialTheme.colorScheme.tertiaryContainer,
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Text(
-                    text = statusBanner.orEmpty(),
-                    style = MaterialTheme.typography.labelLarge,
-                    color = MaterialTheme.colorScheme.onTertiaryContainer,
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
-                )
-            }
+    }
+}
+
+@Composable
+private fun StatusBannerStrip(statusBanner: String?) {
+    AnimatedVisibility(visible = statusBanner != null) {
+        Surface(
+            shape = MaterialTheme.shapes.small,
+            color = MaterialTheme.colorScheme.tertiaryContainer,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Text(
+                text = statusBanner.orEmpty(),
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.onTertiaryContainer,
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+            )
         }
     }
 }
