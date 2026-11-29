@@ -76,9 +76,14 @@ enum L10n {
     static var filterLive: String { s("实况照片", "Live Photo") }
     static var selectAll: String { s("全选", "Select All") }
     static var deselectAll: String { s("取消全选", "Deselect All") }
+    static var cancel: String { s("取消", "Cancel") }
+    static var retry: String { s("重试", "Retry") }
+    static var shareAllOutputs: String { s("分享全部", "Share All") }
+    static var previewPlay: String { s("播放动态预览", "Play Dynamic Preview") }
+    static var previewReplay: String { s("重播", "Replay") }
     static func gallerySelectionSummary(selected: Int, total: Int) -> String {
         if selected == 0 {
-            return s("共 \(total) 张可转换 · 长按可滑动多选", "\(total) ready · Hold & drag to select")
+            return s("共 \(total) 张可转换 · 横滑可连续多选", "\(total) ready · Swipe to multi-select")
         }
         return s("已选 \(selected) / \(total) 张", "\(selected) / \(total) selected")
     }

@@ -35,8 +35,13 @@
     <string name="filter_live">Live Photo</string>
     <string name="select_all">Select All</string>
     <string name="deselect_all">Deselect All</string>
-    <string name="gallery_selection_summary_zero">%1$d ready · Hold &amp; drag to select</string>
+    <string name="gallery_selection_summary_zero">%1$d ready · Swipe to multi-select</string>
     <string name="gallery_selection_summary_count">%1$d / %2$d selected</string>
+    <string name="cancel">Cancel</string>
+    <string name="retry">Retry</string>
+    <string name="share_all_outputs">Share All</string>
+    <string name="preview_play">Play Dynamic Preview</string>
+    <string name="preview_replay">Replay</string>
     <string name="playback_tip_android">Note: Android galleries normally cannot play Apple Live Photos directly (they appear as still images). Convert them to Motion Photos first to play dynamically.</string>
 
     <string name="kind_motion">Motion Photo</string>

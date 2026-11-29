@@ -24,6 +24,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import uniffi.livmo_ffi.FfiConvertMode
 import uniffi.livmo_ffi.FfiInspectReport
@@ -102,6 +103,8 @@ data class LivmoUiState(
     val cacheSizeBytes: Long = 0L,
     val settingsMessage: String? = null,
     val isProcessing: Boolean = false,
+    val convertDone: Int = 0,
+    val convertTotal: Int = 0,
     val statusBanner: String? = null,
 ) {
     val currentList: List<MediaTaskItem>
@@ -148,6 +151,7 @@ class LivmoViewModel(application: Application) : AndroidViewModel(application) {
     }
     private var cachedSnapshot: GalleryIndexSnapshot = GalleryIndexSnapshot()
     private var galleryScanJob: Job? = null
+    private var conversionJob: Job? = null
 
     init {
         viewModelScope.launch(Dispatchers.IO) {
@@ -615,6 +619,33 @@ class LivmoViewModel(application: Application) : AndroidViewModel(application) {
         runBatchConvert(targets, isGallery = false)
     }
 
+    fun retryItem(id: String, isGallery: Boolean) {
+        val state = _uiState.value
+        val list = if (isGallery) state.galleryItems else state.importItems
+        val target = list.firstOrNull { it.id == id && it.isConvertible } ?: return
+        runBatchConvert(listOf(target), isGallery = isGallery)
+    }
+
+    fun cancelConversion() {
+        val job = conversionJob ?: return
+        job.cancel()
+        conversionJob = null
+        _uiState.update { state ->
+            state.copy(
+                isProcessing = false,
+                convertDone = 0,
+                convertTotal = 0,
+                galleryItems = state.galleryItems.map {
+                    if (it.status == TaskStatus.Converting) it.copy(status = TaskStatus.Ready) else it
+                },
+                importItems = state.importItems.map {
+                    if (it.status == TaskStatus.Converting) it.copy(status = TaskStatus.Ready) else it
+                },
+                statusBanner = if (isZh) "已取消转换" else "Conversion cancelled",
+            )
+        }
+    }
+
     private fun runBatchConvert(targets: List<MediaTaskItem>, isGallery: Boolean) {
         val state = _uiState.value
         if (state.isProcessing || targets.isEmpty()) return
@@ -624,15 +655,27 @@ class LivmoViewModel(application: Application) : AndroidViewModel(application) {
         val tc = if (state.compatMode) transcoder else null
         val saveGallery = state.autoSaveToGallery
 
-        viewModelScope.launch(Dispatchers.IO) {
-            _uiState.update { it.copy(isProcessing = true, statusBanner = null) }
+        conversionJob = viewModelScope.launch(Dispatchers.IO) {
+            _uiState.update {
+                it.copy(
+                    isProcessing = true,
+                    convertDone = 0,
+                    convertTotal = targets.size,
+                    statusBanner = null,
+                )
+            }
             val outDir = File(workRoot, "out_${System.currentTimeMillis()}").apply { mkdirs() }
             val convertTempDir = File(workRoot, "convert_tmp_${System.currentTimeMillis()}").apply { mkdirs() }
             var okCount = 0
             var failCount = 0
+            var cancelled = false
 
             try {
                 for (item in targets) {
+                    if (!isActive) {
+                        cancelled = true
+                        break
+                    }
                     updateItem(item.id, isGallery) { it.copy(status = TaskStatus.Converting, message = null) }
                     try {
                         val outputPaths = mutableListOf<String>()
@@ -693,6 +736,10 @@ class LivmoViewModel(application: Application) : AndroidViewModel(application) {
                                 message = infoMsg,
                             )
                         }
+                    } catch (e: CancellationException) {
+                        cancelled = true
+                        updateItem(item.id, isGallery) { it.copy(status = TaskStatus.Ready) }
+                        throw e
                     } catch (t: Throwable) {
                         failCount++
                         updateItem(item.id, isGallery) {
@@ -701,25 +748,32 @@ class LivmoViewModel(application: Application) : AndroidViewModel(application) {
                                 message = t.message ?: t.javaClass.simpleName,
                             )
                         }
+                    } finally {
+                        _uiState.update { it.copy(convertDone = okCount + failCount) }
                     }
                 }
             } finally {
                 convertTempDir.deleteRecursively()
+                conversionJob = null
             }
 
-            val banner = if (isZh) {
-                "转换完成：成功 $okCount 张，失败 $failCount 张"
-            } else {
-                "Finished: $okCount succeeded, $failCount failed"
-            }
-            _uiState.update {
-                it.copy(
-                    isProcessing = false,
-                    statusBanner = banner,
-                )
-            }
-            if (saveGallery && okCount > 0 && _uiState.value.hasGalleryPermission) {
-                scanGallery(isUserRefresh = false)
+            if (!cancelled) {
+                val banner = if (isZh) {
+                    "转换完成：成功 $okCount 张，失败 $failCount 张"
+                } else {
+                    "Finished: $okCount succeeded, $failCount failed"
+                }
+                _uiState.update {
+                    it.copy(
+                        isProcessing = false,
+                        convertDone = 0,
+                        convertTotal = 0,
+                        statusBanner = banner,
+                    )
+                }
+                if (saveGallery && okCount > 0 && _uiState.value.hasGalleryPermission) {
+                    scanGallery(isUserRefresh = false)
+                }
             }
         }
     }

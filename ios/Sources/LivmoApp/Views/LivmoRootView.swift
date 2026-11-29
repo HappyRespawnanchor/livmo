@@ -1,3 +1,4 @@
+import AVKit
 #if canImport(LivmoFFI)
 import LivmoFFI
 #endif
@@ -71,7 +72,13 @@ struct LivmoRootView: View {
                 .environmentObject(store)
         }
         .sheet(isPresented: $showMobileInspector) {
-            InspectorSheetView(item: store.selectedItem)
+            InspectorSheetView(
+                item: store.selectedItem,
+                onRetry: {
+                    guard let item = store.selectedItem else { return }
+                    store.retryItem(item.id, isGallery: item.assetIdentifier != nil)
+                }
+            )
         }
     }
 
@@ -226,7 +233,13 @@ struct ActiveSettingsStrip: View {
 
 struct InspectorPaneView: View {
     let item: MediaTaskItem?
+    var onRetry: (() -> Void)? = nil
     @State private var showLegacyShare = false
+
+    private func supportsDynamicPreview(_ item: MediaTaskItem) -> Bool {
+        item.isMotionPhoto || item.isLivePhoto || item.pairedVideoURL != nil ||
+            item.kind == .livePhotoVideo || item.kind == .video
+    }
 
     var body: some View {
         if let item {
@@ -239,6 +252,10 @@ struct InspectorPaneView: View {
                         if let fmt = item.imageFormat {
                             TagBadge(text: fmt.uppercased())
                         }
+                    }
+
+                    if supportsDynamicPreview(item) {
+                        DynamicPreviewPlayerCard(item: item)
                     }
 
                     Divider()
@@ -255,6 +272,15 @@ struct InspectorPaneView: View {
                     }
                     if let msg = item.message {
                         MetaRowView(label: L10n.s("状态说明", "Status"), value: msg)
+                    }
+
+                    if item.status == .failed, let onRetry {
+                        Button(action: onRetry) {
+                            Label(L10n.retry, systemImage: "arrow.clockwise")
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 6)
+                        }
+                        .livmoGlassButtonStyle()
                     }
 
                     if !item.outputURLs.isEmpty {
@@ -316,11 +342,12 @@ struct InspectorPaneView: View {
 
 struct InspectorSheetView: View {
     let item: MediaTaskItem?
+    var onRetry: (() -> Void)? = nil
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
         LivmoNavigationContainer {
-            InspectorPaneView(item: item)
+            InspectorPaneView(item: item, onRetry: onRetry)
                 .navigationTitle(L10n.s("文件详情", "Details"))
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
@@ -349,7 +376,7 @@ struct LivmoNavigationContainer<Content: View>: View {
     }
 }
 
-private struct LegacyShareSheet: UIViewControllerRepresentable {
+struct LegacyShareSheet: UIViewControllerRepresentable {
     let items: [Any]
 
     func makeUIViewController(context: Context) -> UIActivityViewController {
@@ -357,6 +384,254 @@ private struct LegacyShareSheet: UIViewControllerRepresentable {
     }
 
     func updateUIViewController(_ uiViewController: UIActivityViewController, context: Context) {}
+}
+
+struct LivmoBatchActionBar: View {
+    let convertibleCount: Int
+    let isProcessing: Bool
+    let convertDone: Int
+    let convertTotal: Int
+    let shareableURLs: [URL]
+    let onConvert: () -> Void
+    let onCancel: () -> Void
+
+    @State private var showLegacyShareAll = false
+
+    var body: some View {
+        if isProcessing {
+            VStack(spacing: 8) {
+                ProgressView(value: Double(convertDone), total: Double(max(convertTotal, 1)))
+                    .tint(Color.livmoAccent)
+                HStack(spacing: 10) {
+                    Text("\(L10n.convertNow) \(convertDone) / \(max(convertTotal, 1))")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Button(role: .cancel, action: onCancel) {
+                        Label(L10n.cancel, systemImage: "xmark.circle")
+                            .font(.subheadline.weight(.medium))
+                            .padding(.vertical, 6)
+                            .padding(.horizontal, 12)
+                    }
+                    .livmoGlassButtonStyle()
+                }
+            }
+            .padding(12)
+            .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16))
+        } else {
+            HStack(spacing: 10) {
+                if convertibleCount > 0 {
+                    Button(action: onConvert) {
+                        HStack(spacing: 8) {
+                            Image(systemName: "play.fill")
+                            Text("\(L10n.convertNow) (\(convertibleCount))")
+                                .font(.body.weight(.semibold))
+                        }
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 10)
+                    }
+                    .livmoGlassButtonStyle(prominent: true)
+                }
+
+                if !shareableURLs.isEmpty {
+                    if #available(iOS 16.0, *) {
+                        ShareLink(items: shareableURLs) {
+                            Label(L10n.shareAllOutputs, systemImage: "square.and.arrow.up")
+                                .font(.body.weight(.semibold))
+                                .padding(.vertical, 10)
+                                .padding(.horizontal, 14)
+                        }
+                        .livmoGlassButtonStyle()
+                    } else {
+                        Button {
+                            showLegacyShareAll = true
+                        } label: {
+                            Label(L10n.shareAllOutputs, systemImage: "square.and.arrow.up")
+                                .font(.body.weight(.semibold))
+                                .padding(.vertical, 10)
+                                .padding(.horizontal, 14)
+                        }
+                        .livmoGlassButtonStyle()
+                        .sheet(isPresented: $showLegacyShareAll) {
+                            LegacyShareSheet(items: shareableURLs)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+struct DynamicPreviewPlayerCard: View {
+    let item: MediaTaskItem
+
+    @State private var player: AVPlayer?
+    @State private var tempPreviewDir: URL?
+    @State private var isLoading = false
+    @State private var errorMessage: String?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if let player {
+                VideoPlayer(player: player)
+                    .frame(height: 220)
+                    .clipShape(RoundedRectangle(cornerRadius: 16))
+
+                HStack {
+                    Spacer()
+                    Button {
+                        player.seek(to: .zero)
+                        player.play()
+                    } label: {
+                        Label(L10n.previewReplay, systemImage: "arrow.counterclockwise")
+                            .font(.caption.weight(.medium))
+                            .padding(.vertical, 6)
+                            .padding(.horizontal, 12)
+                    }
+                    .livmoGlassButtonStyle()
+                }
+            } else {
+                Button {
+                    loadAndPlay()
+                } label: {
+                    HStack(spacing: 8) {
+                        if isLoading {
+                            ProgressView()
+                        } else {
+                            Image(systemName: "play.circle.fill")
+                                .font(.title3)
+                                .foregroundStyle(Color.livmoAccent)
+                        }
+                        Text(L10n.previewPlay)
+                            .font(.subheadline.weight(.medium))
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 10)
+                }
+                .livmoGlassButtonStyle()
+                .disabled(isLoading)
+            }
+
+            if let errorMessage {
+                Text(errorMessage)
+                    .font(.caption)
+                    .foregroundStyle(.red)
+            }
+        }
+        .onChange(of: item.id) { _ in
+            cleanupPlayer()
+        }
+        .onDisappear {
+            cleanupPlayer()
+        }
+    }
+
+    private func cleanupPlayer() {
+        player?.pause()
+        player = nil
+        errorMessage = nil
+        if let dir = tempPreviewDir {
+            try? FileManager.default.removeItem(at: dir)
+            tempPreviewDir = nil
+        }
+    }
+
+    private func loadAndPlay() {
+        guard !isLoading else { return }
+        cleanupPlayer()
+        isLoading = true
+        let targetItem = item
+
+        Task {
+            do {
+                let dir = FileManager.default.temporaryDirectory
+                    .appendingPathComponent("livmo_preview_\(UUID().uuidString)", isDirectory: true)
+                let playableURL = try await Self.resolvePlayableVideoURL(for: targetItem, workingDir: dir)
+                await MainActor.run {
+                    tempPreviewDir = dir
+                    let avPlayer = AVPlayer(url: playableURL)
+                    player = avPlayer
+                    isLoading = false
+                    avPlayer.play()
+                }
+            } catch {
+                await MainActor.run {
+                    isLoading = false
+                    errorMessage = error.localizedDescription
+                }
+            }
+        }
+    }
+
+    private static func resolvePlayableVideoURL(for item: MediaTaskItem, workingDir: URL) async throws -> URL {
+        if let paired = item.pairedVideoURL, FileManager.default.fileExists(atPath: paired.path) {
+            return paired
+        }
+        if (item.kind == .livePhotoVideo || item.kind == .video),
+           let primary = item.inputURL,
+           FileManager.default.fileExists(atPath: primary.path) {
+            return primary
+        }
+
+        try FileManager.default.createDirectory(at: workingDir, withIntermediateDirectories: true)
+
+        if let assetID = item.assetIdentifier {
+            let (exportedPrimary, exportedPaired) = try await PhotosGalleryService.exportAssetFiles(
+                localIdentifier: assetID,
+                workingDir: workingDir
+            )
+            if let exportedPaired {
+                return exportedPaired
+            }
+            if let videoLen = item.videoLength, videoLen > 0 {
+                let dest = workingDir.appendingPathComponent("preview.mp4")
+                return try await Task.detached(priority: .userInitiated) {
+                    try extractEmbeddedVideo(from: exportedPrimary, videoLength: videoLen, into: dest)
+                }.value
+            }
+            throw NSError(
+                domain: "LivmoPreview",
+                code: 2,
+                userInfo: [NSLocalizedDescriptionKey: L10n.s("无法提取预览视频流", "Unable to extract preview video stream")]
+            )
+        }
+
+        if let videoLen = item.videoLength, videoLen > 0, let primary = item.inputURL {
+            let dest = workingDir.appendingPathComponent("preview.mp4")
+            return try await Task.detached(priority: .userInitiated) {
+                try extractEmbeddedVideo(from: primary, videoLength: videoLen, into: dest)
+            }.value
+        }
+
+        throw NSError(
+            domain: "LivmoPreview",
+            code: 3,
+            userInfo: [NSLocalizedDescriptionKey: L10n.s("无可播放的动态视频流", "No playable dynamic video stream found")]
+        )
+    }
+
+    nonisolated private static func extractEmbeddedVideo(from sourceURL: URL, videoLength: UInt64, into destURL: URL) throws -> URL {
+        let attrs = try FileManager.default.attributesOfItem(atPath: sourceURL.path)
+        guard let totalSize = (attrs[.size] as? NSNumber)?.uint64Value,
+              videoLength > 0, totalSize > videoLength
+        else {
+            throw NSError(domain: "LivmoPreview", code: 1, userInfo: [NSLocalizedDescriptionKey: "Invalid embedded video offset"])
+        }
+        let offset = totalSize - videoLength
+        let handle = try FileHandle(forReadingFrom: sourceURL)
+        defer { try? handle.close() }
+        try handle.seek(toOffset: offset)
+        FileManager.default.createFile(atPath: destURL.path, contents: nil)
+        let outHandle = try FileHandle(forWritingTo: destURL)
+        defer { try? outHandle.close() }
+        let chunkSize = 262_144
+        while true {
+            let chunk = handle.readData(ofLength: chunkSize)
+            if chunk.isEmpty { break }
+            outHandle.write(chunk)
+        }
+        return destURL
+    }
 }
 
 private struct TagBadge: View {

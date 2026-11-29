@@ -1,3 +1,4 @@
+import ImageIO
 import Photos
 import PhotosUI
 import SwiftUI
@@ -14,6 +15,10 @@ struct ImportTabView: View {
 
     private var convertibleCount: Int {
         store.importItems.filter { $0.isConvertible && $0.status != .done }.count
+    }
+
+    private var shareableURLs: [URL] {
+        store.importItems.flatMap(\.outputURLs)
     }
 
     var body: some View {
@@ -61,6 +66,9 @@ struct ImportTabView: View {
                                 store.selectedItemID = item.id
                                 if !isRegularWidth { onInspectMobile() }
                             },
+                            onRetry: item.status == .failed ? {
+                                store.retryItem(item.id, isGallery: false)
+                            } : nil,
                             onRemove: {
                                 store.removeImportItem(item.id)
                             }
@@ -72,33 +80,31 @@ struct ImportTabView: View {
                     .listStyle(.plain)
                 }
 
-                if convertibleCount > 0 || store.isProcessing {
-                    Button {
-                        store.convertImportQueue()
-                    } label: {
-                        HStack(spacing: 8) {
-                            if store.isProcessing {
-                                ProgressView()
-                                    .tint(.white)
-                            } else {
-                                Image(systemName: "play.fill")
-                            }
-                            Text("\(L10n.convertNow) (\(convertibleCount))")
-                                .font(.body.weight(.semibold))
-                        }
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 10)
-                    }
-                    .livmoGlassButtonStyle(prominent: true)
-                    .disabled(convertibleCount == 0 || store.isProcessing)
+                if convertibleCount > 0 || store.isProcessing || !shareableURLs.isEmpty {
+                    LivmoBatchActionBar(
+                        convertibleCount: convertibleCount,
+                        isProcessing: store.isProcessing,
+                        convertDone: store.convertDone,
+                        convertTotal: store.convertTotal,
+                        shareableURLs: shareableURLs,
+                        onConvert: { store.convertImportQueue() },
+                        onCancel: { store.cancelConversion() }
+                    )
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
 
             if isRegularWidth {
-                InspectorPaneView(item: store.selectedItem)
-                    .frame(maxWidth: 380, maxHeight: .infinity)
-                    .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 24))
+                InspectorPaneView(
+                    item: store.selectedItem,
+                    onRetry: {
+                        if let id = store.selectedItem?.id {
+                            store.retryItem(id, isGallery: false)
+                        }
+                    }
+                )
+                .frame(maxWidth: 380, maxHeight: .infinity)
+                .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 24))
             }
         }
         .padding(.horizontal, 16)
@@ -168,16 +174,27 @@ struct ImportTabView: View {
     }
 }
 
+private final class ImportThumbnailCache {
+    static let shared: NSCache<NSString, UIImage> = {
+        let c = NSCache<NSString, UIImage>()
+        c.countLimit = 120
+        return c
+    }()
+}
+
 private struct ImportQueueRow: View {
     let item: MediaTaskItem
     let isSelected: Bool
     let onSelect: () -> Void
+    let onRetry: (() -> Void)?
     let onRemove: () -> Void
+
+    @State private var thumbnail: UIImage?
 
     var body: some View {
         Button(action: onSelect) {
             HStack(spacing: 12) {
-                statusIcon
+                leadingThumb
                 VStack(alignment: .leading, spacing: 3) {
                     Text(item.displayName)
                         .font(.subheadline.weight(.semibold))
@@ -188,6 +205,14 @@ private struct ImportQueueRow: View {
                         .lineLimit(2)
                 }
                 Spacer()
+                if let onRetry {
+                    Button(action: onRetry) {
+                        Image(systemName: "arrow.clockwise")
+                            .foregroundStyle(.red)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(L10n.retry)
+                }
                 Button(role: .destructive, action: onRemove) {
                     Image(systemName: "trash")
                         .foregroundStyle(.secondary)
@@ -202,26 +227,76 @@ private struct ImportQueueRow: View {
             )
         }
         .buttonStyle(.plain)
+        .task(id: item.inputURL?.path ?? item.id) {
+            await loadThumbnailIfNeeded()
+        }
     }
 
-    private var statusIcon: some View {
-        ZStack {
-            RoundedRectangle(cornerRadius: 10)
-                .fill(Color.livmoAccent.opacity(0.14))
-                .frame(width: 40, height: 40)
-            switch item.status {
-            case .converting:
-                ProgressView()
-            case .done:
-                Image(systemName: "checkmark.circle.fill")
-                    .foregroundStyle(Color.livmoAccent)
-            case .failed:
-                Image(systemName: "exclamationmark.triangle.fill")
-                    .foregroundStyle(.red)
-            default:
-                Image(systemName: item.isMotionPhoto ? "film" : "photo")
-                    .foregroundStyle(Color.livmoAccent)
+    private var leadingThumb: some View {
+        ZStack(alignment: .bottomTrailing) {
+            ZStack {
+                RoundedRectangle(cornerRadius: 10)
+                    .fill(Color.livmoAccent.opacity(0.14))
+                    .frame(width: 44, height: 44)
+                if let thumbnail {
+                    Image(uiImage: thumbnail)
+                        .resizable()
+                        .scaledToFill()
+                        .frame(width: 44, height: 44)
+                        .clipShape(RoundedRectangle(cornerRadius: 10))
+                } else {
+                    Image(systemName: item.isMotionPhoto ? "film" : "photo")
+                        .foregroundStyle(Color.livmoAccent)
+                }
             }
+            statusOverlay
+        }
+    }
+
+    @ViewBuilder
+    private var statusOverlay: some View {
+        switch item.status {
+        case .converting:
+            ProgressView()
+                .scaleEffect(0.65)
+                .padding(3)
+                .background(.ultraThinMaterial, in: Circle())
+        case .done:
+            Image(systemName: "checkmark.circle.fill")
+                .font(.caption)
+                .foregroundStyle(.white, Color.livmoAccent)
+                .offset(x: 3, y: 3)
+        case .failed:
+            Image(systemName: "exclamationmark.triangle.fill")
+                .font(.caption)
+                .foregroundStyle(.white, .red)
+                .offset(x: 3, y: 3)
+        default:
+            EmptyView()
+        }
+    }
+
+    private func loadThumbnailIfNeeded() async {
+        guard let url = item.inputURL else { return }
+        let key = url.path as NSString
+        if let cached = ImportThumbnailCache.shared.object(forKey: key) {
+            thumbnail = cached
+            return
+        }
+        let decoded = await Task.detached(priority: .utility) { () -> UIImage? in
+            let options: [CFString: Any] = [
+                kCGImageSourceCreateThumbnailFromImageAlways: true,
+                kCGImageSourceCreateThumbnailWithTransform: true,
+                kCGImageSourceThumbnailMaxPixelSize: 160
+            ]
+            guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
+                  let cgImage = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)
+            else { return nil }
+            return UIImage(cgImage: cgImage)
+        }.value
+        if let decoded {
+            ImportThumbnailCache.shared.setObject(decoded, forKey: key)
+            thumbnail = decoded
         }
     }
 

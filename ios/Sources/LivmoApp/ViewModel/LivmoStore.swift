@@ -95,12 +95,15 @@ final class LivmoStore: ObservableObject {
     @Published var importItems: [MediaTaskItem] = []
     @Published var selectedItemID: String? = nil
     @Published var isProcessing: Bool = false
+    @Published var convertDone: Int = 0
+    @Published var convertTotal: Int = 0
     @Published var statusBanner: String? = nil
     @Published var settingsMessage: String? = nil
     @Published var cacheSizeBytes: Int64 = 0
 
     private let transcoder = AppleMediaTranscoder()
     private var scanTask: Task<Void, Never>? = nil
+    private var conversionTask: Task<Void, Never>? = nil
     private var photoObserver: PhotoLibraryObserver? = nil
 
     private lazy var workRoot: URL = {
@@ -262,12 +265,13 @@ final class LivmoStore: ObservableObject {
         }
         scanProgressText = L10n.galleryScanning
 
-        scanTask = Task {
+        scanTask = Task { [weak self] in
+            guard let self else { return }
             defer {
-                isScanningGallery = false
-                isRefreshingGallery = false
-                scanProgressText = nil
-                scanTask = nil
+                self.isScanningGallery = false
+                self.isRefreshingGallery = false
+                self.scanProgressText = nil
+                self.scanTask = nil
             }
             do {
                 let results = try await PhotosGalleryService.scanIncremental(
@@ -285,11 +289,11 @@ final class LivmoStore: ObservableObject {
                         }
                     }
                 )
-                applyGalleryScanResults(results)
+                self.applyGalleryScanResults(results)
             } catch is CancellationError {
                 // Deliberately cancelled by user rebuild
             } catch {
-                statusBanner = error.localizedDescription
+                self.statusBanner = error.localizedDescription
             }
         }
     }
@@ -614,6 +618,27 @@ final class LivmoStore: ObservableObject {
         runBatchConvert(targets: targets, isGallery: true)
     }
 
+    func retryItem(_ id: String, isGallery: Bool) {
+        let list = isGallery ? galleryItems : importItems
+        guard let target = list.first(where: { $0.id == id && $0.isConvertible }) else { return }
+        runBatchConvert(targets: [target], isGallery: isGallery)
+    }
+
+    func cancelConversion() {
+        conversionTask?.cancel()
+        conversionTask = nil
+        isProcessing = false
+        convertDone = 0
+        convertTotal = 0
+        for idx in galleryItems.indices where galleryItems[idx].status == .converting {
+            galleryItems[idx].status = .ready
+        }
+        for idx in importItems.indices where importItems[idx].status == .converting {
+            importItems[idx].status = .ready
+        }
+        statusBanner = L10n.s("已取消转换", "Conversion cancelled")
+    }
+
     func refreshCacheSize() {
         let root = workRoot
         Task.detached {
@@ -668,18 +693,28 @@ final class LivmoStore: ObservableObject {
         try? FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
 
         isProcessing = true
+        convertDone = 0
+        convertTotal = targets.count
         statusBanner = nil
 
-        Task {
+        conversionTask = Task {
             defer {
                 try? FileManager.default.removeItem(at: tmpDir)
                 isProcessing = false
+                convertDone = 0
+                convertTotal = 0
+                conversionTask = nil
             }
 
             var okCount = 0
             var failCount = 0
+            var cancelled = false
 
             for item in targets {
+                if Task.isCancelled {
+                    cancelled = true
+                    break
+                }
                 updateItem(id: item.id, isGallery: isGallery) {
                     $0.status = .converting
                     $0.message = nil
@@ -746,6 +781,12 @@ final class LivmoStore: ObservableObject {
                         $0.outputURLs = outs
                         $0.message = msg
                     }
+                } catch is CancellationError {
+                    cancelled = true
+                    updateItem(id: item.id, isGallery: isGallery) {
+                        $0.status = .ready
+                    }
+                    break
                 } catch {
                     failCount += 1
                     updateItem(id: item.id, isGallery: isGallery) {
@@ -753,14 +794,17 @@ final class LivmoStore: ObservableObject {
                         $0.message = error.localizedDescription
                     }
                 }
+                convertDone = okCount + failCount
             }
 
-            statusBanner = L10n.s(
-                "转换完成：成功 \(okCount) 张，失败 \(failCount) 张",
-                "Finished: \(okCount) succeeded, \(failCount) failed"
-            )
-            if saveToPhotos && okCount > 0 && hasGalleryPermission {
-                scanGallery()
+            if !cancelled {
+                statusBanner = L10n.s(
+                    "转换完成：成功 \(okCount) 张，失败 \(failCount) 张",
+                    "Finished: \(okCount) succeeded, \(failCount) failed"
+                )
+                if saveToPhotos && okCount > 0 && hasGalleryPermission {
+                    scanGallery()
+                }
             }
         }
     }

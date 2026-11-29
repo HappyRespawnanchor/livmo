@@ -30,6 +30,7 @@ let package = Package(
             ],
             linkerSettings: [
                 .linkedFramework("AVFoundation"),
+                .linkedFramework("AVKit"),
                 .linkedFramework("ImageIO"),
                 .linkedFramework("Photos"),
                 .linkedFramework("PhotosUI"),

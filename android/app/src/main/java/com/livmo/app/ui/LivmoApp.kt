@@ -1,12 +1,15 @@
 package com.livmo.app.ui
 
+import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
+import android.graphics.ImageDecoder
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
 import android.util.LruCache
 import android.util.Size
+import android.widget.VideoView
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
@@ -15,7 +18,8 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -102,6 +106,7 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
@@ -117,20 +122,20 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.boundsInParent
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalViewConfiguration
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.FileProvider
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.livmo.app.BuildConfig
@@ -150,7 +155,10 @@ import kotlinx.coroutines.withContext
 import uniffi.livmo_ffi.FfiMediaKind
 import uniffi.livmo_ffi.coreVersion
 import java.io.File
+import java.io.RandomAccessFile
 import java.util.Locale
+import kotlin.math.abs
+import kotlin.math.hypot
 
 private enum class ScreenRoute {
     Main,
@@ -398,6 +406,8 @@ fun LivmoApp(vm: LivmoViewModel = viewModel()) {
                                 if (!showSideInspector) showMobileInspector = true
                             },
                             onConvertSelected = vm::convertSelectedGalleryItems,
+                            onCancelConversion = vm::cancelConversion,
+                            onRetryItem = { id -> vm.retryItem(id, isGallery = true) },
                             onOpenSettings = {
                                 vm.clearSettingsMessage()
                                 vm.refreshCacheSize()
@@ -412,10 +422,12 @@ fun LivmoApp(vm: LivmoViewModel = viewModel()) {
                             onPickPhotos = openPhotoPicker,
                             onPickFiles = openFilePicker,
                             onConvert = vm::convertImportQueue,
+                            onCancelConversion = vm::cancelConversion,
                             onSelectItem = { id ->
                                 vm.selectItem(id)
                                 if (!showSideInspector) showMobileInspector = true
                             },
+                            onRetryItem = { id -> vm.retryItem(id, isGallery = false) },
                             onRemoveItem = vm::removeImportItem,
                             onOpenSettings = {
                                 vm.clearSettingsMessage()
@@ -433,6 +445,7 @@ fun LivmoApp(vm: LivmoViewModel = viewModel()) {
             ModalBottomSheet(onDismissRequest = { showMobileInspector = false }) {
                 InspectorDetailPane(
                     item = state.selectedItem,
+                    onRetry = { id -> vm.retryItem(id, isGallery = state.activeTab == AppTab.Gallery) },
                     onShare = shareOutputs,
                     modifier = Modifier.padding(bottom = 24.dp)
                 )
@@ -456,6 +469,8 @@ private fun GalleryTabContent(
     onToggleSelectAll: () -> Unit,
     onInspect: (MediaTaskItem) -> Unit,
     onConvertSelected: () -> Unit,
+    onCancelConversion: () -> Unit,
+    onRetryItem: (String) -> Unit,
     onOpenSettings: () -> Unit,
     onShare: (List<String>) -> Unit,
 ) {
@@ -655,7 +670,10 @@ private fun GalleryTabContent(
                     ConvertActionButton(
                         count = selectedCount,
                         isProcessing = state.isProcessing,
+                        done = state.convertDone,
+                        total = state.convertTotal,
                         onClick = onConvertSelected,
+                        onCancel = onCancelConversion,
                         compact = true
                     )
                 }
@@ -759,7 +777,10 @@ private fun GalleryTabContent(
                     ConvertActionButton(
                         count = selectedCount,
                         isProcessing = state.isProcessing,
+                        done = state.convertDone,
+                        total = state.convertTotal,
                         onClick = onConvertSelected,
+                        onCancel = onCancelConversion,
                         compact = false,
                         modifier = Modifier.padding(bottom = 8.dp)
                     )
@@ -777,7 +798,11 @@ private fun GalleryTabContent(
                 color = MaterialTheme.colorScheme.surfaceContainerLow,
                 tonalElevation = 2.dp
             ) {
-                InspectorDetailPane(item = state.selectedItem, onShare = onShare)
+                InspectorDetailPane(
+                    item = state.selectedItem,
+                    onRetry = onRetryItem,
+                    onShare = onShare
+                )
             }
         }
     }
@@ -886,7 +911,7 @@ private fun GalleryGridArea(
     onAddMorePhotos: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val haptics = LocalHapticFeedback.current
+    val viewConfig = LocalViewConfiguration.current
     val itemBounds = remember { mutableStateMapOf<String, Rect>() }
     val currentItems by rememberUpdatedState(state.currentList)
 
@@ -955,29 +980,50 @@ private fun GalleryGridArea(
                 modifier = Modifier
                     .fillMaxSize()
                     .pointerInput(Unit) {
-                        var dragTargetSelected = true
-                        val visited = mutableSetOf<String>()
-                        detectDragGesturesAfterLongPress(
-                            onDragStart = { offset ->
-                                visited.clear()
-                                val hitId = itemBounds.entries.firstOrNull { it.value.contains(offset) }?.key
-                                if (hitId != null) {
-                                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                    val hitItem = currentItems.firstOrNull { it.id == hitId }
-                                    dragTargetSelected = !(hitItem?.selected ?: false)
-                                    visited.add(hitId)
-                                    onSetItemSelected(hitId, dragTargetSelected)
+                        awaitEachGesture {
+                            val down = awaitFirstDown(requireUnconsumed = false)
+                            val startPos = down.position
+                            var swipeSelectActive = false
+                            var swipeDecided = false
+                            var dragTargetSelected = true
+                            val visited = mutableSetOf<String>()
+
+                            while (true) {
+                                val event = awaitPointerEvent()
+                                val change = event.changes.firstOrNull { it.id == down.id } ?: event.changes.firstOrNull()
+                                if (change == null || !change.pressed) break
+
+                                val dx = change.position.x - startPos.x
+                                val dy = change.position.y - startPos.y
+
+                                if (!swipeDecided && hypot(dx, dy) > viewConfig.touchSlop) {
+                                    if (abs(dx) > abs(dy) * 1.1f) {
+                                        swipeDecided = true
+                                        swipeSelectActive = true
+                                        val startHitId = itemBounds.entries
+                                            .firstOrNull { it.value.contains(startPos) }?.key
+                                            ?: itemBounds.entries.firstOrNull { it.value.contains(change.position) }?.key
+                                        if (startHitId != null) {
+                                            val hitItem = currentItems.firstOrNull { it.id == startHitId }
+                                            dragTargetSelected = !(hitItem?.selected ?: false)
+                                            visited.add(startHitId)
+                                            onSetItemSelected(startHitId, dragTargetSelected)
+                                        }
+                                    } else {
+                                        // Vertical scroll: stop tracking so LazyVerticalGrid/PullToRefresh scrolls freely
+                                        break
+                                    }
                                 }
-                            },
-                            onDrag = { change, _ ->
-                                val hitId = itemBounds.entries.firstOrNull { it.value.contains(change.position) }?.key
-                                if (hitId != null && visited.add(hitId)) {
-                                    onSetItemSelected(hitId, dragTargetSelected)
+
+                                if (swipeSelectActive) {
+                                    change.consume()
+                                    val hitId = itemBounds.entries.firstOrNull { it.value.contains(change.position) }?.key
+                                    if (hitId != null && visited.add(hitId)) {
+                                        onSetItemSelected(hitId, dragTargetSelected)
+                                    }
                                 }
-                            },
-                            onDragEnd = { visited.clear() },
-                            onDragCancel = { visited.clear() }
-                        )
+                            }
+                        }
                     },
                 verticalArrangement = Arrangement.spacedBy(if (isCompactHeight) 8.dp else 10.dp),
                 horizontalArrangement = Arrangement.spacedBy(if (isCompactHeight) 8.dp else 10.dp),
@@ -1058,29 +1104,58 @@ private fun GalleryFilterChipsColumn(
 private fun ConvertActionButton(
     count: Int,
     isProcessing: Boolean,
+    done: Int,
+    total: Int,
     onClick: () -> Unit,
+    onCancel: () -> Unit,
     compact: Boolean,
     modifier: Modifier = Modifier,
 ) {
-    Button(
-        onClick = onClick,
-        enabled = count > 0 && !isProcessing,
-        modifier = modifier
-            .fillMaxWidth()
-            .height(if (compact) 40.dp else 48.dp)
-    ) {
-        if (isProcessing) {
-            CircularProgressIndicator(
-                modifier = Modifier.size(18.dp),
-                strokeWidth = 2.dp,
-                color = MaterialTheme.colorScheme.onPrimary
-            )
-            Spacer(Modifier.width(8.dp))
-        } else {
+    if (isProcessing) {
+        Column(
+            modifier = modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            if (total > 0) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "${stringResource(R.string.convert_now)} ($done / $total)",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                LinearProgressIndicator(
+                    progress = { (done.toFloat() / total.coerceAtLeast(1)).coerceIn(0f, 1f) },
+                    modifier = Modifier.fillMaxWidth()
+                )
+            } else {
+                LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+            }
+            OutlinedButton(
+                onClick = onCancel,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(if (compact) 38.dp else 44.dp)
+            ) {
+                Text(stringResource(R.string.cancel), maxLines = 1)
+            }
+        }
+    } else {
+        Button(
+            onClick = onClick,
+            enabled = count > 0,
+            modifier = modifier
+                .fillMaxWidth()
+                .height(if (compact) 40.dp else 48.dp)
+        ) {
             Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(20.dp))
             Spacer(Modifier.width(6.dp))
+            Text("${stringResource(R.string.convert_now)} ($count)", maxLines = 1)
         }
-        Text("${stringResource(R.string.convert_now)} ($count)", maxLines = 1)
     }
 }
 
@@ -1125,15 +1200,59 @@ private fun GalleryFilterChipsRow(
 }
 
 private object GalleryThumbnailCache {
-    private val cache = object : LruCache<Uri, Bitmap>(24 * 1024 * 1024) {
-        override fun sizeOf(key: Uri, value: Bitmap): Int = value.byteCount.coerceAtLeast(1)
+    private val cache = object : LruCache<String, Bitmap>(24 * 1024 * 1024) {
+        override fun sizeOf(key: String, value: Bitmap): Int = value.byteCount.coerceAtLeast(1)
     }
 
-    fun get(uri: Uri): Bitmap? = cache.get(uri)
+    fun get(key: String): Bitmap? = cache.get(key)
 
-    fun put(uri: Uri, bitmap: Bitmap) {
-        cache.put(uri, bitmap)
+    fun put(key: String, bitmap: Bitmap) {
+        cache.put(key, bitmap)
     }
+}
+
+@Composable
+private fun rememberTaskThumbnail(item: MediaTaskItem, sizePx: Int = 320): Bitmap? {
+    val context = LocalContext.current
+    val key = remember(item.id, item.contentUri, item.inputPath) {
+        item.contentUri?.toString() ?: item.inputPath
+    }
+    val initialThumb = remember(key) {
+        if (key.isNotEmpty()) GalleryThumbnailCache.get(key) else null
+    }
+    val thumbnail by produceState<Bitmap?>(initialValue = initialThumb, key) {
+        if (value == null && key.isNotEmpty()) {
+            value = withContext(Dispatchers.IO) {
+                GalleryThumbnailCache.get(key) ?: loadThumbnailBitmap(context, item, sizePx)?.also { bmp ->
+                    GalleryThumbnailCache.put(key, bmp)
+                }
+            }
+        }
+    }
+    return thumbnail
+}
+
+private fun loadThumbnailBitmap(context: Context, item: MediaTaskItem, sizePx: Int): Bitmap? {
+    item.contentUri?.let { uri ->
+        runCatching {
+            return context.contentResolver.loadThumbnail(uri, Size(sizePx, sizePx), null)
+        }
+    }
+    if (item.inputPath.isNotEmpty()) {
+        val file = File(item.inputPath)
+        if (file.canRead()) {
+            runCatching {
+                val src = ImageDecoder.createSource(file)
+                return ImageDecoder.decodeBitmap(src) { decoder, info, _ ->
+                    val maxDim = maxOf(info.size.width, info.size.height)
+                    if (maxDim > sizePx && sizePx > 0) {
+                        decoder.setTargetSampleSize((maxDim / sizePx).coerceAtLeast(1))
+                    }
+                }
+            }
+        }
+    }
+    return null
 }
 
 @Composable
@@ -1142,23 +1261,7 @@ private fun GalleryPhotoCard(
     onClick: () -> Unit,
     onInfoClick: () -> Unit,
 ) {
-    val context = LocalContext.current
-    val initialThumb = remember(item.contentUri) {
-        item.contentUri?.let { GalleryThumbnailCache.get(it) }
-    }
-    val thumbnail by produceState<Bitmap?>(initialValue = initialThumb, item.contentUri) {
-        if (value == null) {
-            value = withContext(Dispatchers.IO) {
-                item.contentUri?.let { uri ->
-                    GalleryThumbnailCache.get(uri) ?: runCatching {
-                        context.contentResolver.loadThumbnail(uri, Size(320, 320), null)
-                    }.getOrNull()?.also { bmp ->
-                        GalleryThumbnailCache.put(uri, bmp)
-                    }
-                }
-            }
-        }
-    }
+    val thumbnail = rememberTaskThumbnail(item, sizePx = 320)
 
     Card(
         shape = MaterialTheme.shapes.medium,
@@ -1275,12 +1378,17 @@ private fun ImportTabContent(
     onPickPhotos: () -> Unit,
     onPickFiles: () -> Unit,
     onConvert: () -> Unit,
+    onCancelConversion: () -> Unit,
     onSelectItem: (String) -> Unit,
+    onRetryItem: (String) -> Unit,
     onRemoveItem: (String) -> Unit,
     onOpenSettings: () -> Unit,
     onShare: (List<String>) -> Unit,
 ) {
     val convertibleCount = state.importItems.count { it.isConvertible && it.status != TaskStatus.Done }
+    val allOutputFiles = remember(state.importItems) {
+        state.importItems.flatMap { it.outputFiles }.distinct()
+    }
 
     Row(
         modifier = Modifier
@@ -1320,13 +1428,26 @@ private fun ImportTabContent(
                     Spacer(Modifier.width(6.dp))
                     Text(stringResource(R.string.pick_files), maxLines = 1)
                 }
+                if (allOutputFiles.isNotEmpty() && !state.isProcessing) {
+                    OutlinedButton(
+                        onClick = { onShare(allOutputFiles) },
+                        modifier = Modifier.fillMaxWidth().height(38.dp)
+                    ) {
+                        Icon(Icons.Rounded.Share, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("${stringResource(R.string.share_all_outputs)} (${allOutputFiles.size})", maxLines = 1)
+                    }
+                }
                 StatusBannerStrip(state.statusBanner)
                 if (convertibleCount > 0 || state.isProcessing) {
                     Spacer(Modifier.weight(1f))
                     ConvertActionButton(
                         count = convertibleCount,
                         isProcessing = state.isProcessing,
+                        done = state.convertDone,
+                        total = state.convertTotal,
                         onClick = onConvert,
+                        onCancel = onCancelConversion,
                         compact = true
                     )
                 }
@@ -1335,6 +1456,7 @@ private fun ImportTabContent(
                 state = state,
                 isCompactHeight = true,
                 onSelectItem = onSelectItem,
+                onRetryItem = onRetryItem,
                 onRemoveItem = onRemoveItem,
                 modifier = Modifier
                     .weight(1f)
@@ -1381,18 +1503,42 @@ private fun ImportTabContent(
                     state = state,
                     isCompactHeight = false,
                     onSelectItem = onSelectItem,
+                    onRetryItem = onRetryItem,
                     onRemoveItem = onRemoveItem,
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxWidth()
-                        .padding(bottom = if (convertibleCount > 0 || state.isProcessing) 0.dp else 12.dp)
+                        .padding(
+                            bottom = if (convertibleCount > 0 || state.isProcessing || allOutputFiles.isNotEmpty()) {
+                                0.dp
+                            } else {
+                                12.dp
+                            }
+                        )
                 )
+
+                if (allOutputFiles.isNotEmpty() && !state.isProcessing) {
+                    OutlinedButton(
+                        onClick = { onShare(allOutputFiles) },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(bottom = if (convertibleCount > 0) 0.dp else 10.dp)
+                            .height(42.dp)
+                    ) {
+                        Icon(Icons.Rounded.Share, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("${stringResource(R.string.share_all_outputs)} (${allOutputFiles.size})", maxLines = 1)
+                    }
+                }
 
                 if (convertibleCount > 0 || state.isProcessing) {
                     ConvertActionButton(
                         count = convertibleCount,
                         isProcessing = state.isProcessing,
+                        done = state.convertDone,
+                        total = state.convertTotal,
                         onClick = onConvert,
+                        onCancel = onCancelConversion,
                         compact = false,
                         modifier = Modifier.padding(bottom = 10.dp)
                     )
@@ -1410,7 +1556,11 @@ private fun ImportTabContent(
                 color = MaterialTheme.colorScheme.surfaceContainerLow,
                 tonalElevation = 2.dp
             ) {
-                InspectorDetailPane(item = state.selectedItem, onShare = onShare)
+                InspectorDetailPane(
+                    item = state.selectedItem,
+                    onRetry = onRetryItem,
+                    onShare = onShare
+                )
             }
         }
     }
@@ -1421,6 +1571,7 @@ private fun ImportQueueArea(
     state: LivmoUiState,
     isCompactHeight: Boolean,
     onSelectItem: (String) -> Unit,
+    onRetryItem: (String) -> Unit,
     onRemoveItem: (String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -1490,11 +1641,11 @@ private fun ImportQueueArea(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
-                        StatusLeadingIcon(item.status, item.report.kind)
+                        ImportLeadingThumbnail(item = item)
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
                                 text = item.displayName,
@@ -1514,6 +1665,15 @@ private fun ImportQueueArea(
                                 maxLines = 2,
                                 overflow = TextOverflow.Ellipsis
                             )
+                        }
+                        if (item.status == TaskStatus.Failed && item.isConvertible && !state.isProcessing) {
+                            IconButton(onClick = { onRetryItem(item.id) }) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Refresh,
+                                    contentDescription = stringResource(R.string.retry),
+                                    tint = MaterialTheme.colorScheme.primary
+                                )
+                            }
                         }
                         IconButton(onClick = { onRemoveItem(item.id) }) {
                             Icon(
@@ -2103,6 +2263,69 @@ private fun LicenseCard(lib: OpenSourceLibrary) {
 }
 
 @Composable
+private fun ImportLeadingThumbnail(item: MediaTaskItem) {
+    val thumb = rememberTaskThumbnail(item, sizePx = 160)
+    if (thumb == null) {
+        StatusLeadingIcon(item.status, item.report.kind)
+        return
+    }
+    Box(
+        modifier = Modifier
+            .size(48.dp)
+            .clip(MaterialTheme.shapes.small)
+            .background(MaterialTheme.colorScheme.surfaceVariant)
+    ) {
+        Image(
+            bitmap = thumb.asImageBitmap(),
+            contentDescription = item.displayName,
+            contentScale = ContentScale.Crop,
+            modifier = Modifier.fillMaxSize()
+        )
+        when (item.status) {
+            TaskStatus.Converting -> {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(Color.Black.copy(alpha = 0.4f)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(20.dp),
+                        strokeWidth = 2.dp,
+                        color = Color.White
+                    )
+                }
+            }
+            TaskStatus.Done -> {
+                Icon(
+                    imageVector = Icons.Rounded.CheckCircle,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(2.dp)
+                        .size(18.dp)
+                        .background(Color.White, CircleShape)
+                )
+            }
+            TaskStatus.Failed -> {
+                Icon(
+                    imageVector = Icons.Rounded.ErrorOutline,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.error,
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(2.dp)
+                        .size(18.dp)
+                        .background(Color.White, CircleShape)
+                )
+            }
+            else -> Unit
+        }
+    }
+}
+
+@Composable
 private fun StatusLeadingIcon(status: TaskStatus, kind: FfiMediaKind) {
     val bg = when (status) {
         TaskStatus.Done -> MaterialTheme.colorScheme.primaryContainer
@@ -2131,6 +2354,7 @@ private fun StatusLeadingIcon(status: TaskStatus, kind: FfiMediaKind) {
 @Composable
 private fun InspectorDetailPane(
     item: MediaTaskItem?,
+    onRetry: (String) -> Unit,
     onShare: (List<String>) -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -2165,6 +2389,10 @@ private fun InspectorDetailPane(
             }
         }
 
+        if (item.isMotionPhoto || item.isLivePhoto) {
+            DynamicPreviewCard(item = item)
+        }
+
         MetaRow(if (isZh) "文件大小" else "File Size", formatSize(item.report.fileSize))
         item.report.videoLength?.let {
             MetaRow(if (isZh) "内嵌视频大小" else "Embedded Video", formatSize(it))
@@ -2178,6 +2406,17 @@ private fun InspectorDetailPane(
         }
         item.message?.let {
             MetaRow(if (isZh) "状态说明" else "Status", it)
+        }
+
+        if (item.status == TaskStatus.Failed && item.isConvertible) {
+            OutlinedButton(
+                onClick = { onRetry(item.id) },
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(8.dp))
+                Text(stringResource(R.string.retry))
+            }
         }
 
         if (item.outputFiles.isNotEmpty()) {
@@ -2200,6 +2439,152 @@ private fun InspectorDetailPane(
             }
         }
     }
+}
+
+@Composable
+private fun DynamicPreviewCard(item: MediaTaskItem) {
+    val context = LocalContext.current
+    var wantsPlay by remember(item.id) { mutableStateOf(false) }
+    var replayTrigger by remember(item.id) { mutableStateOf(0) }
+    val previewUri by produceState<Uri?>(initialValue = null, item.id, wantsPlay) {
+        if (wantsPlay) {
+            value = withContext(Dispatchers.IO) { resolvePreviewVideoUri(context, item) }
+        }
+    }
+
+    if (!wantsPlay) {
+        FilledTonalButton(
+            onClick = { wantsPlay = true },
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
+            Spacer(Modifier.width(6.dp))
+            Text(stringResource(R.string.preview_play))
+        }
+    } else if (previewUri == null) {
+        Surface(
+            shape = MaterialTheme.shapes.large,
+            color = MaterialTheme.colorScheme.surfaceContainer,
+            modifier = Modifier.fillMaxWidth().height(180.dp)
+        ) {
+            Box(contentAlignment = Alignment.Center) {
+                CircularProgressIndicator(modifier = Modifier.size(28.dp))
+            }
+        }
+    } else {
+        val uri = previewUri!!
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Surface(
+                shape = MaterialTheme.shapes.large,
+                color = Color.Black,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(220.dp)
+                    .clip(MaterialTheme.shapes.large)
+            ) {
+                var videoViewRef by remember { mutableStateOf<VideoView?>(null) }
+                DisposableEffect(uri, replayTrigger) {
+                    videoViewRef?.let { vv ->
+                        vv.setVideoURI(uri)
+                        vv.setOnPreparedListener { mp ->
+                            mp.isLooping = true
+                            vv.start()
+                        }
+                    }
+                    onDispose {
+                        videoViewRef?.stopPlayback()
+                    }
+                }
+                AndroidView(
+                    factory = { ctx ->
+                        VideoView(ctx).apply {
+                            videoViewRef = this
+                            setVideoURI(uri)
+                            setOnPreparedListener { mp ->
+                                mp.isLooping = true
+                                start()
+                            }
+                        }
+                    },
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
+            OutlinedButton(
+                onClick = { replayTrigger++ },
+                modifier = Modifier.align(Alignment.End)
+            ) {
+                Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(4.dp))
+                Text(stringResource(R.string.preview_replay))
+            }
+        }
+    }
+}
+
+private fun resolvePreviewVideoUri(context: Context, item: MediaTaskItem): Uri? {
+    item.pairedVideoPath?.let { path ->
+        val f = File(path)
+        if (f.canRead()) return Uri.fromFile(f)
+    }
+    item.pairedVideoUri?.let { return it }
+
+    val videoLen = item.report.videoLength?.toLong() ?: return null
+    if (videoLen <= 0L) return null
+    val outFile = File(context.cacheDir, "preview_${item.id.hashCode()}.mp4")
+    if (outFile.exists() && outFile.length() == videoLen) {
+        return Uri.fromFile(outFile)
+    }
+
+    if (item.inputPath.isNotEmpty()) {
+        val src = File(item.inputPath)
+        if (src.canRead() && src.length() > videoLen) {
+            runCatching {
+                RandomAccessFile(src, "r").use { raf ->
+                    raf.seek(src.length() - videoLen)
+                    outFile.outputStream().use { out ->
+                        val buf = ByteArray(16 * 1024)
+                        var remaining = videoLen
+                        while (remaining > 0) {
+                            val read = raf.read(buf, 0, minOf(buf.size.toLong(), remaining).toInt())
+                            if (read <= 0) break
+                            out.write(buf, 0, read)
+                            remaining -= read
+                        }
+                    }
+                }
+                return Uri.fromFile(outFile)
+            }
+        }
+    }
+
+    item.contentUri?.let { uri ->
+        runCatching {
+            val tmpInput = File(context.cacheDir, "preview_src_${item.id.hashCode()}")
+            context.contentResolver.openInputStream(uri)?.use { input ->
+                tmpInput.outputStream().use { output -> input.copyTo(output) }
+            }
+            val totalLen = tmpInput.length()
+            if (totalLen > videoLen) {
+                RandomAccessFile(tmpInput, "r").use { raf ->
+                    raf.seek(totalLen - videoLen)
+                    outFile.outputStream().use { out ->
+                        val buf = ByteArray(16 * 1024)
+                        var remaining = videoLen
+                        while (remaining > 0) {
+                            val read = raf.read(buf, 0, minOf(buf.size.toLong(), remaining).toInt())
+                            if (read <= 0) break
+                            out.write(buf, 0, read)
+                            remaining -= read
+                        }
+                    }
+                }
+                tmpInput.delete()
+                return Uri.fromFile(outFile)
+            }
+            tmpInput.delete()
+        }
+    }
+    return null
 }
 
 @Composable

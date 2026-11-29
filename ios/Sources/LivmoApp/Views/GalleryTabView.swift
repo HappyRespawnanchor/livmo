@@ -9,8 +9,14 @@ struct GalleryTabView: View {
     let onInspectMobile: () -> Void
 
     @State private var tileFrames: [String: CGRect] = [:]
+    @State private var swipeMode: SwipeMode? = nil
     @State private var dragTargetSelected: Bool? = nil
     @State private var dragVisitedIDs: Set<String> = []
+
+    private enum SwipeMode {
+        case selecting
+        case scrolling
+    }
 
     private var selectedConvertibleCount: Int {
         store.galleryItems.filter { $0.selected && $0.isConvertible && $0.status != .done }.count
@@ -22,6 +28,19 @@ struct GalleryTabView: View {
 
     private var allVisibleSelected: Bool {
         !visibleConvertibleItems.isEmpty && visibleConvertibleItems.allSatisfy(\.selected)
+    }
+
+    private func applySwipeSelection(id: String) {
+        guard let item = store.currentList.first(where: { $0.id == id }),
+              item.isConvertible, item.status != .done
+        else { return }
+        if dragTargetSelected == nil {
+            dragTargetSelected = !item.selected
+        }
+        if let target = dragTargetSelected, !dragVisitedIDs.contains(id) {
+            dragVisitedIDs.insert(id)
+            store.setGalleryItemSelected(id, selected: target)
+        }
     }
 
     var body: some View {
@@ -80,32 +99,30 @@ struct GalleryTabView: View {
                     galleryGridContainer
 
                     if selectedConvertibleCount > 0 || store.isProcessing {
-                        Button {
-                            store.convertSelectedGalleryItems()
-                        } label: {
-                            HStack(spacing: 8) {
-                                if store.isProcessing {
-                                    ProgressView()
-                                        .tint(.white)
-                                } else {
-                                    Image(systemName: "play.fill")
-                                }
-                                Text("\(L10n.convertNow) (\(selectedConvertibleCount))")
-                                    .font(.body.weight(.semibold))
-                            }
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 10)
-                        }
-                        .livmoGlassButtonStyle(prominent: true)
-                        .disabled(selectedConvertibleCount == 0 || store.isProcessing)
+                        LivmoBatchActionBar(
+                            convertibleCount: selectedConvertibleCount,
+                            isProcessing: store.isProcessing,
+                            convertDone: store.convertDone,
+                            convertTotal: store.convertTotal,
+                            shareableURLs: [],
+                            onConvert: { store.convertSelectedGalleryItems() },
+                            onCancel: { store.cancelConversion() }
+                        )
                     }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
 
                 if isRegularWidth {
-                    InspectorPaneView(item: store.selectedItem)
-                        .frame(maxWidth: 380, maxHeight: .infinity)
-                        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 24))
+                    InspectorPaneView(
+                        item: store.selectedItem,
+                        onRetry: {
+                            if let id = store.selectedItem?.id {
+                                store.retryItem(id, isGallery: true)
+                            }
+                        }
+                    )
+                    .frame(maxWidth: 380, maxHeight: .infinity)
+                    .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 24))
                 }
             }
             .padding(.horizontal, 16)
@@ -267,23 +284,29 @@ struct GalleryTabView: View {
                             tileFrames = frames
                         }
                         .simultaneousGesture(
-                            LongPressGesture(minimumDuration: 0.25)
-                                .sequenced(before: DragGesture(minimumDistance: 0, coordinateSpace: .named("iosGalleryGrid")))
-                                .onChanged { value in
-                                    guard case .second(true, let drag?) = value else { return }
+                            DragGesture(minimumDistance: 10, coordinateSpace: .named("iosGalleryGrid"))
+                                .onChanged { drag in
+                                    if swipeMode == nil {
+                                        let dx = abs(drag.translation.width)
+                                        let dy = abs(drag.translation.height)
+                                        if max(dx, dy) < 10 { return }
+                                        if dx > dy * 1.1 {
+                                            swipeMode = .selecting
+                                            if let startID = tileFrames.first(where: { $0.value.contains(drag.startLocation) })?.key {
+                                                applySwipeSelection(id: startID)
+                                            }
+                                        } else {
+                                            swipeMode = .scrolling
+                                            return
+                                        }
+                                    }
+                                    guard swipeMode == .selecting else { return }
                                     if let hitID = tileFrames.first(where: { $0.value.contains(drag.location) })?.key {
-                                        if dragTargetSelected == nil {
-                                            UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-                                            let current = store.currentList.first(where: { $0.id == hitID })?.selected ?? false
-                                            dragTargetSelected = !current
-                                        }
-                                        if let target = dragTargetSelected, !dragVisitedIDs.contains(hitID) {
-                                            dragVisitedIDs.insert(hitID)
-                                            store.setGalleryItemSelected(hitID, selected: target)
-                                        }
+                                        applySwipeSelection(id: hitID)
                                     }
                                 }
                                 .onEnded { _ in
+                                    swipeMode = nil
                                     dragTargetSelected = nil
                                     dragVisitedIDs.removeAll()
                                 }

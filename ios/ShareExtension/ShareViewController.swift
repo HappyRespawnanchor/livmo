@@ -41,7 +41,7 @@ final class ShareViewController: UIViewController {
 
     private func handleSharedItems() async {
         guard let containerURL = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: appGroupID) else {
-            finishExtension()
+            await showSharedContainerErrorAndFinish()
             return
         }
 
@@ -138,6 +138,22 @@ final class ShareViewController: UIViewController {
                 responder = current.next
             }
         }
+    }
+
+    @MainActor
+    private func showSharedContainerErrorAndFinish() {
+        let isZh = Locale.preferredLanguages.first?.hasPrefix("zh") == true
+        let alert = UIAlertController(
+            title: isZh ? "无法读取共享容器" : "Shared Container Unavailable",
+            message: isZh
+                ? "由于当前签名的 App Group 权限受限，无法从系统分享面板直接导入文件。请改用“用 Livmo 打开”，或在 App 内通过“选照片 / 选文件”导入。"
+                : "App Group container access is unavailable under the current signing profile. Please open Livmo directly and use Photos / Files import instead.",
+            preferredStyle: .alert
+        )
+        alert.addAction(UIAlertAction(title: isZh ? "知道了" : "OK", style: .default) { [weak self] _ in
+            self?.finishExtension()
+        })
+        present(alert, animated: true)
     }
 
     @MainActor
