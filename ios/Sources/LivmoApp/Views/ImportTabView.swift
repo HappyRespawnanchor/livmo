@@ -1,3 +1,4 @@
+import Photos
 import PhotosUI
 import SwiftUI
 import UniformTypeIdentifiers
@@ -8,7 +9,7 @@ struct ImportTabView: View {
     let onOpenSettings: () -> Void
     let onInspectMobile: () -> Void
 
-    @State private var pickedItems: [PhotosPickerItem] = []
+    @State private var showLegacyPicker = false
     @State private var showFileImporter = false
 
     private var convertibleCount: Int {
@@ -22,18 +23,19 @@ struct ImportTabView: View {
 
                 LivmoGlassContainer(spacing: 10) {
                     HStack(spacing: 10) {
-                        PhotosPicker(
-                            selection: $pickedItems,
-                            maxSelectionCount: 50,
-                            matching: .images,
-                            photoLibrary: .shared()
-                        ) {
-                            Label(L10n.pickPhotos, systemImage: "photo.on.rectangle")
-                                .frame(maxWidth: .infinity)
-                                .padding(.vertical, 6)
+                        if #available(iOS 16.0, *) {
+                            ModernPhotosPickerButton()
+                        } else {
+                            Button {
+                                showLegacyPicker = true
+                            } label: {
+                                Label(L10n.pickPhotos, systemImage: "photo.on.rectangle")
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 6)
+                            }
+                            .livmoGlassButtonStyle(prominent: false)
+                            .tint(Color("AccentColor"))
                         }
-                        .livmoGlassButtonStyle(prominent: false)
-                        .tint(Color("AccentColor"))
 
                         Button {
                             showFileImporter = true
@@ -82,7 +84,7 @@ struct ImportTabView: View {
                                 Image(systemName: "play.fill")
                             }
                             Text("\(L10n.convertNow) (\(convertibleCount))")
-                                .fontWeight(.semibold)
+                                .font(.body.weight(.semibold))
                         }
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 10)
@@ -101,10 +103,10 @@ struct ImportTabView: View {
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 10)
-        .onChange(of: pickedItems) { newItems in
-            guard !newItems.isEmpty else { return }
-            store.importPickedPhotoItems(newItems)
-            pickedItems = []
+        .sheet(isPresented: $showLegacyPicker) {
+            LegacyPhotosPickerSheet { urls in
+                store.importFileURLs(urls)
+            }
         }
         .fileImporter(
             isPresented: $showFileImporter,
@@ -232,5 +234,96 @@ private struct ImportQueueRow: View {
             return L10n.s("实况照片（已配对 \(name)）", "Live Photo (paired \(name))")
         }
         return L10n.kindStill
+    }
+}
+
+@available(iOS 16.0, *)
+private struct ModernPhotosPickerButton: View {
+    @EnvironmentObject private var store: LivmoStore
+    @State private var pickedItems: [PhotosPickerItem] = []
+
+    var body: some View {
+        PhotosPicker(
+            selection: $pickedItems,
+            maxSelectionCount: 50,
+            matching: .images,
+            photoLibrary: .shared()
+        ) {
+            Label(L10n.pickPhotos, systemImage: "photo.on.rectangle")
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 6)
+        }
+        .livmoGlassButtonStyle(prominent: false)
+        .tint(Color("AccentColor"))
+        .onChange(of: pickedItems) { newItems in
+            guard !newItems.isEmpty else { return }
+            store.importPickedPhotoItems(newItems)
+            pickedItems = []
+        }
+    }
+}
+
+private struct LegacyPhotosPickerSheet: UIViewControllerRepresentable {
+    let onPicked: ([URL]) -> Void
+    @Environment(\.dismiss) private var dismiss
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(onPicked: onPicked, dismiss: dismiss)
+    }
+
+    func makeUIViewController(context: Context) -> PHPickerViewController {
+        var config = PHPickerConfiguration(photoLibrary: .shared())
+        config.selectionLimit = 50
+        config.filter = .images
+        let picker = PHPickerViewController(configuration: config)
+        picker.delegate = context.coordinator
+        return picker
+    }
+
+    func updateUIViewController(_ uiViewController: PHPickerViewController, context: Context) {}
+
+    final class Coordinator: NSObject, PHPickerViewControllerDelegate {
+        let onPicked: ([URL]) -> Void
+        let dismiss: DismissAction
+
+        init(onPicked: @escaping ([URL]) -> Void, dismiss: DismissAction) {
+            self.onPicked = onPicked
+            self.dismiss = dismiss
+        }
+
+        func picker(_ picker: PHPickerViewController, didFinishPicking results: [PHPickerResult]) {
+            dismiss()
+            guard !results.isEmpty else { return }
+
+            let tmpDir = FileManager.default.temporaryDirectory
+                .appendingPathComponent("livmo_legacy_pick_\(UUID().uuidString)", isDirectory: true)
+            try? FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+
+            let group = DispatchGroup()
+            var urls: [URL] = []
+            let lock = NSLock()
+
+            for result in results {
+                let provider = result.itemProvider
+                guard provider.hasItemConformingToTypeIdentifier(UTType.image.identifier) else { continue }
+                group.enter()
+                provider.loadFileRepresentation(forTypeIdentifier: UTType.image.identifier) { srcURL, _ in
+                    defer { group.leave() }
+                    guard let srcURL else { return }
+                    let dest = tmpDir.appendingPathComponent(srcURL.lastPathComponent)
+                    if (try? FileManager.default.copyItem(at: srcURL, to: dest)) != nil {
+                        lock.lock()
+                        urls.append(dest)
+                        lock.unlock()
+                    }
+                }
+            }
+
+            group.notify(queue: .main) {
+                if !urls.isEmpty {
+                    self.onPicked(urls)
+                }
+            }
+        }
     }
 }

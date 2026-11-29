@@ -5,7 +5,7 @@ let package = Package(
     name: "Livmo",
     defaultLocalization: "en",
     platforms: [
-        .iOS(.v16),
+        .iOS(.v15),
     ],
     products: [
         .library(
@@ -29,12 +29,12 @@ let package = Package(
                 "Resources",
             ],
             linkerSettings: [
-                .linkedFramework("AppIntents"),
                 .linkedFramework("AVFoundation"),
                 .linkedFramework("ImageIO"),
                 .linkedFramework("Photos"),
                 .linkedFramework("PhotosUI"),
                 .linkedFramework("UniformTypeIdentifiers"),
+                .unsafeFlags(["-Xlinker", "-weak_framework", "-Xlinker", "AppIntents"]),
             ]
         ),
     ]

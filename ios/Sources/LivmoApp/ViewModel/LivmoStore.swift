@@ -359,6 +359,7 @@ final class LivmoStore: ObservableObject {
         }
     }
 
+    @available(iOS 16.0, *)
     func importPickedPhotoItems(_ items: [PhotosPickerItem]) {
         guard !items.isEmpty else { return }
         Task {
@@ -797,6 +798,7 @@ final class LivmoStore: ObservableObject {
         }
     }
 
+    @available(iOS 16.0, *)
     private func inferPickerExtension(_ item: PhotosPickerItem) -> String {
         if item.supportedContentTypes.contains(.heic) || item.supportedContentTypes.contains(.heif) {
             return "heic"

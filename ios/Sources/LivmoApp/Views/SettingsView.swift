@@ -8,7 +8,7 @@ struct SettingsView: View {
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
-        NavigationStack {
+        LivmoNavigationContainer {
             Form {
                 if let msg = store.settingsMessage {
                     Section {

@@ -83,7 +83,7 @@ struct GalleryTabView: View {
                                     Image(systemName: "play.fill")
                                 }
                                 Text("\(L10n.convertNow) (\(selectedConvertibleCount))")
-                                    .fontWeight(.semibold)
+                                    .font(.body.weight(.semibold))
                             }
                             .frame(maxWidth: .infinity)
                             .padding(.vertical, 10)
@@ -128,7 +128,7 @@ struct GalleryTabView: View {
                 } label: {
                     Text(store.isGalleryPermissionDenied ? L10n.openSystemSettings : L10n.galleryGrantScan)
                         .foregroundStyle(.white)
-                        .fontWeight(.semibold)
+                        .font(.body.weight(.semibold))
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 6)
                 }

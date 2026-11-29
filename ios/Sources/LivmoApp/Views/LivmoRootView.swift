@@ -2,6 +2,7 @@
 import LivmoFFI
 #endif
 import SwiftUI
+import UIKit
 
 struct LivmoRootView: View {
     @EnvironmentObject private var store: LivmoStore
@@ -12,19 +13,39 @@ struct LivmoRootView: View {
     var body: some View {
         Group {
             if sizeClass == .regular {
-                NavigationSplitView {
-                    List(selection: Binding(
-                        get: { store.activeTab },
-                        set: { if let v = $0 { store.activeTab = v } }
-                    )) {
-                        Label(L10n.tabImport, systemImage: "square.and.arrow.down")
-                            .tag(AppTab.import)
-                        Label(L10n.tabGallery, systemImage: "photo.on.rectangle.angled")
-                            .tag(AppTab.gallery)
+                if #available(iOS 16.0, *) {
+                    NavigationSplitView {
+                        List(selection: Binding(
+                            get: { store.activeTab },
+                            set: { if let v = $0 { store.activeTab = v } }
+                        )) {
+                            Label(L10n.tabImport, systemImage: "square.and.arrow.down")
+                                .tag(AppTab.import)
+                            Label(L10n.tabGallery, systemImage: "photo.on.rectangle.angled")
+                                .tag(AppTab.gallery)
+                        }
+                        .navigationTitle(L10n.appName)
+                    } detail: {
+                        tabDetailStack(isRegularWidth: true)
                     }
-                    .navigationTitle(L10n.appName)
-                } detail: {
-                    tabDetailStack(isRegularWidth: true)
+                } else {
+                    NavigationView {
+                        List {
+                            Button {
+                                store.activeTab = .import
+                            } label: {
+                                Label(L10n.tabImport, systemImage: "square.and.arrow.down")
+                            }
+                            Button {
+                                store.activeTab = .gallery
+                            } label: {
+                                Label(L10n.tabGallery, systemImage: "photo.on.rectangle.angled")
+                            }
+                        }
+                        .navigationTitle(L10n.appName)
+
+                        tabDetailStack(isRegularWidth: true)
+                    }
                 }
             } else {
                 TabView(selection: $store.activeTab) {
@@ -56,7 +77,7 @@ struct LivmoRootView: View {
 
     @ViewBuilder
     private func tabDetailStack(isRegularWidth: Bool) -> some View {
-        NavigationStack {
+        LivmoNavigationContainer {
             Group {
                 if store.activeTab == .import {
                     ImportTabView(
@@ -74,53 +95,14 @@ struct LivmoRootView: View {
             }
             .navigationTitle(store.activeTab == .import ? L10n.tabImport : L10n.tabGallery)
             .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                if !isRegularWidth {
-                    brandToolbarItem
-                }
-                ToolbarItemGroup(placement: .topBarTrailing) {
-                    if store.activeTab == .import && store.importItems.contains(where: { $0.status == .done }) {
-                        Button(L10n.clearDone) {
-                            store.clearCompletedImports()
-                        }
-                    }
-                    Button {
-                        openSettings()
-                    } label: {
-                        Image(systemName: "gearshape")
-                    }
-                    .accessibilityLabel(L10n.settingsTitle)
-                }
-            }
-        }
-    }
-
-    @ToolbarContentBuilder
-    private var brandToolbarItem: some ToolbarContent {
-        #if compiler(>=6.2)
-        if #available(iOS 26.0, *) {
-            ToolbarItem(placement: .topBarLeading) {
-                brandBadge
-            }
-            .sharedBackgroundVisibility(.hidden)
-        } else {
-            ToolbarItem(placement: .topBarLeading) {
-                brandBadge
-            }
-        }
-        #else
-        ToolbarItem(placement: .topBarLeading) {
-            brandBadge
-        }
-        #endif
-    }
-
-    private var brandBadge: some View {
-        HStack(spacing: 6) {
-            Image(systemName: "photo.circle.fill")
-                .foregroundStyle(Color("AccentColor"))
-            Text(L10n.appName)
-                .font(.headline)
+            .modifier(
+                RootToolbarModifier(
+                    isRegularWidth: isRegularWidth,
+                    showClearDone: store.activeTab == .import && store.importItems.contains(where: { $0.status == .done }),
+                    onClearDone: { store.clearCompletedImports() },
+                    onOpenSettings: openSettings
+                )
+            )
         }
     }
 
@@ -128,6 +110,69 @@ struct LivmoRootView: View {
         store.settingsMessage = nil
         store.refreshCacheSize()
         showSettings = true
+    }
+}
+
+private struct RootToolbarModifier: ViewModifier {
+    let isRegularWidth: Bool
+    let showClearDone: Bool
+    let onClearDone: () -> Void
+    let onOpenSettings: () -> Void
+
+    private var brandBadge: some View {
+        HStack(spacing: 6) {
+            if !isRegularWidth {
+                Image(systemName: "photo.circle.fill")
+                    .foregroundStyle(Color("AccentColor"))
+            }
+            if !isRegularWidth {
+                Text(L10n.appName)
+                    .font(.headline)
+            }
+        }
+    }
+
+    private var trailingContent: some View {
+        HStack(spacing: 8) {
+            if showClearDone {
+                Button(L10n.clearDone, action: onClearDone)
+            }
+            Button(action: onOpenSettings) {
+                Image(systemName: "gearshape")
+            }
+            .accessibilityLabel(L10n.settingsTitle)
+        }
+    }
+
+    func body(content: Content) -> some View {
+        #if compiler(>=6.2)
+        if #available(iOS 26.0, *) {
+            content.toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    brandBadge
+                }
+                .sharedBackgroundVisibility(.hidden)
+                ToolbarItem(placement: .topBarTrailing) {
+                    trailingContent
+                }
+            }
+        } else {
+            legacyToolbar(content)
+        }
+        #else
+        legacyToolbar(content)
+        #endif
+    }
+
+    private func legacyToolbar(_ content: Content) -> some View {
+        content.toolbar {
+            ToolbarItem(placement: .topBarLeading) {
+                brandBadge
+            }
+            ToolbarItem(placement: .topBarTrailing) {
+                trailingContent
+            }
+        }
     }
 }
 
@@ -176,6 +221,7 @@ struct ActiveSettingsStrip: View {
 
 struct InspectorPaneView: View {
     let item: MediaTaskItem?
+    @State private var showLegacyShare = false
 
     var body: some View {
         if let item {
@@ -215,11 +261,27 @@ struct InspectorPaneView: View {
                                 .font(.subheadline)
                                 .foregroundStyle(Color("AccentColor"))
                         }
-                        ShareLink(items: item.outputURLs) {
-                            Label(L10n.shareOutput, systemImage: "square.and.arrow.up")
-                                .frame(maxWidth: .infinity)
+                        if #available(iOS 16.0, *) {
+                            ShareLink(items: item.outputURLs) {
+                                Label(L10n.shareOutput, systemImage: "square.and.arrow.up")
+                                    .foregroundStyle(.white)
+                                    .frame(maxWidth: .infinity)
+                            }
+                            .livmoGlassButtonStyle(prominent: true)
+                        } else {
+                            Button {
+                                showLegacyShare = true
+                            } label: {
+                                Label(L10n.shareOutput, systemImage: "square.and.arrow.up")
+                                    .foregroundStyle(.white)
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 6)
+                            }
+                            .livmoGlassButtonStyle(prominent: true)
+                            .sheet(isPresented: $showLegacyShare) {
+                                LegacyShareSheet(items: item.outputURLs)
+                            }
                         }
-                        .livmoGlassButtonStyle(prominent: true)
                     }
                 }
                 .padding(20)
@@ -252,7 +314,7 @@ struct InspectorSheetView: View {
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
-        NavigationStack {
+        LivmoNavigationContainer {
             InspectorPaneView(item: item)
                 .navigationTitle(L10n.s("文件详情", "Details"))
                 .navigationBarTitleDisplayMode(.inline)
@@ -263,6 +325,33 @@ struct InspectorSheetView: View {
                 }
         }
     }
+}
+
+struct LivmoNavigationContainer<Content: View>: View {
+    @ViewBuilder let content: () -> Content
+
+    var body: some View {
+        if #available(iOS 16.0, *) {
+            NavigationStack {
+                content()
+            }
+        } else {
+            NavigationView {
+                content()
+            }
+            .navigationViewStyle(.stack)
+        }
+    }
+}
+
+private struct LegacyShareSheet: UIViewControllerRepresentable {
+    let items: [Any]
+
+    func makeUIViewController(context: Context) -> UIActivityViewController {
+        UIActivityViewController(activityItems: items, applicationActivities: nil)
+    }
+
+    func updateUIViewController(_ uiViewController: UIActivityViewController, context: Context) {}
 }
 
 private struct TagBadge: View {
