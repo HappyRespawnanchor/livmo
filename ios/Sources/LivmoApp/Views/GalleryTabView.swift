@@ -54,7 +54,7 @@ struct GalleryTabView: View {
                             .frame(maxWidth: .infinity)
                             .padding(.vertical, 10)
                         }
-                        .buttonStyle(.borderedProminent)
+                        .livmoGlassButtonStyle(prominent: true)
                         .disabled(selectedConvertibleCount == 0 || store.isProcessing)
                     }
                 }
@@ -96,7 +96,7 @@ struct GalleryTabView: View {
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 6)
                 }
-                .buttonStyle(.borderedProminent)
+                .livmoGlassButtonStyle(prominent: true)
 
                 Button(L10n.galleryGoImport) {
                     store.activeTab = .import
@@ -113,21 +113,23 @@ struct GalleryTabView: View {
 
     private var filterChipsBar: some View {
         ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 8) {
-                FilterPill(
-                    title: "\(L10n.filterAll) (\(store.galleryItems.count))",
-                    selected: store.galleryFilter == .all
-                ) { store.galleryFilter = .all }
+            LivmoGlassContainer(spacing: 8) {
+                HStack(spacing: 8) {
+                    FilterPill(
+                        title: "\(L10n.filterAll) (\(store.galleryItems.count))",
+                        selected: store.galleryFilter == .all
+                    ) { store.galleryFilter = .all }
 
-                FilterPill(
-                    title: "\(L10n.filterMotion) (\(store.galleryItems.filter(\.isMotionPhoto).count))",
-                    selected: store.galleryFilter == .motionOnly
-                ) { store.galleryFilter = .motionOnly }
+                    FilterPill(
+                        title: "\(L10n.filterMotion) (\(store.galleryItems.filter(\.isMotionPhoto).count))",
+                        selected: store.galleryFilter == .motionOnly
+                    ) { store.galleryFilter = .motionOnly }
 
-                FilterPill(
-                    title: "\(L10n.filterLive) (\(store.galleryItems.filter(\.isLivePhoto).count))",
-                    selected: store.galleryFilter == .liveOnly
-                ) { store.galleryFilter = .liveOnly }
+                    FilterPill(
+                        title: "\(L10n.filterLive) (\(store.galleryItems.filter(\.isLivePhoto).count))",
+                        selected: store.galleryFilter == .liveOnly
+                    ) { store.galleryFilter = .liveOnly }
+                }
             }
         }
     }
@@ -193,10 +195,7 @@ private struct FilterPill: View {
                 .font(.subheadline.weight(.medium))
                 .padding(.horizontal, 14)
                 .padding(.vertical, 7)
-                .background(
-                    selected ? Color("AccentColor") : Color(.secondarySystemGroupedBackground),
-                    in: Capsule()
-                )
+                .livmoGlassPill(selected: selected)
                 .foregroundStyle(selected ? Color.white : Color.primary)
         }
         .buttonStyle(.plain)
@@ -232,7 +231,7 @@ private struct GalleryPhotoTile: View {
                     .font(.caption2.weight(.semibold))
                     .padding(.horizontal, 7)
                     .padding(.vertical, 3)
-                    .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 6))
+                    .livmoGlassSurface(cornerRadius: 6)
                     .padding(6)
 
                 if item.status == .done || item.selected {

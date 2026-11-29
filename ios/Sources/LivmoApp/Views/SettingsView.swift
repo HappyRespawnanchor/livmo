@@ -46,6 +46,14 @@ struct SettingsView: View {
                         Text(L10n.themeLight).tag(ThemeMode.light)
                         Text(L10n.themeDark).tag(ThemeMode.dark)
                     }
+                    Picker(L10n.languageTitle, selection: Binding(
+                        get: { store.appLanguage },
+                        set: { store.appLanguage = $0 }
+                    )) {
+                        Text(L10n.languageSystem).tag(AppLanguage.system)
+                        Text(L10n.languageZh).tag(AppLanguage.zh)
+                        Text(L10n.languageEn).tag(AppLanguage.en)
+                    }
                 }
 
                 Section(L10n.sectionStorage) {

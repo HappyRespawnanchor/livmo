@@ -80,6 +80,7 @@ final class LivmoStore: ObservableObject {
     @AppStorage("compatMode") var compatMode: Bool = true
     @AppStorage("autoSaveToGallery") var autoSaveToGallery: Bool = true
     @AppStorage("themeMode") var themeModeRaw: String = ThemeMode.system.rawValue
+    @AppStorage("appLanguage") var appLanguageRaw: String = AppLanguage.system.rawValue
 
     @Published var activeTab: AppTab = .import
     @Published var galleryFilter: GalleryFilter = .all
@@ -110,6 +111,22 @@ final class LivmoStore: ObservableObject {
         set {
             themeModeRaw = newValue.rawValue
             objectWillChange.send()
+        }
+    }
+
+    var appLanguage: AppLanguage {
+        get { AppLanguage(rawValue: appLanguageRaw) ?? .system }
+        set {
+            appLanguageRaw = newValue.rawValue
+            objectWillChange.send()
+        }
+    }
+
+    var appLocale: Locale {
+        switch appLanguage {
+        case .system: return .autoupdatingCurrent
+        case .zh: return Locale(identifier: "zh-Hans")
+        case .en: return Locale(identifier: "en")
         }
     }
 

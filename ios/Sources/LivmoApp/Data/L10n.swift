@@ -1,8 +1,22 @@
 import Foundation
 
+enum AppLanguage: String, CaseIterable, Identifiable {
+    case system
+    case zh
+    case en
+    var id: String { rawValue }
+}
+
 enum L10n {
     static var isZh: Bool {
-        Locale.preferredLanguages.first?.hasPrefix("zh") == true
+        switch UserDefaults.standard.string(forKey: "appLanguage") {
+        case AppLanguage.zh.rawValue:
+            return true
+        case AppLanguage.en.rawValue:
+            return false
+        default:
+            return Locale.preferredLanguages.first?.hasPrefix("zh") == true
+        }
     }
 
     static func s(_ zh: String, _ en: String) -> String {
@@ -72,6 +86,10 @@ enum L10n {
     static var themeSystem: String { s("跟随系统", "System") }
     static var themeLight: String { s("浅色", "Light") }
     static var themeDark: String { s("深色", "Dark") }
+    static var languageTitle: String { s("应用语言", "Language") }
+    static var languageSystem: String { s("跟随系统", "System") }
+    static var languageZh: String { "简体中文" }
+    static var languageEn: String { "English" }
     static var sectionStorage: String { s("相册与存储", "Gallery & Storage") }
     static var rebuildIndex: String { s("重建相册扫描索引", "Rebuild Gallery Index") }
     static var rebuildIndexDesc: String { s("清空本地索引缓存并全量重新扫描相册", "Clear cached index and perform a full rescan") }

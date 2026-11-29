@@ -44,6 +44,7 @@ struct LivmoRootView: View {
         }
         .tint(Color("AccentColor"))
         .preferredColorScheme(store.preferredColorScheme)
+        .environment(\.locale, store.appLocale)
         .sheet(isPresented: $showSettings) {
             SettingsView()
                 .environmentObject(store)
@@ -129,7 +130,7 @@ struct ActiveSettingsStrip: View {
                 }
                 .padding(.horizontal, 14)
                 .padding(.vertical, 10)
-                .livmoGlassSurface(cornerRadius: 14)
+                .livmoGlassSurface(cornerRadius: 14, interactive: true)
             }
             .buttonStyle(.plain)
 
@@ -194,7 +195,7 @@ struct InspectorPaneView: View {
                             Label(L10n.shareOutput, systemImage: "square.and.arrow.up")
                                 .frame(maxWidth: .infinity)
                         }
-                        .buttonStyle(.borderedProminent)
+                        .livmoGlassButtonStyle(prominent: true)
                     }
                 }
                 .padding(20)
@@ -274,17 +275,90 @@ func formatByteCount(_ bytes: UInt64) -> String {
     return "\(bytes / 1024) KB"
 }
 
-extension View {
-    @ViewBuilder
-    func livmoGlassSurface(cornerRadius: CGFloat = 16) -> some View {
+struct LivmoGlassContainer<Content: View>: View {
+    let spacing: CGFloat
+    @ViewBuilder let content: () -> Content
+
+    init(spacing: CGFloat = 12, @ViewBuilder content: @escaping () -> Content) {
+        self.spacing = spacing
+        self.content = content
+    }
+
+    var body: some View {
         #if compiler(>=6.2)
         if #available(iOS 26.0, *) {
-            self.glassEffect(.regular, in: RoundedRectangle(cornerRadius: cornerRadius))
+            GlassEffectContainer(spacing: spacing) {
+                content()
+            }
+        } else {
+            content()
+        }
+        #else
+        content()
+        #endif
+    }
+}
+
+extension View {
+    @ViewBuilder
+    func livmoGlassSurface(cornerRadius: CGFloat = 16, interactive: Bool = false) -> some View {
+        #if compiler(>=6.2)
+        if #available(iOS 26.0, *) {
+            if interactive {
+                self.glassEffect(.regular.interactive(), in: .rect(cornerRadius: cornerRadius))
+            } else {
+                self.glassEffect(.regular, in: .rect(cornerRadius: cornerRadius))
+            }
         } else {
             self.background(.regularMaterial, in: RoundedRectangle(cornerRadius: cornerRadius))
         }
         #else
         self.background(.regularMaterial, in: RoundedRectangle(cornerRadius: cornerRadius))
+        #endif
+    }
+
+    @ViewBuilder
+    func livmoGlassPill(selected: Bool) -> some View {
+        #if compiler(>=6.2)
+        if #available(iOS 26.0, *) {
+            self.glassEffect(
+                selected ? .regular.tint(Color("AccentColor")).interactive() : .regular.interactive(),
+                in: .capsule
+            )
+        } else {
+            self.background(
+                selected ? Color("AccentColor") : Color(.secondarySystemGroupedBackground),
+                in: Capsule()
+            )
+        }
+        #else
+        self.background(
+            selected ? Color("AccentColor") : Color(.secondarySystemGroupedBackground),
+            in: Capsule()
+        )
+        #endif
+    }
+
+    @ViewBuilder
+    func livmoGlassButtonStyle(prominent: Bool = false) -> some View {
+        #if compiler(>=6.2)
+        if #available(iOS 26.0, *) {
+            if prominent {
+                self.buttonStyle(.glassProminent)
+            } else {
+                self.buttonStyle(.glass)
+            }
+        } else if prominent {
+            self.buttonStyle(.borderedProminent)
+        } else {
+            self.buttonStyle(.bordered)
+        }
+        #else
+        if prominent {
+            self.buttonStyle(.borderedProminent)
+        } else {
+            self.buttonStyle(.bordered)
+        }
         #endif
     }
 }

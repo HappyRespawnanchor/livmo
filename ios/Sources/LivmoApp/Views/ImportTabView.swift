@@ -20,29 +20,31 @@ struct ImportTabView: View {
             VStack(spacing: 12) {
                 ActiveSettingsStrip(onTap: onOpenSettings)
 
-                HStack(spacing: 10) {
-                    PhotosPicker(
-                        selection: $pickedItems,
-                        maxSelectionCount: 50,
-                        matching: .images,
-                        photoLibrary: .shared()
-                    ) {
-                        Label(L10n.pickPhotos, systemImage: "photo.on.rectangle")
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 6)
-                    }
-                    .buttonStyle(.bordered)
-                    .tint(Color("AccentColor"))
+                LivmoGlassContainer(spacing: 10) {
+                    HStack(spacing: 10) {
+                        PhotosPicker(
+                            selection: $pickedItems,
+                            maxSelectionCount: 50,
+                            matching: .images,
+                            photoLibrary: .shared()
+                        ) {
+                            Label(L10n.pickPhotos, systemImage: "photo.on.rectangle")
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 6)
+                        }
+                        .livmoGlassButtonStyle(prominent: false)
+                        .tint(Color("AccentColor"))
 
-                    Button {
-                        showFileImporter = true
-                    } label: {
-                        Label(L10n.pickFiles, systemImage: "folder")
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 6)
+                        Button {
+                            showFileImporter = true
+                        } label: {
+                            Label(L10n.pickFiles, systemImage: "folder")
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 6)
+                        }
+                        .livmoGlassButtonStyle(prominent: false)
+                        .tint(Color("AccentColor"))
                     }
-                    .buttonStyle(.bordered)
-                    .tint(Color("AccentColor"))
                 }
 
                 if store.importItems.isEmpty {
@@ -85,7 +87,7 @@ struct ImportTabView: View {
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 10)
                     }
-                    .buttonStyle(.borderedProminent)
+                    .livmoGlassButtonStyle(prominent: true)
                     .disabled(convertibleCount == 0 || store.isProcessing)
                 }
             }

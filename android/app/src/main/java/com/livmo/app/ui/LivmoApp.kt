@@ -93,6 +93,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -100,6 +101,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
@@ -110,6 +112,7 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.livmo.app.R
+import com.livmo.app.data.AppLanguage
 import com.livmo.app.data.OpenSourceLicenses
 import com.livmo.app.data.OpenSourceLibrary
 import com.livmo.app.data.ThemeMode
@@ -136,7 +139,7 @@ private enum class ScreenRoute {
 fun LivmoApp(vm: LivmoViewModel = viewModel()) {
     val state by vm.uiState.collectAsState()
     val context = LocalContext.current
-    var route by remember { mutableStateOf(ScreenRoute.Main) }
+    var route by rememberSaveable { mutableStateOf(ScreenRoute.Main) }
 
     BackHandler(enabled = route != ScreenRoute.Main) {
         route = if (route == ScreenRoute.Licenses) ScreenRoute.Settings else ScreenRoute.Main
@@ -155,6 +158,7 @@ fun LivmoApp(vm: LivmoViewModel = viewModel()) {
             onAutoSaveChanged = vm::setAutoSaveToGallery,
             onThemeModeChanged = vm::setThemeMode,
             onDynamicColorChanged = vm::setDynamicColor,
+            onLanguageChanged = vm::setAppLanguage,
             onRebuildGalleryIndex = {
                 vm.forceFullGalleryRescan()
                 route = ScreenRoute.Main
@@ -184,7 +188,7 @@ fun LivmoApp(vm: LivmoViewModel = viewModel()) {
         vm.importUris(uris)
     }
 
-    var showMobileInspector by remember { mutableStateOf(false) }
+    var showMobileInspector by rememberSaveable { mutableStateOf(false) }
 
     val openPhotoPicker = {
         photoPickerLauncher.launch(
@@ -219,7 +223,8 @@ fun LivmoApp(vm: LivmoViewModel = viewModel()) {
     }
 
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-        val isExpanded = maxWidth >= 600.dp
+        // Keep phone layout consistent across portrait/landscape; only true tablets (>=600dp short side) expand.
+        val isExpanded = minOf(maxWidth, maxHeight) >= 600.dp
         val isCompactHeight = maxHeight < 480.dp
 
         Scaffold(
@@ -1174,6 +1179,7 @@ private fun SettingsScreen(
     onAutoSaveChanged: (Boolean) -> Unit,
     onThemeModeChanged: (ThemeMode) -> Unit,
     onDynamicColorChanged: (Boolean) -> Unit,
+    onLanguageChanged: (AppLanguage) -> Unit,
     onRebuildGalleryIndex: () -> Unit,
     onClearCache: () -> Unit,
     onOpenLicenses: () -> Unit,
@@ -1291,6 +1297,33 @@ private fun SettingsScreen(
                                 subtitle = stringResource(R.string.settings_dynamic_color_desc),
                                 checked = state.dynamicColor,
                                 onCheckedChange = onDynamicColorChanged,
+                            )
+                        }
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+                        Text(
+                            text = stringResource(R.string.settings_language),
+                            style = MaterialTheme.typography.titleSmall
+                        )
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            FilterChip(
+                                selected = state.appLanguage == AppLanguage.System,
+                                onClick = { onLanguageChanged(AppLanguage.System) },
+                                label = { Text(stringResource(R.string.lang_system)) }
+                            )
+                            FilterChip(
+                                selected = state.appLanguage == AppLanguage.Zh,
+                                onClick = { onLanguageChanged(AppLanguage.Zh) },
+                                label = { Text(stringResource(R.string.lang_zh)) }
+                            )
+                            FilterChip(
+                                selected = state.appLanguage == AppLanguage.En,
+                                onClick = { onLanguageChanged(AppLanguage.En) },
+                                label = { Text(stringResource(R.string.lang_en)) }
                             )
                         }
                     }
@@ -1618,7 +1651,7 @@ private fun InspectorDetailPane(
         return
     }
 
-    val isZh = Locale.getDefault().language.startsWith("zh")
+    val isZh = LocalConfiguration.current.locales[0]?.language?.startsWith("zh") == true
 
     Column(
         modifier = modifier
@@ -1707,8 +1740,9 @@ private fun friendlyKindLabel(item: MediaTaskItem, isZh: Boolean): String {
     }
 }
 
+@Composable
 private fun kindSummary(item: MediaTaskItem): String {
-    val isZh = Locale.getDefault().language.startsWith("zh")
+    val isZh = LocalConfiguration.current.locales[0]?.language?.startsWith("zh") == true
     return when {
         item.isMotionPhoto -> if (isZh) "动态照片 · 可转为实况照片" else "Motion Photo · Ready to convert"
         item.isLivePhoto -> {

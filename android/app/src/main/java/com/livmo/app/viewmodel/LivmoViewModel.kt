@@ -8,6 +8,7 @@ import android.os.Build
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.livmo.app.data.AppLanguage
 import com.livmo.app.data.AppPreferences
 import com.livmo.app.data.ThemeMode
 import com.livmo.app.media.AndroidMediaTranscoder
@@ -95,6 +96,7 @@ data class LivmoUiState(
     val autoSaveToGallery: Boolean = true,
     val themeMode: ThemeMode = ThemeMode.System,
     val dynamicColor: Boolean = true,
+    val appLanguage: AppLanguage = AppLanguage.System,
     val cacheSizeBytes: Long = 0L,
     val settingsMessage: String? = null,
     val isProcessing: Boolean = false,
@@ -123,12 +125,17 @@ class LivmoViewModel(application: Application) : AndroidViewModel(application) {
             autoSaveToGallery = AppPreferences.isAutoSaveToGallery(application),
             themeMode = AppPreferences.getThemeMode(application),
             dynamicColor = AppPreferences.isDynamicColor(application),
+            appLanguage = AppPreferences.getAppLanguage(application),
         )
     )
     val uiState: StateFlow<LivmoUiState> = _uiState.asStateFlow()
 
     private val isZh: Boolean
-        get() = Locale.getDefault().language.startsWith("zh")
+        get() = when (_uiState.value.appLanguage) {
+            AppLanguage.System -> Locale.getDefault().language.startsWith("zh")
+            AppLanguage.Zh -> true
+            AppLanguage.En -> false
+        }
 
     private val workRoot: File by lazy {
         File(getApplication<Application>().cacheDir, "livmo_work").apply { mkdirs() }
@@ -210,6 +217,11 @@ class LivmoViewModel(application: Application) : AndroidViewModel(application) {
     fun setDynamicColor(enabled: Boolean) {
         AppPreferences.setDynamicColor(getApplication(), enabled)
         _uiState.update { it.copy(dynamicColor = enabled) }
+    }
+
+    fun setAppLanguage(language: AppLanguage) {
+        AppPreferences.setAppLanguage(getApplication(), language)
+        _uiState.update { it.copy(appLanguage = language) }
     }
 
     fun clearSettingsMessage() {

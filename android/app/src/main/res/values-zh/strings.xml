@@ -47,6 +47,10 @@
     <string name="theme_dark">深色</string>
     <string name="settings_dynamic_color">动态壁纸取色</string>
     <string name="settings_dynamic_color_desc">根据系统壁纸自动配色（Android 12+）</string>
+    <string name="settings_language">应用语言</string>
+    <string name="lang_system">跟随系统</string>
+    <string name="lang_zh">简体中文</string>
+    <string name="lang_en">English</string>
     <string name="settings_section_storage">相册与存储</string>
     <string name="settings_rebuild_index">重建相册扫描索引</string>
     <string name="settings_rebuild_index_desc">清空本地索引缓存并全量重新扫描相册</string>
