@@ -54,6 +54,7 @@ struct SettingsView: View {
                         Text(L10n.languageZh).tag(AppLanguage.zh)
                         Text(L10n.languageEn).tag(AppLanguage.en)
                     }
+                    .pickerStyle(.menu)
                 }
 
                 Section(L10n.sectionStorage) {

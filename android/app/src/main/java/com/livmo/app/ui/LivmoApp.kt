@@ -47,7 +47,9 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
+import androidx.compose.material.icons.rounded.ArrowDropDown
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Collections
 import androidx.compose.material.icons.rounded.DeleteOutline
@@ -69,6 +71,8 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.FilledTonalButton
@@ -1410,31 +1414,84 @@ private fun SettingsScreen(
                             )
                         }
                         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
-                        Text(
-                            text = stringResource(R.string.settings_language),
-                            style = MaterialTheme.typography.titleSmall
-                        )
+                        var languageMenuExpanded by remember { mutableStateOf(false) }
+                        val languageLabel = when (state.appLanguage) {
+                            AppLanguage.System -> stringResource(R.string.lang_system)
+                            AppLanguage.Zh -> stringResource(R.string.lang_zh)
+                            AppLanguage.En -> stringResource(R.string.lang_en)
+                        }
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                .clip(MaterialTheme.shapes.medium)
+                                .clickable { languageMenuExpanded = true }
+                                .padding(vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
                         ) {
-                            FilterChip(
-                                selected = state.appLanguage == AppLanguage.System,
-                                onClick = { onLanguageChanged(AppLanguage.System) },
-                                label = { Text(stringResource(R.string.lang_system)) }
+                            Text(
+                                text = stringResource(R.string.settings_language),
+                                style = MaterialTheme.typography.titleSmall
                             )
-                            FilterChip(
-                                selected = state.appLanguage == AppLanguage.Zh,
-                                onClick = { onLanguageChanged(AppLanguage.Zh) },
-                                label = { Text(stringResource(R.string.lang_zh)) }
-                            )
-                            FilterChip(
-                                selected = state.appLanguage == AppLanguage.En,
-                                onClick = { onLanguageChanged(AppLanguage.En) },
-                                label = { Text(stringResource(R.string.lang_en)) }
-                            )
+                            Box {
+                                Surface(
+                                    shape = MaterialTheme.shapes.medium,
+                                    color = MaterialTheme.colorScheme.surfaceContainerHighest
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        Text(
+                                            text = languageLabel,
+                                            style = MaterialTheme.typography.labelLarge,
+                                            color = MaterialTheme.colorScheme.onSurface
+                                        )
+                                        Icon(
+                                            imageVector = Icons.Rounded.ArrowDropDown,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.size(20.dp)
+                                        )
+                                    }
+                                }
+                                DropdownMenu(
+                                    expanded = languageMenuExpanded,
+                                    onDismissRequest = { languageMenuExpanded = false }
+                                ) {
+                                    listOf(
+                                        AppLanguage.System to R.string.lang_system,
+                                        AppLanguage.Zh to R.string.lang_zh,
+                                        AppLanguage.En to R.string.lang_en,
+                                    ).forEach { (lang, labelRes) ->
+                                        val selected = state.appLanguage == lang
+                                        DropdownMenuItem(
+                                            text = {
+                                                Text(
+                                                    text = stringResource(labelRes),
+                                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal
+                                                )
+                                            },
+                                            trailingIcon = if (selected) {
+                                                {
+                                                    Icon(
+                                                        imageVector = Icons.Rounded.Check,
+                                                        contentDescription = null,
+                                                        tint = MaterialTheme.colorScheme.primary
+                                                    )
+                                                }
+                                            } else {
+                                                null
+                                            },
+                                            onClick = {
+                                                languageMenuExpanded = false
+                                                onLanguageChanged(lang)
+                                            }
+                                        )
+                                    }
+                                }
+                            }
                         }
                     }
                 }
