@@ -58,6 +58,8 @@
 	<string>Livmo saves converted Motion Photos and Live Photos directly to your Photos library.</string>
 	<key>NSPhotoLibraryUsageDescription</key>
 	<string>Allow Livmo to scan your Photos library for Motion Photos and Live Photos to convert.</string>
+	<key>PHPhotoLibraryPreventAutomaticLimitedAccessAlert</key>
+	<true/>
 	<key>UILaunchScreen</key>
 	<dict/>
 	<key>UIRequiredDeviceCapabilities</key>

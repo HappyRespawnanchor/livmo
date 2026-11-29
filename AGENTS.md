@@ -101,7 +101,7 @@ cargo test --workspace --offline
    - **Permissions**:
      - Android: Always allow re-tapping the main "Allow & Scan Gallery" button; show "Open App Settings" only as a secondary button after denial, and sync in `MainActivity.onResume()`.
      - iOS: `.denied`/`.restricted` cannot re-prompt in-app — open `UIApplication.openSettingsURLString` and auto-refresh on `scenePhase == .active`.
-   - **Limited Access** (`PHAuthorizationStatus.limited` / `READ_MEDIA_VISUAL_USER_SELECTED`): Display an independent "Limited photo access + Add Photos" banner above the filter chips (plus inside empty states), never cramped inside the filter chip row.
+   - **Limited Access** (`PHAuthorizationStatus.limited` / `READ_MEDIA_VISUAL_USER_SELECTED`): Display an independent "Limited photo access + Add Photos" banner above the filter chips (plus inside empty states), never cramped inside the filter chip row. Keep `PHPhotoLibraryPreventAutomaticLimitedAccessAlert = true` in `ios/Info.plist` so iOS does not nag users with automatic limited-access prompts on launch.
    - **Batch Selection & Tips**: Both Android and iOS Galleries support per-filter **Select All / Deselect All**, **long-press drag-to-select**, and show a clear user note explaining that seeing converted/unconverted files as still images in the opposite OS's stock gallery is normal.
 5. **Share Sheet & iOS Shortcuts**:
    - Android: `MainActivity` (`launchMode="singleTask"`) handles `ACTION_SEND` / `ACTION_SEND_MULTIPLE`.
