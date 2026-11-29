@@ -378,10 +378,35 @@ final class LivmoStore: ObservableObject {
             var pending: [MediaTaskItem] = []
 
             for pickerItem in items {
-                // If user allowed gallery access and item is linked to a PHAsset, grab both photo + paired MOV cleanly.
+                // 1) If user allowed gallery access and item is linked to a PHAsset, grab original photo + paired MOV.
                 if hasGalleryPermission,
                    let assetId = pickerItem.itemIdentifier,
                    let (imgURL, vidURL) = try? await PhotosGalleryService.exportAssetFiles(localIdentifier: assetId, workingDir: batchDir),
+                   let report = try? inspectFile(path: imgURL.path),
+                   (report.kind == .motionPhoto || vidURL != nil)
+                {
+                    pending.append(
+                        MediaTaskItem(
+                            id: UUID().uuidString,
+                            assetIdentifier: nil,
+                            inputURL: imgURL,
+                            displayName: imgURL.lastPathComponent,
+                            kind: report.kind,
+                            imageFormat: report.imageFormat,
+                            fileSize: report.fileSize,
+                            assetId: report.assetId,
+                            videoLength: report.videoLength,
+                            presentationTimestampUs: report.presentationTimestampUs,
+                            pairedVideoURL: vidURL,
+                            status: .ready
+                        )
+                    )
+                    continue
+                }
+
+                // 2) Even WITHOUT gallery permission, PhotosPicker can transfer PHLivePhoto directly (image + paired MOV).
+                if let livePhoto = try? await pickerItem.loadTransferable(type: PHLivePhoto.self),
+                   let (imgURL, vidURL) = try? await PhotosGalleryService.exportLivePhotoFiles(livePhoto, workingDir: batchDir),
                    let report = try? inspectFile(path: imgURL.path),
                    (report.kind == .motionPhoto || vidURL != nil)
                 {

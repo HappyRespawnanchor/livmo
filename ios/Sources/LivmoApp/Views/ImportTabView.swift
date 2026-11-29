@@ -247,6 +247,7 @@ private struct ModernPhotosPickerButton: View {
             selection: $pickedItems,
             maxSelectionCount: 50,
             matching: .images,
+            preferredItemEncoding: .current,
             photoLibrary: .shared()
         ) {
             Label(L10n.pickPhotos, systemImage: "photo.on.rectangle")
@@ -300,11 +301,28 @@ private struct LegacyPhotosPickerSheet: UIViewControllerRepresentable {
             try? FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
 
             let group = DispatchGroup()
-            var urls: [URL] = []
-            let lock = NSLock()
+            let collector = PickedURLCollector()
 
             for result in results {
                 let provider = result.itemProvider
+                if provider.canLoadObject(ofClass: PHLivePhoto.self) {
+                    group.enter()
+                    provider.loadObject(ofClass: PHLivePhoto.self) { obj, _ in
+                        guard let livePhoto = obj as? PHLivePhoto else {
+                            group.leave()
+                            return
+                        }
+                        Task {
+                            if let (imgURL, vidURL) = try? await PhotosGalleryService.exportLivePhotoFiles(livePhoto, workingDir: tmpDir) {
+                                collector.append(imgURL)
+                                if let vidURL { collector.append(vidURL) }
+                            }
+                            group.leave()
+                        }
+                    }
+                    continue
+                }
+
                 guard provider.hasItemConformingToTypeIdentifier(UTType.image.identifier) else { continue }
                 group.enter()
                 provider.loadFileRepresentation(forTypeIdentifier: UTType.image.identifier) { srcURL, _ in
@@ -312,18 +330,34 @@ private struct LegacyPhotosPickerSheet: UIViewControllerRepresentable {
                     guard let srcURL else { return }
                     let dest = tmpDir.appendingPathComponent(srcURL.lastPathComponent)
                     if (try? FileManager.default.copyItem(at: srcURL, to: dest)) != nil {
-                        lock.lock()
-                        urls.append(dest)
-                        lock.unlock()
+                        collector.append(dest)
                     }
                 }
             }
 
             group.notify(queue: .main) {
-                if !urls.isEmpty {
-                    self.onPicked(urls)
+                let collected = collector.snapshot()
+                if !collected.isEmpty {
+                    self.onPicked(collected)
                 }
             }
         }
+    }
+}
+
+private final class PickedURLCollector: @unchecked Sendable {
+    private let lock = NSLock()
+    private var urls: [URL] = []
+
+    func append(_ url: URL) {
+        lock.lock()
+        urls.append(url)
+        lock.unlock()
+    }
+
+    func snapshot() -> [URL] {
+        lock.lock()
+        defer { lock.unlock() }
+        return urls
     }
 }

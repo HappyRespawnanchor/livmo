@@ -116,6 +116,15 @@ enum PhotosGalleryService {
         }
 
         let resources = PHAssetResource.assetResources(for: asset)
+        return try await exportResources(resources, workingDir: workingDir)
+    }
+
+    static func exportLivePhotoFiles(_ livePhoto: PHLivePhoto, workingDir: URL) async throws -> (URL, URL?) {
+        let resources = PHAssetResource.assetResources(for: livePhoto)
+        return try await exportResources(resources, workingDir: workingDir)
+    }
+
+    private static func exportResources(_ resources: [PHAssetResource], workingDir: URL) async throws -> (URL, URL?) {
         guard let photoResource = preferredPhotoResource(from: resources) else {
             throw NSError(
                 domain: "LivmoPhotos",
@@ -124,8 +133,8 @@ enum PhotosGalleryService {
             )
         }
 
-        let photoName = sanitizeFilename(photoResource.originalFilename, fallback: "photo.jpg")
-        let photoURL = workingDir.appendingPathComponent(photoName)
+        let rawPhotoName = sanitizeFilename(photoResource.originalFilename, fallback: "photo.jpg")
+        let photoURL = uniqueURL(in: workingDir, filename: rawPhotoName)
         try? FileManager.default.removeItem(at: photoURL)
         try await writeAssetResource(photoResource, to: photoURL)
 
@@ -143,6 +152,17 @@ enum PhotosGalleryService {
         }
 
         return (photoURL, videoURL)
+    }
+
+    private static func uniqueURL(in dir: URL, filename: String) -> URL {
+        var dest = dir.appendingPathComponent(filename)
+        if FileManager.default.fileExists(atPath: dest.path) {
+            let stem = dest.deletingPathExtension().lastPathComponent
+            let ext = dest.pathExtension
+            let suffix = String(UUID().uuidString.prefix(5))
+            dest = dir.appendingPathComponent(ext.isEmpty ? "\(stem)_\(suffix)" : "\(stem)_\(suffix).\(ext)")
+        }
+        return dest
     }
 
     static func scanIncremental(
