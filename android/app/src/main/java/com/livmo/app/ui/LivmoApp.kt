@@ -133,6 +133,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.livmo.app.BuildConfig
 import com.livmo.app.R
 import com.livmo.app.data.AppLanguage
 import com.livmo.app.data.OpenSourceLicenses
@@ -147,6 +148,7 @@ import com.livmo.app.viewmodel.TaskStatus
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import uniffi.livmo_ffi.FfiMediaKind
+import uniffi.livmo_ffi.coreVersion
 import java.io.File
 import java.util.Locale
 
@@ -1797,8 +1799,13 @@ private fun SettingsScreen(
                                     style = MaterialTheme.typography.titleMedium,
                                     fontWeight = FontWeight.Bold
                                 )
+                                val rustCoreVer = remember { runCatching { coreVersion() }.getOrDefault("0.1.0") }
                                 Text(
-                                    text = stringResource(R.string.settings_version_format, "0.1.0"),
+                                    text = stringResource(
+                                        R.string.settings_version_format,
+                                        BuildConfig.VERSION_NAME,
+                                        rustCoreVer
+                                    ),
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )

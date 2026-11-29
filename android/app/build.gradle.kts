@@ -12,6 +12,7 @@ android {
         applicationId = "com.livmo.app"
         minSdk = 29
         targetSdk = 37
+        // Independent Android shell version (decoupled from Rust core Cargo.toml version)
         versionCode = 1
         versionName = "0.1.0"
     }
@@ -56,6 +57,7 @@ android {
 
     buildFeatures {
         compose = true
+        buildConfig = true
     }
 
     packaging {

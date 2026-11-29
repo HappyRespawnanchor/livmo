@@ -289,6 +289,12 @@ RustBuffer uniffi_livmo_ffi_fn_func_convert_live_to_motion(RustBuffer image_path
 RustBuffer uniffi_livmo_ffi_fn_func_convert_motion_to_live(RustBuffer input_path, RustBuffer output_dir, int8_t overwrite, RustBuffer asset_id, RustBuffer mode, RustBuffer transcoder, RustCallStatus *_Nonnull out_status
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_LIVMO_FFI_FN_FUNC_CORE_VERSION
+#define UNIFFI_FFIDEF_UNIFFI_LIVMO_FFI_FN_FUNC_CORE_VERSION
+RustBuffer uniffi_livmo_ffi_fn_func_core_version(RustCallStatus *_Nonnull out_status
+    
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_LIVMO_FFI_FN_FUNC_FIND_LIVE_PHOTO_PAIR
 #define UNIFFI_FFIDEF_UNIFFI_LIVMO_FFI_FN_FUNC_FIND_LIVE_PHOTO_PAIR
 RustBuffer uniffi_livmo_ffi_fn_func_find_live_photo_pair(RustBuffer image_path, RustCallStatus *_Nonnull out_status
@@ -588,6 +594,12 @@ uint16_t uniffi_livmo_ffi_checksum_func_convert_live_to_motion(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_LIVMO_FFI_CHECKSUM_FUNC_CONVERT_MOTION_TO_LIVE
 #define UNIFFI_FFIDEF_UNIFFI_LIVMO_FFI_CHECKSUM_FUNC_CONVERT_MOTION_TO_LIVE
 uint16_t uniffi_livmo_ffi_checksum_func_convert_motion_to_live(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_LIVMO_FFI_CHECKSUM_FUNC_CORE_VERSION
+#define UNIFFI_FFIDEF_UNIFFI_LIVMO_FFI_CHECKSUM_FUNC_CORE_VERSION
+uint16_t uniffi_livmo_ffi_checksum_func_core_version(void
     
 );
 #endif

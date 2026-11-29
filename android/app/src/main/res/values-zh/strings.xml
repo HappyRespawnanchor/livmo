@@ -63,7 +63,7 @@
     <string name="settings_clear_cache">清理临时缓存</string>
     <string name="settings_clear_cache_desc">当前占用约 %1$s（可安全释放）</string>
     <string name="settings_section_about">关于与许可</string>
-    <string name="settings_version_format">版本 %1$s · 纯 Rust 无损封装引擎</string>
+    <string name="settings_version_format">Android 壳 v%1$s · Rust 核心库 v%2$s</string>
     <string name="settings_license_mit">基于 MIT 许可发布的自由与开源软件</string>
     <string name="settings_open_source_licenses">自由与开源软件使用许可</string>
     <string name="settings_open_source_licenses_desc">查看依赖的第三方开源软件与版权声明</string>

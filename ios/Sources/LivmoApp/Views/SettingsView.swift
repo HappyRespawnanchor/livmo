@@ -1,4 +1,7 @@
 import SwiftUI
+#if canImport(LivmoFFI)
+import LivmoFFI
+#endif
 
 struct SettingsView: View {
     @EnvironmentObject private var store: LivmoStore
@@ -114,7 +117,7 @@ struct SettingsView: View {
                         VStack(alignment: .leading, spacing: 2) {
                             Text(L10n.appName)
                                 .font(.headline)
-                            Text(L10n.versionEngine)
+                            Text(L10n.versionEngine(appVersion: Self.iosAppVersion, coreVersion: Self.rustCoreVersion))
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                             Text(L10n.licenseMit)
@@ -146,5 +149,17 @@ struct SettingsView: View {
             .tint(Color("AccentColor"))
             .onAppear { store.refreshCacheSize() }
         }
+    }
+
+    private static var iosAppVersion: String {
+        (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "0.1.0"
+    }
+
+    private static var rustCoreVersion: String {
+        #if canImport(LivmoFFI)
+        return coreVersion()
+        #else
+        return "0.1.0"
+        #endif
     }
 }

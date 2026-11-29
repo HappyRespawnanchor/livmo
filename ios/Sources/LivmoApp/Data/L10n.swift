@@ -112,7 +112,9 @@ enum L10n {
     static var rebuildIndexDesc: String { s("清空本地索引缓存并全量重新扫描相册", "Clear cached index and perform a full rescan") }
     static var clearCache: String { s("清理临时缓存", "Clear Temporary Cache") }
     static var sectionAbout: String { s("关于与许可", "About & Licenses") }
-    static var versionEngine: String { s("版本 0.1.0 · 纯 Rust 无损封装引擎", "Version 0.1.0 · Pure Rust Remuxer") }
+    static func versionEngine(appVersion: String, coreVersion: String) -> String {
+        s("iOS 壳 v\(appVersion) · Rust 核心库 v\(coreVersion)", "iOS App v\(appVersion) · Rust Core v\(coreVersion)")
+    }
     static var licenseMit: String { s("基于 MIT 许可发布的自由与开源软件", "Released under the MIT License (Free & Open Source Software)") }
     static var openSourceLicenses: String { s("自由与开源软件使用许可", "Open Source Licenses") }
     static var openSourceLicensesDesc: String {

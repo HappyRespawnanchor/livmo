@@ -199,4 +199,17 @@ cd ios && xtool dev build --configuration release --ipa
 
 ## 开源许可
 
+## 独立版本体系与发版规范
+
+Livmo 将 **Rust 核心引擎** 与 **Android / iOS 客户端壳** 的版本号解耦管理，支持只更新壳或只更新核心库：
+
+| 组件 | 版本定义位置 | 独立发版 Tag |
+|---|---|---|
+| **Rust 核心库 & CLI** | `Cargo.toml`（`workspace.package.version`） | `core-v*`（仅发布 CLI） |
+| **Android 客户端壳** | `android/app/build.gradle.kts`（`versionName` / `versionCode`） | `android-v*`（仅发布 Android APK） |
+| **iOS 客户端壳** | `ios/project.yml`（`MARKETING_VERSION` / `CURRENT_PROJECT_VERSION`） | `ios-v*`（仅发布 iOS IPA） |
+| **全平台联合发版** | — | `v*`（CLI + Android + iOS） |
+
+Android 与 iOS 客户端的 **设置 → 关于** 页面会分别动态读取并显示各自的壳版本以及内嵌 Rust 核心库的实际版本号（通过 UniFFI `coreVersion()` 获取）。
+
 本项目基于 [MIT License](LICENSE) 开源发布。

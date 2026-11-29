@@ -200,4 +200,17 @@ cd ios && xtool dev build --configuration release --ipa
 
 ## License
 
+## Versioning & Independent Releases
+
+Livmo versions the **Rust core engine** and each **mobile shell** independently so UI shells or the core remuxer can evolve on their own cadence:
+
+| Component | Version Source | Release Tag Pattern |
+|---|---|---|
+| **Rust Core & CLI** | `Cargo.toml` (`workspace.package.version`) | `core-v*` (CLI binaries only) |
+| **Android Shell** | `android/app/build.gradle.kts` (`versionName` / `versionCode`) | `android-v*` (Android APK only) |
+| **iOS Shell** | `ios/project.yml` (`MARKETING_VERSION` / `CURRENT_PROJECT_VERSION`) | `ios-v*` (iOS IPA only) |
+| **All Platforms** | — | `v*` (CLI + Android + iOS) |
+
+Both mobile apps dynamically display **their own shell version alongside the embedded Rust core version** (via `coreVersion()` over UniFFI) in **Settings → About**.
+
 Released under the [MIT License](LICENSE).

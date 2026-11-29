@@ -63,7 +63,7 @@
     <string name="settings_clear_cache">Clear Temporary Cache</string>
     <string name="settings_clear_cache_desc">Cached work &amp; index files: %1$s</string>
     <string name="settings_section_about">About &amp; Licenses</string>
-    <string name="settings_version_format">Version %1$s · Pure Rust Remuxer</string>
+    <string name="settings_version_format">Android App v%1$s · Rust Core v%2$s</string>
     <string name="settings_license_mit">Released under the MIT License (Free &amp; Open Source Software)</string>
     <string name="settings_open_source_licenses">Open Source Licenses</string>
     <string name="settings_open_source_licenses_desc">Third-party free &amp; open source software notices</string>
