@@ -14,10 +14,18 @@ enum class AppLanguage {
     En,
 }
 
+enum class TargetFormat {
+    Auto,
+    LivePhoto,
+    MotionPhoto,
+    HuaweiLive,
+}
+
 object AppPreferences {
     private const val PREFS_NAME = "livmo_prefs"
     private const val KEY_COMPAT_MODE = "compat_mode"
     private const val KEY_AUTO_SAVE = "auto_save_gallery"
+    private const val KEY_TARGET_FORMAT = "target_format"
     private const val KEY_THEME_MODE = "theme_mode"
     private const val KEY_DYNAMIC_COLOR = "dynamic_color"
     private const val KEY_APP_LANGUAGE = "app_language"
@@ -64,5 +72,15 @@ object AppPreferences {
 
     fun setAppLanguage(context: Context, language: AppLanguage) {
         prefs(context).edit().putString(KEY_APP_LANGUAGE, language.name).apply()
+    }
+
+    fun getTargetFormat(context: Context): TargetFormat {
+        val raw = prefs(context).getString(KEY_TARGET_FORMAT, TargetFormat.Auto.name)
+        return runCatching { TargetFormat.valueOf(raw ?: TargetFormat.Auto.name) }
+            .getOrDefault(TargetFormat.Auto)
+    }
+
+    fun setTargetFormat(context: Context, format: TargetFormat) {
+        prefs(context).edit().putString(KEY_TARGET_FORMAT, format.name).apply()
     }
 }

@@ -14,6 +14,7 @@ use transcode::FfmpegTranscoder;
 use livmo_core::{
     ConvertMode, ConvertOptions, InspectReport, MediaKind, find_live_photo_video_pair,
     inspect_path, live_to_motion_with_transcoder, motion_to_live_with_transcoder,
+    to_huawei_live_with_transcoder,
 };
 
 #[derive(Parser)]
@@ -98,6 +99,30 @@ enum Commands {
     #[command(aliases = ["motion", "tomotion", "lp2mp"])]
     ToMotion {
         /// Input Live Photo image files or directories
+        #[arg(required = true)]
+        inputs: Vec<PathBuf>,
+
+        /// Explicit paired .mov video path (single-file conversion)
+        #[arg(long)]
+        video: Option<PathBuf>,
+
+        /// Output directory (defaults to each input file's directory)
+        #[arg(short, long)]
+        output: Option<PathBuf>,
+
+        /// Overwrite existing output files
+        #[arg(short = 'y', long = "overwrite")]
+        overwrite: bool,
+
+        /// Compatibility mode: transcode HEIC->JPEG & LPCM->AAC via ffmpeg when needed (video copied bit-exact)
+        #[arg(short = 'c', long = "compat")]
+        compat: bool,
+    },
+
+    /// Convert Apple Live Photo pair(s) or Google/Samsung Motion Photo(s) to Huawei/HarmonyOS Live Photo (.jpg)
+    #[command(aliases = ["huawei", "harmony", "tohuawei", "to-harmony"])]
+    ToHuawei {
+        /// Input Live Photo or Motion Photo files or directories
         #[arg(required = true)]
         inputs: Vec<PathBuf>,
 
@@ -322,6 +347,59 @@ fn run(cli: Cli, lang: Lang) -> Result<bool, String> {
                 .collect();
 
             Ok(report_batch("to-motion", &outcomes, quiet, lang))
+        }
+
+        Some(Commands::ToHuawei {
+            inputs,
+            video,
+            output,
+            overwrite,
+            compat,
+        }) => {
+            let files = collect_files(&inputs);
+            if files.is_empty() {
+                return Err(i18n::msg_no_input_files_found(lang).into());
+            }
+            if video.is_some() && files.len() > 1 {
+                return Err(i18n::msg_video_single_only(lang).into());
+            }
+
+            let opts = ConvertOptions {
+                overwrite,
+                asset_id: None,
+                mode: if compat {
+                    ConvertMode::Compat
+                } else {
+                    ConvertMode::Lossless
+                },
+            };
+            let transcoder = FfmpegTranscoder { lang };
+
+            let outcomes: Vec<(PathBuf, Result<String, String>)> = files
+                .par_iter()
+                .map(|input| {
+                    let out_dir = resolve_output_dir(input, output.as_deref());
+                    let res = to_huawei_live_with_transcoder(
+                        input,
+                        video.as_deref(),
+                        &out_dir,
+                        &opts,
+                        if compat { Some(&transcoder) } else { None },
+                    )
+                    .map(|o| {
+                        format!(
+                            "{} -> {} (huawei_live, video={} bytes)",
+                            input.display(),
+                            o.output_path.display(),
+                            o.video_size
+                        )
+                    })
+                    .map_err(|e| e.to_string());
+                    (input.clone(), res)
+                })
+                .collect();
+
+            Ok(report_batch("to-huawei", &outcomes, quiet, lang))
         }
 
         Some(Commands::Convert {

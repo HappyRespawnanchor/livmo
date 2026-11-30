@@ -24,12 +24,13 @@ impl MediaKind {
     }
 }
 
-/// Google Motion Photo metadata flavor.
+/// Motion Photo / embedded-video photo metadata flavor.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MotionPhotoVersion {
     V1,
     LegacyMicroVideo,
     SamsungMotionPhotoData,
+    HuaweiLive,
     TrailingMp4Fallback,
 }
 
@@ -39,6 +40,7 @@ impl MotionPhotoVersion {
             Self::V1 => "v1",
             Self::LegacyMicroVideo => "legacy_micro_video",
             Self::SamsungMotionPhotoData => "samsung_motion_photo_data",
+            Self::HuaweiLive => "huawei_live",
             Self::TrailingMp4Fallback => "trailing_mp4_fallback",
         }
     }

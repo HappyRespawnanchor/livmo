@@ -10,6 +10,7 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.livmo.app.data.AppLanguage
 import com.livmo.app.data.AppPreferences
+import com.livmo.app.data.TargetFormat
 import com.livmo.app.data.ThemeMode
 import com.livmo.app.media.AndroidMediaTranscoder
 import com.livmo.app.media.GalleryIndexCache
@@ -31,6 +32,7 @@ import uniffi.livmo_ffi.FfiInspectReport
 import uniffi.livmo_ffi.FfiMediaKind
 import uniffi.livmo_ffi.convertLiveToMotion
 import uniffi.livmo_ffi.convertMotionToLive
+import uniffi.livmo_ffi.convertToHuaweiLive
 import uniffi.livmo_ffi.findLivePhotoPair
 import uniffi.livmo_ffi.inspectFile
 import java.io.File
@@ -78,6 +80,9 @@ data class MediaTaskItem(
     val isMotionPhoto: Boolean
         get() = report.kind == FfiMediaKind.MOTION_PHOTO
 
+    val isHuaweiLive: Boolean
+        get() = report.kind == FfiMediaKind.MOTION_PHOTO && report.motionVersion == "huawei_live"
+
     val isLivePhoto: Boolean
         get() = (report.kind == FfiMediaKind.LIVE_PHOTO_IMAGE || report.kind == FfiMediaKind.STILL_IMAGE) &&
             (pairedVideoPath != null || pairedVideoUri != null)
@@ -97,6 +102,7 @@ data class LivmoUiState(
     val selectedItemId: String? = null,
     val compatMode: Boolean = true,
     val autoSaveToGallery: Boolean = true,
+    val targetFormat: TargetFormat = TargetFormat.Auto,
     val themeMode: ThemeMode = ThemeMode.System,
     val dynamicColor: Boolean = false,
     val appLanguage: AppLanguage = AppLanguage.System,
@@ -129,6 +135,7 @@ class LivmoViewModel(application: Application) : AndroidViewModel(application) {
             isPartialGalleryPermission = isPartialGalleryPermission(application),
             compatMode = AppPreferences.isCompatMode(application),
             autoSaveToGallery = AppPreferences.isAutoSaveToGallery(application),
+            targetFormat = AppPreferences.getTargetFormat(application),
             themeMode = AppPreferences.getThemeMode(application),
             dynamicColor = AppPreferences.isDynamicColor(application),
             appLanguage = AppPreferences.getAppLanguage(application),
@@ -197,6 +204,11 @@ class LivmoViewModel(application: Application) : AndroidViewModel(application) {
 
     fun setGalleryFilter(filter: GalleryFilter) {
         _uiState.update { it.copy(galleryFilter = filter) }
+    }
+
+    fun setTargetFormat(format: TargetFormat) {
+        AppPreferences.setTargetFormat(getApplication(), format)
+        _uiState.update { it.copy(targetFormat = format) }
     }
 
     fun selectItem(id: String) {
@@ -689,41 +701,74 @@ class LivmoViewModel(application: Application) : AndroidViewModel(application) {
                             GalleryStorage.importUriToCache(ctx, uri, convertTempDir).absolutePath
                         }
 
-                        if (item.report.kind == FfiMediaKind.MOTION_PHOTO) {
-                            val res = convertMotionToLive(
-                                inputPath = resolvedInputPath,
-                                outputDir = outDir.absolutePath,
-                                overwrite = true,
-                                assetId = null,
-                                mode = mode,
-                                transcoder = tc,
-                            )
-                            outputPaths += listOf(res.imagePath, res.videoPath)
-                            if (saveGallery) {
-                                savedUris += GalleryStorage.saveImageToGallery(ctx, File(res.imagePath))
-                                savedUris += GalleryStorage.saveVideoToGallery(ctx, File(res.videoPath))
+                        val targetFormat = _uiState.value.targetFormat
+                        val resolvedTarget = when (targetFormat) {
+                            TargetFormat.Auto -> if (item.report.kind == FfiMediaKind.MOTION_PHOTO) {
+                                TargetFormat.LivePhoto
+                            } else {
+                                TargetFormat.MotionPhoto
                             }
-                            infoMsg = if (isZh) "已转为实况照片（照片 + 视频）" else "Converted to Live Photo (photo + video)"
-                        } else {
-                            val resolvedVideoPath = when {
-                                item.pairedVideoPath != null && File(item.pairedVideoPath).canRead() -> item.pairedVideoPath
-                                item.pairedVideoUri != null ->
-                                    GalleryStorage.importUriToCache(ctx, item.pairedVideoUri, convertTempDir).absolutePath
-                                else -> item.pairedVideoPath
+                            else -> targetFormat
+                        }
+
+                        val resolvedVideoPath = when {
+                            item.pairedVideoPath != null && File(item.pairedVideoPath).canRead() -> item.pairedVideoPath
+                            item.pairedVideoUri != null ->
+                                GalleryStorage.importUriToCache(ctx, item.pairedVideoUri, convertTempDir).absolutePath
+                            else -> item.pairedVideoPath
+                        }
+
+                        when (resolvedTarget) {
+                            TargetFormat.LivePhoto -> {
+                                if (item.report.kind != FfiMediaKind.MOTION_PHOTO) {
+                                    error(if (isZh) "当前文件已是苹果实况照片" else "Already an Apple Live Photo")
+                                }
+                                val res = convertMotionToLive(
+                                    inputPath = resolvedInputPath,
+                                    outputDir = outDir.absolutePath,
+                                    overwrite = true,
+                                    assetId = null,
+                                    mode = mode,
+                                    transcoder = tc,
+                                )
+                                outputPaths += listOf(res.imagePath, res.videoPath)
+                                if (saveGallery) {
+                                    savedUris += GalleryStorage.saveImageToGallery(ctx, File(res.imagePath))
+                                    savedUris += GalleryStorage.saveVideoToGallery(ctx, File(res.videoPath))
+                                }
+                                infoMsg = if (isZh) "已转为实况照片（照片 + 视频）" else "Converted to Live Photo (photo + video)"
                             }
-                            val res = convertLiveToMotion(
-                                imagePath = resolvedInputPath,
-                                videoPath = resolvedVideoPath,
-                                outputDir = outDir.absolutePath,
-                                overwrite = true,
-                                mode = mode,
-                                transcoder = tc,
-                            )
-                            outputPaths += res.outputPath
-                            if (saveGallery) {
-                                savedUris += GalleryStorage.saveImageToGallery(ctx, File(res.outputPath))
+                            TargetFormat.MotionPhoto -> {
+                                val res = convertLiveToMotion(
+                                    imagePath = resolvedInputPath,
+                                    videoPath = resolvedVideoPath,
+                                    outputDir = outDir.absolutePath,
+                                    overwrite = true,
+                                    mode = mode,
+                                    transcoder = tc,
+                                )
+                                outputPaths += res.outputPath
+                                if (saveGallery) {
+                                    savedUris += GalleryStorage.saveImageToGallery(ctx, File(res.outputPath))
+                                }
+                                infoMsg = if (isZh) "已转为谷歌动态照片" else "Converted to Google Motion Photo"
                             }
-                            infoMsg = if (isZh) "已转为安卓动态照片" else "Converted to Motion Photo"
+                            TargetFormat.HuaweiLive -> {
+                                val res = convertToHuaweiLive(
+                                    imagePath = resolvedInputPath,
+                                    videoPath = resolvedVideoPath,
+                                    outputDir = outDir.absolutePath,
+                                    overwrite = true,
+                                    mode = mode,
+                                    transcoder = tc,
+                                )
+                                outputPaths += res.outputPath
+                                if (saveGallery) {
+                                    savedUris += GalleryStorage.saveImageToGallery(ctx, File(res.outputPath))
+                                }
+                                infoMsg = if (isZh) "已转为华为/鸿蒙动态照片" else "Converted to Huawei/HarmonyOS Live Photo"
+                            }
+                            TargetFormat.Auto -> error("Unreachable")
                         }
 
                         okCount++

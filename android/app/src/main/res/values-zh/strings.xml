@@ -78,4 +78,9 @@
     <string name="active_mode_lossless">无损原样</string>
     <string name="active_save_on">自动存相册</string>
     <string name="active_save_off">仅应用内输出</string>
+    <string name="target_format_title">输出目标格式</string>
+    <string name="target_format_auto">智能默认</string>
+    <string name="target_format_live">苹果实况</string>
+    <string name="target_format_motion">谷歌动态</string>
+    <string name="target_format_huawei">华为/鸿蒙</string>
 </resources>

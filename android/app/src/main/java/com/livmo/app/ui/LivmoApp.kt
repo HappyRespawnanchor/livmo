@@ -48,6 +48,7 @@ import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
@@ -143,6 +144,7 @@ import com.livmo.app.R
 import com.livmo.app.data.AppLanguage
 import com.livmo.app.data.OpenSourceLicenses
 import com.livmo.app.data.OpenSourceLibrary
+import com.livmo.app.data.TargetFormat
 import com.livmo.app.data.ThemeMode
 import com.livmo.app.viewmodel.AppTab
 import com.livmo.app.viewmodel.GalleryFilter
@@ -188,6 +190,7 @@ fun LivmoApp(vm: LivmoViewModel = viewModel()) {
             onBack = { route = ScreenRoute.Main },
             onCompatChanged = vm::setCompatMode,
             onAutoSaveChanged = vm::setAutoSaveToGallery,
+            onTargetFormatChanged = vm::setTargetFormat,
             onThemeModeChanged = vm::setThemeMode,
             onDynamicColorChanged = vm::setDynamicColor,
             onLanguageChanged = vm::setAppLanguage,
@@ -1780,6 +1783,7 @@ private fun SettingsScreen(
     onBack: () -> Unit,
     onCompatChanged: (Boolean) -> Unit,
     onAutoSaveChanged: (Boolean) -> Unit,
+    onTargetFormatChanged: (TargetFormat) -> Unit,
     onThemeModeChanged: (ThemeMode) -> Unit,
     onDynamicColorChanged: (Boolean) -> Unit,
     onLanguageChanged: (AppLanguage) -> Unit,
@@ -1854,6 +1858,39 @@ private fun SettingsScreen(
                             checked = state.autoSaveToGallery,
                             onCheckedChange = onAutoSaveChanged,
                         )
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 10.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                text = stringResource(R.string.target_format_title),
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Medium
+                            )
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                val options = listOf(
+                                    TargetFormat.Auto to R.string.target_format_auto,
+                                    TargetFormat.LivePhoto to R.string.target_format_live,
+                                    TargetFormat.MotionPhoto to R.string.target_format_motion,
+                                    TargetFormat.HuaweiLive to R.string.target_format_huawei,
+                                )
+                                options.forEach { (fmt, labelRes) ->
+                                    FilterChip(
+                                        selected = state.targetFormat == fmt,
+                                        onClick = { onTargetFormatChanged(fmt) },
+                                        label = { Text(stringResource(labelRes)) }
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
 
@@ -2614,6 +2651,7 @@ private fun formatSize(bytes: ULong): String {
 
 private fun friendlyKindLabel(item: MediaTaskItem, isZh: Boolean): String {
     return when {
+        item.isHuaweiLive -> if (isZh) "鸿蒙动态照片" else "Huawei Live"
         item.isMotionPhoto -> if (isZh) "动态照片" else "Motion Photo"
         item.isLivePhoto -> if (isZh) "实况照片" else "Live Photo"
         item.report.kind == FfiMediaKind.LIVE_PHOTO_VIDEO || item.report.kind == FfiMediaKind.VIDEO ->
@@ -2626,7 +2664,8 @@ private fun friendlyKindLabel(item: MediaTaskItem, isZh: Boolean): String {
 private fun kindSummary(item: MediaTaskItem): String {
     val isZh = LocalConfiguration.current.locales[0]?.language?.startsWith("zh") == true
     return when {
-        item.isMotionPhoto -> if (isZh) "动态照片 · 可转为实况照片" else "Motion Photo · Ready to convert"
+        item.isHuaweiLive -> if (isZh) "华为/鸿蒙动态照片 · 可无损互转" else "Huawei/HarmonyOS Live · Ready"
+        item.isMotionPhoto -> if (isZh) "动态照片 · 可无损互转" else "Motion Photo · Ready to convert"
         item.isLivePhoto -> {
             val pairedName = item.pairedVideoPath?.let { File(it).name }
                 ?: item.pairedVideoUri?.lastPathSegment

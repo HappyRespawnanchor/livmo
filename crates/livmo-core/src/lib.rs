@@ -2,6 +2,7 @@ pub mod convert;
 pub mod error;
 pub mod exif;
 pub mod heic;
+pub mod huawei;
 pub mod isobmff;
 pub mod jpeg;
 pub mod mov;
@@ -10,7 +11,7 @@ pub mod xmp;
 
 pub use convert::{
     find_live_photo_video_pair, inspect_path, live_to_motion, live_to_motion_with_transcoder,
-    motion_to_live, motion_to_live_with_transcoder,
+    motion_to_live, motion_to_live_with_transcoder, to_huawei_live, to_huawei_live_with_transcoder,
 };
 pub use error::LivmoError;
 pub use types::{

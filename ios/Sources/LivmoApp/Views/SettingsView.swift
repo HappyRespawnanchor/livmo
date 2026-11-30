@@ -38,6 +38,16 @@ struct SettingsView: View {
                                 .foregroundStyle(.secondary)
                         }
                     }
+                    Picker(L10n.targetFormatTitle, selection: Binding(
+                        get: { store.targetFormat },
+                        set: { store.targetFormat = $0 }
+                    )) {
+                        Text(L10n.targetFormatAuto).tag(TargetFormat.auto)
+                        Text(L10n.targetFormatLive).tag(TargetFormat.livePhoto)
+                        Text(L10n.targetFormatMotion).tag(TargetFormat.motionPhoto)
+                        Text(L10n.targetFormatHuawei).tag(TargetFormat.huaweiLive)
+                    }
+                    .pickerStyle(.menu)
                 }
 
                 Section(L10n.sectionAppearance) {

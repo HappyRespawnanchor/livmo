@@ -853,3 +853,72 @@ fn compat_mode_transcodes_only_incompatible_audio_and_skips_compatible_files() {
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn huawei_live_three_way_lossless_roundtrip() {
+    let dir = temp_dir("huawei_3way");
+    let mp4 = build_minimal_mp4();
+    let orig_pts_us: i64 = 160_000;
+    let xmp = build_motion_photo_xmp("image/jpeg", mp4.len() as u64, orig_pts_us);
+    let mut google_jpg = build_minimal_jpeg(None, Some(&xmp));
+    google_jpg.extend_from_slice(&mp4);
+
+    let google_path = dir.join("PXL_3way.jpg");
+    fs::write(&google_path, &google_jpg).unwrap();
+
+    // 1. Google Motion Photo -> HuaweiLive
+    let hw_out = livmo_core::to_huawei_live(
+        &google_path,
+        None,
+        &dir.join("hw1"),
+        &ConvertOptions::default(),
+    )
+    .unwrap();
+    let hw_report = inspect_path(&hw_out.output_path).unwrap();
+    assert_eq!(hw_report.kind, MediaKind::MotionPhoto);
+    assert_eq!(hw_report.motion_version, Some(MotionPhotoVersion::HuaweiLive));
+    assert_eq!(hw_report.video_length, Some(hw_out.video_size));
+    assert_eq!(hw_report.presentation_timestamp_us, Some(orig_pts_us));
+    // Verify 60-byte HarmonyOS footer is appended after the MP4
+    let hw_bytes = fs::read(&hw_out.output_path).unwrap();
+    assert_eq!(&hw_bytes[hw_bytes.len() - 60..hw_bytes.len() - 55], b"v6_f2");
+    assert!(hw_bytes[hw_bytes.len() - 20..].starts_with(b"LIVE_"));
+
+    // 2. HuaweiLive -> Apple Live Photo
+    let live_out = motion_to_live(&hw_out.output_path, &dir.join("live"), &ConvertOptions::default()).unwrap();
+    let live_img = inspect_path(&live_out.image_path).unwrap();
+    let live_mov = inspect_path(&live_out.video_path).unwrap();
+    assert_eq!(live_img.kind, MediaKind::LivePhotoImage);
+    assert_eq!(live_mov.kind, MediaKind::LivePhotoVideo);
+    assert_eq!(live_img.asset_id, live_mov.asset_id);
+    assert!(live_mov.has_still_image_time);
+
+    // 3. Apple Live Photo -> HuaweiLive
+    let hw_out2 = livmo_core::to_huawei_live(
+        &live_out.image_path,
+        Some(&live_out.video_path),
+        &dir.join("hw2"),
+        &ConvertOptions::default(),
+    )
+    .unwrap();
+    let hw_report2 = inspect_path(&hw_out2.output_path).unwrap();
+    assert_eq!(hw_report2.kind, MediaKind::MotionPhoto);
+    assert_eq!(hw_report2.motion_version, Some(MotionPhotoVersion::HuaweiLive));
+    assert_eq!(hw_report2.video_length, Some(hw_out2.video_size));
+
+    // 4. HuaweiLive -> Google Motion Photo v1
+    let google_out2 = live_to_motion(
+        &hw_out.output_path,
+        None,
+        &dir.join("google2"),
+        &ConvertOptions::default(),
+    )
+    .unwrap();
+    let google_report2 = inspect_path(&google_out2.output_path).unwrap();
+    assert_eq!(google_report2.kind, MediaKind::MotionPhoto);
+    assert_eq!(google_report2.motion_version, Some(MotionPhotoVersion::V1));
+    assert_eq!(google_report2.video_length, Some(google_out2.video_size));
+    assert_eq!(google_report2.presentation_timestamp_us, Some(orig_pts_us));
+
+    let _ = fs::remove_dir_all(&dir);
+}

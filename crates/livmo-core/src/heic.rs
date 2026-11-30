@@ -16,6 +16,7 @@ pub struct HeicInfo {
     pub motion_version: Option<MotionPhotoVersion>,
     pub trailing_video_offset: Option<u64>,
     pub trailing_video_length: Option<u64>,
+    pub presentation_timestamp_us: Option<i64>,
 }
 
 /// Return `true` if `data` starts with a HEIC/HEIF `ftyp` box.
@@ -142,6 +143,16 @@ pub fn inspect_heic(data: &[u8]) -> Result<HeicInfo, LivmoError> {
                 info.motion_version = Some(MotionPhotoVersion::SamsungMotionPhotoData);
             }
         }
+    }
+
+    // Fallback for Huawei / HarmonyOS `LIVE_` trailing footer appended after HEIC container.
+    if info.trailing_video_offset.is_none()
+        && let Some(hw) = crate::huawei::parse_huawei_live_trailer(data)
+    {
+        info.trailing_video_offset = Some(hw.video_offset as u64);
+        info.trailing_video_length = Some(hw.video_length as u64);
+        info.motion_version = Some(MotionPhotoVersion::HuaweiLive);
+        info.presentation_timestamp_us = Some(hw.presentation_timestamp_us);
     }
 
     Ok(info)

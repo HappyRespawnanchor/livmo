@@ -36,6 +36,14 @@ enum ConversionStatus: Equatable {
     case skipped
 }
 
+enum TargetFormat: String, CaseIterable, Identifiable {
+    case auto
+    case livePhoto
+    case motionPhoto
+    case huaweiLive
+    var id: String { rawValue }
+}
+
 struct MediaTaskItem: Identifiable, Equatable {
     let id: String
     let assetIdentifier: String?
@@ -43,6 +51,7 @@ struct MediaTaskItem: Identifiable, Equatable {
     let displayName: String
     let kind: FfiMediaKind
     let imageFormat: String?
+    var motionVersion: String? = nil
     let fileSize: UInt64
     let assetId: String?
     let videoLength: UInt64?
@@ -55,6 +64,10 @@ struct MediaTaskItem: Identifiable, Equatable {
 
     var isMotionPhoto: Bool {
         kind == .motionPhoto
+    }
+
+    var isHuaweiLive: Bool {
+        kind == .motionPhoto && motionVersion == "huawei_live"
     }
 
     var isLivePhoto: Bool {
@@ -80,8 +93,17 @@ final class LivmoStore: ObservableObject {
 
     @AppStorage("compatMode") var compatMode: Bool = true
     @AppStorage("autoSaveToGallery") var autoSaveToGallery: Bool = true
+    @AppStorage("targetFormat") var targetFormatRaw: String = TargetFormat.auto.rawValue
     @AppStorage("themeMode") var themeModeRaw: String = ThemeMode.system.rawValue
     @AppStorage("appLanguage") var appLanguageRaw: String = AppLanguage.system.rawValue
+
+    var targetFormat: TargetFormat {
+        get { TargetFormat(rawValue: targetFormatRaw) ?? .auto }
+        set {
+            targetFormatRaw = newValue.rawValue
+            objectWillChange.send()
+        }
+    }
 
     @Published var activeTab: AppTab = .import
     @Published var galleryFilter: GalleryFilter = .all
@@ -741,7 +763,19 @@ final class LivmoStore: ObservableObject {
                     let outs: [URL]
                     let msg: String
 
-                    if item.isMotionPhoto {
+                    let resolvedTarget: TargetFormat
+                    switch targetFormat {
+                    case .auto:
+                        resolvedTarget = item.isMotionPhoto ? .livePhoto : .motionPhoto
+                    default:
+                        resolvedTarget = targetFormat
+                    }
+
+                    switch resolvedTarget {
+                    case .livePhoto:
+                        guard item.isMotionPhoto else {
+                            throw FfiError.Message(message: L10n.s("当前文件已是苹果实况照片", "Already an Apple Live Photo"))
+                        }
                         let res = try convertMotionToLive(
                             inputPath: resolvedInputURL.path,
                             outputDir: outDir.path,
@@ -757,7 +791,7 @@ final class LivmoStore: ObservableObject {
                             try await PhotosGalleryService.saveLivePhotoToLibrary(imageURL: imgOut, videoURL: vidOut)
                         }
                         msg = L10n.s("已转为苹果实况照片", "Converted to Live Photo")
-                    } else {
+                    case .motionPhoto:
                         let res = try convertLiveToMotion(
                             imagePath: resolvedInputURL.path,
                             videoPath: resolvedVideoURL?.path,
@@ -771,7 +805,24 @@ final class LivmoStore: ObservableObject {
                         if saveToPhotos {
                             try await PhotosGalleryService.saveMotionPhotoToLibrary(imageURL: motionOut)
                         }
-                        msg = L10n.s("已转为安卓动态照片", "Converted to Motion Photo")
+                        msg = L10n.s("已转为谷歌动态照片", "Converted to Google Motion Photo")
+                    case .huaweiLive:
+                        let res = try convertToHuaweiLive(
+                            imagePath: resolvedInputURL.path,
+                            videoPath: resolvedVideoURL?.path,
+                            outputDir: outDir.path,
+                            overwrite: true,
+                            mode: mode,
+                            transcoder: tc
+                        )
+                        let huaweiOut = URL(fileURLWithPath: res.outputPath)
+                        outs = [huaweiOut]
+                        if saveToPhotos {
+                            try await PhotosGalleryService.saveMotionPhotoToLibrary(imageURL: huaweiOut)
+                        }
+                        msg = L10n.s("已转为华为/鸿蒙动态照片", "Converted to Huawei/HarmonyOS Live Photo")
+                    case .auto:
+                        fatalError("Unreachable")
                     }
 
                     okCount += 1

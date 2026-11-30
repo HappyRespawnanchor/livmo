@@ -78,4 +78,9 @@
     <string name="active_mode_lossless">Lossless</string>
     <string name="active_save_on">Save to Gallery</string>
     <string name="active_save_off">App Storage Only</string>
+    <string name="target_format_title">Target Format</string>
+    <string name="target_format_auto">Auto</string>
+    <string name="target_format_live">Apple Live</string>
+    <string name="target_format_motion">Google Motion</string>
+    <string name="target_format_huawei">Huawei / Harmony</string>
 </resources>

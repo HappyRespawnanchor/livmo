@@ -95,12 +95,18 @@ enum L10n {
     }
 
     static var kindMotion: String { s("动态照片", "Motion Photo") }
+    static var kindHuaweiLive: String { s("鸿蒙动态照片", "Huawei Live") }
     static var kindLive: String { s("实况照片", "Live Photo") }
     static var kindStill: String { s("普通照片", "Still Photo") }
     static var kindVideo: String { s("视频", "Video") }
 
     static var settingsTitle: String { s("设置", "Settings") }
     static var sectionConversion: String { s("转换偏好", "Conversion") }
+    static var targetFormatTitle: String { s("输出目标格式", "Target Format") }
+    static var targetFormatAuto: String { s("智能默认", "Auto") }
+    static var targetFormatLive: String { s("苹果实况", "Apple Live") }
+    static var targetFormatMotion: String { s("谷歌动态", "Google Motion") }
+    static var targetFormatHuawei: String { s("华为/鸿蒙", "Huawei / Harmony") }
     static var compatMode: String { s("兼容模式", "Compatibility Mode") }
     static var compatSubtitle: String {
         s("自动转换苹果 HEIC/LPCM 与安卓播放兼容格式（视频流无损直拷）", "Adapt HEIC & LPCM audio via ImageIO/AVFoundation (video copied bit-exact)")

@@ -137,13 +137,35 @@ pub fn localize_command(cmd: Command, lang: Lang) -> Command {
                 })
         })
         .mut_subcommand("to-motion", |sub| {
-            sub.about("将 Apple Live Photo 配对转换为 Google Motion Photo（.jpg）")
+            sub.about("将 Apple Live Photo 或华为/鸿蒙动态照片转换为 Google Motion Photo（.jpg）")
                 .override_usage("livmo to-motion [选项] <路径>...")
                 .help_template(SUB_HELP_TEMPLATE_ZH)
                 .disable_help_flag(true)
                 .arg(help_arg())
                 .mut_arg("inputs", |a| {
-                    a.value_name("路径").help("输入 Live Photo 图片文件或目录")
+                    a.value_name("路径").help("输入 Live Photo 或动态照片文件/目录")
+                })
+                .mut_arg("video", |a| {
+                    a.value_name("MOV")
+                        .help("显式指定配对的 .mov 视频路径（仅单文件转换）")
+                })
+                .mut_arg("output", |a| {
+                    a.value_name("目录")
+                        .help("输出目录（默认输出到各输入文件所在目录）")
+                })
+                .mut_arg("overwrite", |a| a.help("覆盖已存在的输出文件"))
+                .mut_arg("compat", |a| {
+                    a.help("兼容模式：仅在需要时将 HEIC 转码为 JPEG、LPCM 转码为 AAC（视频流无损直拷）")
+                })
+        })
+        .mut_subcommand("to-huawei", |sub| {
+            sub.about("将 Apple Live Photo 或 Google Motion Photo 转换为华为/鸿蒙动态照片（.jpg）")
+                .override_usage("livmo to-huawei [选项] <路径>...")
+                .help_template(SUB_HELP_TEMPLATE_ZH)
+                .disable_help_flag(true)
+                .arg(help_arg())
+                .mut_arg("inputs", |a| {
+                    a.value_name("路径").help("输入 Live Photo 或 Motion Photo 文件/目录")
                 })
                 .mut_arg("video", |a| {
                     a.value_name("MOV")

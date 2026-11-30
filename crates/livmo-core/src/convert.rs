@@ -8,9 +8,10 @@ use crate::exif::{read_apple_content_identifier, write_apple_content_identifier}
 use crate::heic::{
     inspect_heic, is_heic, read_heic_exif_bytes, strip_motion_video_and_set_asset_id,
 };
+use crate::huawei::{build_huawei_live_trailer, parse_huawei_live_trailer};
 use crate::isobmff::iter_top_level_boxes_allowing_trailer;
 use crate::jpeg::{ParsedJpeg, parse_jpeg};
-use crate::mov::{inspect_mov, mov_to_motion_mp4, mp4_to_live_mov};
+use crate::mov::{inspect_mov, mov_to_huawei_mp4, mov_to_motion_mp4, mp4_to_live_mov};
 use crate::types::{
     ConvertMode, ConvertOptions, ImageFormat, InspectReport, LivePhotoOutput, MediaKind,
     MediaTranscoder, MotionPhotoOutput, MotionPhotoVersion,
@@ -98,7 +99,9 @@ pub fn inspect_path(path: &Path) -> Result<InspectReport, LivmoError> {
             asset_id: heic.asset_id,
             video_offset: heic.trailing_video_offset,
             video_length: heic.trailing_video_length,
-            presentation_timestamp_us: heic.motion_xmp.map(|m| m.presentation_timestamp_us),
+            presentation_timestamp_us: heic
+                .presentation_timestamp_us
+                .or_else(|| heic.motion_xmp.map(|m| m.presentation_timestamp_us)),
             has_still_image_time: false,
             file_size,
         });
@@ -178,8 +181,8 @@ pub fn motion_to_live_with_transcoder(
         }
         let mp4_slice = &data[v_off..v_off + v_len];
         let pts_us = heic
-            .motion_xmp
-            .map(|m| m.presentation_timestamp_us)
+            .presentation_timestamp_us
+            .or_else(|| heic.motion_xmp.map(|m| m.presentation_timestamp_us))
             .unwrap_or(0);
 
         let still_bytes = strip_motion_video_and_set_asset_id(&data, &asset_id)?;
@@ -252,7 +255,8 @@ pub fn motion_to_live_with_transcoder(
     })
 }
 
-/// Convert an Apple Live Photo pair (`image_path` + paired `.mov`) into a Google Motion Photo (`.jpg`).
+/// Convert an Apple Live Photo pair (`image_path` + paired `.mov`) or Huawei/HarmonyOS Live Photo
+/// into a Google Motion Photo (`.jpg`).
 pub fn live_to_motion(
     image_path: &Path,
     video_path: Option<&Path>,
@@ -262,8 +266,9 @@ pub fn live_to_motion(
     live_to_motion_with_transcoder(image_path, video_path, output_dir, opts, None)
 }
 
-/// Convert an Apple Live Photo pair into a Google Motion Photo (`.jpg`), selectively transcoding
-/// only incompatible components (HEIC still -> JPEG, LPCM audio -> AAC) when `opts.mode == ConvertMode::Compat`.
+/// Convert an Apple Live Photo pair or Huawei/HarmonyOS Live Photo into a Google Motion Photo (`.jpg`),
+/// selectively transcoding only incompatible components (HEIC still -> JPEG, LPCM audio -> AAC)
+/// when `opts.mode == ConvertMode::Compat`.
 pub fn live_to_motion_with_transcoder(
     image_path: &Path,
     video_path: Option<&Path>,
@@ -271,7 +276,143 @@ pub fn live_to_motion_with_transcoder(
     opts: &ConvertOptions,
     transcoder: Option<&dyn MediaTranscoder>,
 ) -> Result<MotionPhotoOutput, LivmoError> {
+    let (mut jpeg, raw_video, pts_us, has_lpcm_audio) =
+        extract_still_and_video(image_path, video_path, opts, transcoder)?;
+
+    let mut mp4_bytes = mov_to_motion_mp4(&raw_video)?;
+    if opts.mode == ConvertMode::Compat
+        && has_lpcm_audio
+        && let Some(tc) = transcoder
+    {
+        mp4_bytes = tc.transcode_audio_to_aac(&mp4_bytes)?;
+    }
+
+    let xmp_xml = build_motion_photo_xmp("image/jpeg", mp4_bytes.len() as u64, pts_us);
+    jpeg.set_xmp(Some(&xmp_xml))?;
+
+    let final_bytes = jpeg.serialize(&mp4_bytes);
+
+    fs::create_dir_all(output_dir)?;
+    let stem = image_path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .ok_or_else(|| LivmoError::UnsupportedFormat("invalid input filename".into()))?;
+    let output_path = output_dir.join(format!("{stem}.jpg"));
+    ensure_writable(&output_path, opts.overwrite)?;
+    fs::write(&output_path, &final_bytes)?;
+
+    Ok(MotionPhotoOutput {
+        output_path,
+        video_size: mp4_bytes.len() as u64,
+        presentation_timestamp_us: pts_us,
+    })
+}
+
+/// Convert an Apple Live Photo pair or Google/Samsung Motion Photo into a Huawei / HarmonyOS Live Photo (`.jpg`).
+pub fn to_huawei_live(
+    image_path: &Path,
+    video_path: Option<&Path>,
+    output_dir: &Path,
+    opts: &ConvertOptions,
+) -> Result<MotionPhotoOutput, LivmoError> {
+    to_huawei_live_with_transcoder(image_path, video_path, output_dir, opts, None)
+}
+
+/// Convert an Apple Live Photo pair or Google/Samsung Motion Photo into a Huawei / HarmonyOS Live Photo (`.jpg`),
+/// writing `com.openharmony.covertime` into `moov/meta` and appending the 60-byte `v6_f2 / 0:<ms> / LIVE_<len>` footer.
+pub fn to_huawei_live_with_transcoder(
+    image_path: &Path,
+    video_path: Option<&Path>,
+    output_dir: &Path,
+    opts: &ConvertOptions,
+    transcoder: Option<&dyn MediaTranscoder>,
+) -> Result<MotionPhotoOutput, LivmoError> {
+    let (mut jpeg, raw_video, pts_us, has_lpcm_audio) =
+        extract_still_and_video(image_path, video_path, opts, transcoder)?;
+
+    let mut mp4_bytes = mov_to_huawei_mp4(&raw_video, pts_us)?;
+    if opts.mode == ConvertMode::Compat
+        && has_lpcm_audio
+        && let Some(tc) = transcoder
+    {
+        let transcoded = tc.transcode_audio_to_aac(&mp4_bytes)?;
+        mp4_bytes = mov_to_huawei_mp4(&transcoded, pts_us)?;
+    }
+
+    // Strip any Google Motion Photo XMP so Huawei / HarmonyOS gallery reads the `LIVE_` footer cleanly.
+    let stripped_xmp = jpeg.find_xmp().and_then(strip_motion_photo_xmp);
+    jpeg.set_xmp(stripped_xmp.as_deref())?;
+
+    let trailer = build_huawei_live_trailer(mp4_bytes.len(), pts_us);
+    let mut payload = Vec::with_capacity(mp4_bytes.len() + trailer.len());
+    payload.extend_from_slice(&mp4_bytes);
+    payload.extend_from_slice(&trailer);
+
+    let final_bytes = jpeg.serialize(&payload);
+
+    fs::create_dir_all(output_dir)?;
+    let stem = image_path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .ok_or_else(|| LivmoError::UnsupportedFormat("invalid input filename".into()))?;
+    let output_path = output_dir.join(format!("{stem}.jpg"));
+    ensure_writable(&output_path, opts.overwrite)?;
+    fs::write(&output_path, &final_bytes)?;
+
+    Ok(MotionPhotoOutput {
+        output_path,
+        video_size: mp4_bytes.len() as u64,
+        presentation_timestamp_us: pts_us,
+    })
+}
+
+/// Extract a clean still JPEG, raw embedded/paired video bytes, cover timestamp (us), and LPCM flag
+/// from either an embedded Motion Photo (Google/Samsung/Huawei) or an Apple Live Photo pair.
+fn extract_still_and_video(
+    image_path: &Path,
+    video_path: Option<&Path>,
+    opts: &ConvertOptions,
+    transcoder: Option<&dyn MediaTranscoder>,
+) -> Result<(ParsedJpeg, Vec<u8>, i64, bool), LivmoError> {
     let img_data = fs::read(image_path)?;
+
+    // 1. Single-file embedded Motion Photo / HuaweiLive input (when no explicit paired video is passed)
+    if video_path.is_none() {
+        if img_data.starts_with(&[0xFF, 0xD8]) {
+            let parsed = parse_jpeg(&img_data)?;
+            if let Some((v_start, v_len, _version, pts_us)) =
+                locate_motion_video(&img_data, &parsed)
+            {
+                let mp4_slice = &img_data[v_start..v_start + v_len];
+                let has_lpcm = inspect_mov(mp4_slice)
+                    .map(|m| m.has_lpcm_audio)
+                    .unwrap_or(false);
+                return Ok((parsed, mp4_slice.to_vec(), pts_us, has_lpcm));
+            }
+        } else if is_heic(&img_data) {
+            let heic = inspect_heic(&img_data)?;
+            if let (Some(v_off), Some(v_len)) =
+                (heic.trailing_video_offset, heic.trailing_video_length)
+            {
+                let v_off = v_off as usize;
+                let v_len = v_len as usize;
+                if v_off + v_len <= img_data.len() {
+                    let jpeg = transcode_heic_still_to_jpeg(image_path, &img_data, opts, transcoder)?;
+                    let mp4_slice = &img_data[v_off..v_off + v_len];
+                    let has_lpcm = inspect_mov(mp4_slice)
+                        .map(|m| m.has_lpcm_audio)
+                        .unwrap_or(false);
+                    let pts_us = heic
+                        .presentation_timestamp_us
+                        .or_else(|| heic.motion_xmp.map(|m| m.presentation_timestamp_us))
+                        .unwrap_or(0);
+                    return Ok((jpeg, mp4_slice.to_vec(), pts_us, has_lpcm));
+                }
+            }
+        }
+    }
+
+    // 2. Apple Live Photo pair (`image_path` + `.mov`)
     let resolved_video = match video_path {
         Some(p) => p.to_path_buf(),
         None => find_live_photo_video_pair(image_path)
@@ -280,28 +421,9 @@ pub fn live_to_motion_with_transcoder(
     let mov_data = fs::read(&resolved_video)?;
     let mov_meta = inspect_mov(&mov_data)?;
 
-    let (mut jpeg, img_asset_id) = if is_heic(&img_data) {
-        if opts.mode != ConvertMode::Compat {
-            return Err(LivmoError::UnsupportedFormat(
-                "HEIC still images require HEIC->JPEG transcoding; pass --compat (-c) to enable selective transcoding"
-                    .into(),
-            ));
-        }
-        let tc = transcoder.ok_or_else(|| {
-            LivmoError::UnsupportedFormat(
-                "HEIC->JPEG transcoding requested (--compat) but no MediaTranscoder was provided"
-                    .into(),
-            )
-        })?;
+    let (jpeg, img_asset_id) = if is_heic(&img_data) {
         let heic_info = inspect_heic(&img_data)?;
-        let orig_exif = read_heic_exif_bytes(&img_data).ok().flatten();
-        let jpg_bytes = tc.heic_to_jpeg(image_path)?;
-        let mut parsed = parse_jpeg(&jpg_bytes)?;
-        if parsed.find_exif().is_none()
-            && let Some(ex) = orig_exif
-        {
-            let _ = parsed.set_exif(ex);
-        }
+        let parsed = transcode_heic_still_to_jpeg(image_path, &img_data, opts, transcoder)?;
         (parsed, heic_info.asset_id)
     } else if img_data.starts_with(&[0xFF, 0xD8]) {
         let parsed = parse_jpeg(&img_data)?;
@@ -323,34 +445,37 @@ pub fn live_to_motion_with_transcoder(
         });
     }
 
-    let mut mp4_bytes = mov_to_motion_mp4(&mov_data)?;
-    if opts.mode == ConvertMode::Compat
-        && mov_meta.has_lpcm_audio
-        && let Some(tc) = transcoder
-    {
-        mp4_bytes = tc.transcode_audio_to_aac(&mp4_bytes)?;
-    }
-
     let pts_us = mov_meta.still_image_time_us.unwrap_or(0);
-    let xmp_xml = build_motion_photo_xmp("image/jpeg", mp4_bytes.len() as u64, pts_us);
-    jpeg.set_xmp(Some(&xmp_xml))?;
+    Ok((jpeg, mov_data, pts_us, mov_meta.has_lpcm_audio))
+}
 
-    let final_bytes = jpeg.serialize(&mp4_bytes);
-
-    fs::create_dir_all(output_dir)?;
-    let stem = image_path
-        .file_stem()
-        .and_then(|s| s.to_str())
-        .ok_or_else(|| LivmoError::UnsupportedFormat("invalid input filename".into()))?;
-    let output_path = output_dir.join(format!("{stem}.jpg"));
-    ensure_writable(&output_path, opts.overwrite)?;
-    fs::write(&output_path, &final_bytes)?;
-
-    Ok(MotionPhotoOutput {
-        output_path,
-        video_size: mp4_bytes.len() as u64,
-        presentation_timestamp_us: pts_us,
-    })
+fn transcode_heic_still_to_jpeg(
+    image_path: &Path,
+    img_data: &[u8],
+    opts: &ConvertOptions,
+    transcoder: Option<&dyn MediaTranscoder>,
+) -> Result<ParsedJpeg, LivmoError> {
+    if opts.mode != ConvertMode::Compat {
+        return Err(LivmoError::UnsupportedFormat(
+            "HEIC still images require HEIC->JPEG transcoding; pass --compat (-c) to enable selective transcoding"
+                .into(),
+        ));
+    }
+    let tc = transcoder.ok_or_else(|| {
+        LivmoError::UnsupportedFormat(
+            "HEIC->JPEG transcoding requested (--compat) but no MediaTranscoder was provided"
+                .into(),
+        )
+    })?;
+    let orig_exif = read_heic_exif_bytes(img_data).ok().flatten();
+    let jpg_bytes = tc.heic_to_jpeg(image_path)?;
+    let mut parsed = parse_jpeg(&jpg_bytes)?;
+    if parsed.find_exif().is_none()
+        && let Some(ex) = orig_exif
+    {
+        let _ = parsed.set_exif(ex);
+    }
+    Ok(parsed)
 }
 
 /// Find a paired `.mov` / `.MOV` file for `image_path` by same stem, or by matching EXIF/QuickTime `AssetIdentifier`.
@@ -446,7 +571,17 @@ fn locate_motion_video(
         }
     }
 
-    // 2. Samsung versionless `MotionPhoto_Data` trailer without Google XMP
+    // 2. Huawei / HarmonyOS `LIVE_` trailing footer (60B v6_f2 / 40B / 20B)
+    if let Some(hw) = parse_huawei_live_trailer(data) {
+        return Some((
+            hw.video_offset,
+            hw.video_length,
+            MotionPhotoVersion::HuaweiLive,
+            hw.presentation_timestamp_us,
+        ));
+    }
+
+    // 3. Samsung versionless `MotionPhoto_Data` trailer without Google XMP
     const SAMSUNG_MARKER: &[u8] = b"MotionPhoto_Data";
     if let Some(pos) = jpeg
         .trailing_data

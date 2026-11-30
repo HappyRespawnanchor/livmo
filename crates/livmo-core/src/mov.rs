@@ -169,8 +169,21 @@ pub fn mp4_to_live_mov(
     Ok(out)
 }
 
-/// Losslessly remux a QuickTime `.mov` into a clean MP4 suitable for Google Motion Photo.
+/// Losslessly remux a QuickTime `.mov` (or vendor `.mp4`) into a clean MP4 suitable for Google Motion Photo.
 pub fn mov_to_motion_mp4(mov_data: &[u8]) -> Result<Vec<u8>, LivmoError> {
+    remux_to_clean_mp4_inner(mov_data, None)
+}
+
+/// Losslessly remux a QuickTime `.mov` or `.mp4` into a clean MP4 with OpenHarmony `com.openharmony.covertime` metadata.
+pub fn mov_to_huawei_mp4(mov_data: &[u8], pts_us: i64) -> Result<Vec<u8>, LivmoError> {
+    let meta = crate::huawei::build_openharmony_covertime_meta(pts_us);
+    remux_to_clean_mp4_inner(mov_data, Some(&meta))
+}
+
+fn remux_to_clean_mp4_inner(
+    mov_data: &[u8],
+    extra_moov_box: Option<&[u8]>,
+) -> Result<Vec<u8>, LivmoError> {
     let top_boxes = iter_top_level_boxes_allowing_trailer(mov_data)?;
     let moov_box = top_boxes
         .iter()
@@ -198,7 +211,8 @@ pub fn mov_to_motion_mp4(mov_data: &[u8]) -> Result<Vec<u8>, LivmoError> {
     let shifted_moov = patch_moov_chunk_offsets(moov_payload, delta)?;
     let moov_children = iter_boxes(&shifted_moov)?;
 
-    let mut filtered_moov_payload = Vec::with_capacity(shifted_moov.len());
+    let mut filtered_moov_payload =
+        Vec::with_capacity(shifted_moov.len() + extra_moov_box.map_or(0, |b| b.len()));
     for child in &moov_children {
         match &child.box_type {
             b"meta" => {}
@@ -210,6 +224,9 @@ pub fn mov_to_motion_mp4(mov_data: &[u8]) -> Result<Vec<u8>, LivmoError> {
             }
             _ => filtered_moov_payload.extend_from_slice(child.raw(&shifted_moov)),
         }
+    }
+    if let Some(extra) = extra_moov_box {
+        filtered_moov_payload.extend_from_slice(extra);
     }
 
     let new_moov_box = make_box(*b"moov", &filtered_moov_payload);
