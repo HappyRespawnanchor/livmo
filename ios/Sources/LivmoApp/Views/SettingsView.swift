@@ -38,37 +38,46 @@ struct SettingsView: View {
                                 .foregroundStyle(.secondary)
                         }
                     }
-                    Picker(L10n.targetFormatTitle, selection: Binding(
-                        get: { store.targetFormat },
-                        set: { store.targetFormat = $0 }
-                    )) {
-                        Text(L10n.targetFormatAuto).tag(TargetFormat.auto)
-                        Text(L10n.targetFormatLive).tag(TargetFormat.livePhoto)
-                        Text(L10n.targetFormatMotion).tag(TargetFormat.motionPhoto)
-                        Text(L10n.targetFormatHuawei).tag(TargetFormat.huaweiLive)
-                    }
-                    .pickerStyle(.menu)
+                    SettingsMenuRow(
+                        title: L10n.targetFormatTitle,
+                        selection: Binding(
+                            get: { store.targetFormat },
+                            set: { store.targetFormat = $0 }
+                        ),
+                        options: [
+                            (TargetFormat.auto, L10n.targetFormatAuto),
+                            (TargetFormat.livePhoto, L10n.targetFormatLive),
+                            (TargetFormat.motionPhoto, L10n.targetFormatMotion),
+                            (TargetFormat.huaweiLive, L10n.targetFormatHuawei),
+                        ]
+                    )
                 }
 
                 Section(L10n.sectionAppearance) {
-                    Picker(L10n.themeModeTitle, selection: Binding(
-                        get: { store.themeMode },
-                        set: { store.themeMode = $0 }
-                    )) {
-                        Text(L10n.themeSystem).tag(ThemeMode.system)
-                        Text(L10n.themeLight).tag(ThemeMode.light)
-                        Text(L10n.themeDark).tag(ThemeMode.dark)
-                    }
-                    .pickerStyle(.menu)
-                    Picker(L10n.languageTitle, selection: Binding(
-                        get: { store.appLanguage },
-                        set: { store.appLanguage = $0 }
-                    )) {
-                        Text(L10n.languageSystem).tag(AppLanguage.system)
-                        Text(L10n.languageZh).tag(AppLanguage.zh)
-                        Text(L10n.languageEn).tag(AppLanguage.en)
-                    }
-                    .pickerStyle(.menu)
+                    SettingsMenuRow(
+                        title: L10n.themeModeTitle,
+                        selection: Binding(
+                            get: { store.themeMode },
+                            set: { store.themeMode = $0 }
+                        ),
+                        options: [
+                            (ThemeMode.system, L10n.themeSystem),
+                            (ThemeMode.light, L10n.themeLight),
+                            (ThemeMode.dark, L10n.themeDark),
+                        ]
+                    )
+                    SettingsMenuRow(
+                        title: L10n.languageTitle,
+                        selection: Binding(
+                            get: { store.appLanguage },
+                            set: { store.appLanguage = $0 }
+                        ),
+                        options: [
+                            (AppLanguage.system, L10n.languageSystem),
+                            (AppLanguage.zh, L10n.languageZh),
+                            (AppLanguage.en, L10n.languageEn),
+                        ]
+                    )
                 }
 
                 Section(L10n.sectionStorage) {
@@ -171,5 +180,52 @@ struct SettingsView: View {
         #else
         return "0.1.0"
         #endif
+    }
+}
+
+private struct SettingsMenuRow<Value: Hashable>: View {
+    let title: String
+    @Binding var selection: Value
+    let options: [(Value, String)]
+
+    private var selectedLabel: String {
+        options.first(where: { $0.0 == selection })?.1 ?? ""
+    }
+
+    var body: some View {
+        if #available(iOS 16.0, *) {
+            Picker(title, selection: $selection) {
+                ForEach(Array(options.enumerated()), id: \.offset) { _, option in
+                    Text(option.1).tag(option.0)
+                }
+            }
+            .pickerStyle(.menu)
+        } else {
+            HStack {
+                Text(title)
+                Spacer()
+                Menu {
+                    ForEach(Array(options.enumerated()), id: \.offset) { _, option in
+                        Button {
+                            selection = option.0
+                        } label: {
+                            if option.0 == selection {
+                                Label(option.1, systemImage: "checkmark")
+                            } else {
+                                Text(option.1)
+                            }
+                        }
+                    }
+                } label: {
+                    HStack(spacing: 4) {
+                        Text(selectedLabel)
+                            .foregroundStyle(.secondary)
+                        Image(systemName: "chevron.up.chevron.down")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                    }
+                }
+            }
+        }
     }
 }
