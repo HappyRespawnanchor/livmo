@@ -24,7 +24,7 @@ enum L10n {
     }
 
     static let appName = "Livmo"
-    static var tagline: String { s("动态照片 ↔ 实况照片 互转", "Motion Photo ↔ Live Photo") }
+    static var tagline: String { s("动态照片三向无损互转", "Dynamic Photo 3-Way Converter") }
 
     static var tabImport: String { s("导入", "Import") }
     static var tabGallery: String { s("相册", "Gallery") }
@@ -39,20 +39,20 @@ enum L10n {
     static var activeSaveOn: String { s("自动存相册", "Save to Photos") }
     static var activeSaveOff: String { s("仅应用内输出", "App Storage Only") }
 
-    static var emptyTitle: String { s("导入要转换的动态照片", "Import Photos to Convert") }
+    static var emptyTitle: String { s("导入要转换的动态照片", "Import Dynamic Photos") }
     static var emptyDesc: String {
         s(
-            "点上方“选照片”可从系统相册直接导入实况照片；若导入安卓动态照片或散装的 .jpg/.heic + .mov 文件对，请使用“选文件”。",
-            "Tap \"Photos\" for Live Photos from your library, or \"Files\" for Android Motion Photos and (.jpg/.heic + .mov) pairs."
+            "点上方“选照片”可从系统相册导入苹果实况照片或谷歌/华为动态照片；若导入散装的 .jpg/.heic + .mov 文件对，请使用“选文件”（支持分批或任意顺序）。",
+            "Tap \"Photos\" for Dynamic Photos from your library, or \"Files\" for standalone (.jpg/.heic + .mov) pairs in any order."
         )
     }
     static var inspectorEmpty: String { s("选择一项以查看元数据与输出文件。", "Select an item to view details and output files.") }
 
-    static var galleryPermTitle: String { s("自动发现相册中的动态照片", "Scan Photos for Dynamic Media") }
+    static var galleryPermTitle: String { s("自动发现相册中的动态照片", "Scan Photos for Dynamic Photos") }
     static var galleryPermDesc: String {
         s(
-            "授权访问系统相册后，可自动筛选出苹果实况照片与导入进来的安卓动态照片；若不想授权，也可以一直在“导入”页手动选取。",
-            "Allow Photos access to automatically find Apple Live Photos and Google Motion Photos, or continue using the Import tab manually."
+            "授权访问系统相册后，可自动筛选出苹果实况照片、谷歌动态照片与华为动态照片；若不想授权，也可以一直在“导入”页手动选取。",
+            "Allow Photos access to automatically find Apple Live Photos, Google Motion Photos, and Huawei Dynamic Photos, or use the Import tab manually."
         )
     }
     static var galleryGrantScan: String { s("授权并扫描相册", "Allow & Scan Photos") }
@@ -68,12 +68,12 @@ enum L10n {
     static var galleryGoImport: String { s("去手动导入", "Use Manual Import") }
     static var galleryScanning: String { s("正在扫描相册…", "Scanning library…") }
     static var galleryEmptyResult: String {
-        s("相册里暂未发现动态照片或实况照片，下拉可重新扫描。", "No Motion Photos or Live Photos found. Pull down to rescan.")
+        s("相册里暂未发现动态照片，下拉可重新扫描。", "No Dynamic Photos found. Pull down to rescan.")
     }
 
     static var filterAll: String { s("全部", "All") }
-    static var filterMotion: String { s("动态照片", "Motion Photo") }
-    static var filterLive: String { s("实况照片", "Live Photo") }
+    static var filterMotion: String { s("谷歌/华为动态", "Google / Huawei") }
+    static var filterLive: String { s("苹果实况", "Apple Live") }
     static var selectAll: String { s("全选", "Select All") }
     static var deselectAll: String { s("取消全选", "Deselect All") }
     static var cancel: String { s("取消", "Cancel") }
@@ -89,14 +89,14 @@ enum L10n {
     }
     static var playbackTipIos: String {
         s(
-            "提示：苹果“照片”无法直接播放安卓动态照片（显示为静态图属正常现象），转为实况照片后即可播放；若将实况照片转为安卓动态照片，在 iOS 上也只会显示静态图，传给安卓或专用工具即可动态播放。",
-            "Note: Apple Photos cannot play Android Motion Photos directly (appearing still is normal)—convert them to Live Photos to play. Similarly, Motion Photos exported from Live Photos appear still on iOS until viewed on Android or compatible viewers."
+            "提示：苹果“照片”无法直接播放谷歌或华为动态照片（显示为静态图属正常现象），转为苹果实况照片后即可播放；若将实况照片转为谷歌或华为动态照片，在 iOS 上也只会显示静态图，传给对应设备或专用工具即可动态播放。",
+            "Note: Apple Photos cannot play Google Motion or Huawei Dynamic Photos directly (appearing still is normal)—convert them to Apple Live Photos to play. Conversely, Google/Huawei Dynamic Photos exported from iOS appear still until viewed on supported devices."
         )
     }
 
-    static var kindMotion: String { s("动态照片", "Motion Photo") }
-    static var kindHuaweiLive: String { s("鸿蒙动态照片", "Huawei Live") }
-    static var kindLive: String { s("实况照片", "Live Photo") }
+    static var kindMotion: String { s("谷歌动态照片", "Google Motion") }
+    static var kindHuaweiLive: String { s("华为动态照片", "Huawei Dynamic") }
+    static var kindLive: String { s("苹果实况照片", "Apple Live") }
     static var kindStill: String { s("普通照片", "Still Photo") }
     static var kindVideo: String { s("视频", "Video") }
 
@@ -104,9 +104,9 @@ enum L10n {
     static var sectionConversion: String { s("转换偏好", "Conversion") }
     static var targetFormatTitle: String { s("输出目标格式", "Target Format") }
     static var targetFormatAuto: String { s("智能默认", "Auto") }
-    static var targetFormatLive: String { s("苹果实况", "Apple Live") }
-    static var targetFormatMotion: String { s("谷歌动态", "Google Motion") }
-    static var targetFormatHuawei: String { s("华为/鸿蒙", "Huawei / Harmony") }
+    static var targetFormatLive: String { s("苹果实况照片", "Apple Live") }
+    static var targetFormatMotion: String { s("谷歌动态照片", "Google Motion") }
+    static var targetFormatHuawei: String { s("华为动态照片", "Huawei Dynamic") }
     static var compatMode: String { s("兼容模式", "Compatibility Mode") }
     static var compatSubtitle: String {
         s("自动转换苹果 HEIC/LPCM 与安卓播放兼容格式（视频流无损直拷）", "Adapt HEIC & LPCM audio via ImageIO/AVFoundation (video copied bit-exact)")

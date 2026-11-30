@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Livmo</string>
-    <string name="tagline">Motion Photo ↔ Live Photo</string>
+    <string name="tagline">Dynamic Photo 3-Way Converter</string>
 
     <string name="tab_gallery">Gallery</string>
     <string name="tab_import">Import</string>
@@ -16,23 +16,23 @@
     <string name="auto_save_gallery">Save to Gallery</string>
     <string name="auto_save_subtitle">Save converted photos and videos directly to your system gallery</string>
 
-    <string name="empty_title">Import Photos to Convert</string>
-    <string name="empty_desc">Tap \"Photos\" for Android/Google Motion Photos, or \"Files\" to import an Apple Live Photo pair (.jpg/.heic + .mov) together.</string>
+    <string name="empty_title">Import Dynamic Photos</string>
+    <string name="empty_desc">Tap \"Photos\" for Google Motion or Huawei Dynamic Photos, or \"Files\" to import an Apple Live Photo pair (.jpg/.heic + .mov) in any order.</string>
     <string name="inspector_empty">Select an item to view details and converted files.</string>
 
     <string name="gallery_perm_title">Scan Gallery for Dynamic Photos</string>
-    <string name="gallery_perm_desc">Grant gallery access to automatically find Google/Samsung Motion Photos and Apple Live Photos on your device.\n\nIf you prefer not to grant permission, you can always use the \"Import\" tab instead.</string>
+    <string name="gallery_perm_desc">Grant gallery access to automatically find Google Motion Photos, Huawei Dynamic Photos, and Apple Live Photos on your device.\n\nIf you prefer not to grant permission, you can always use the \"Import\" tab instead.</string>
     <string name="gallery_grant_scan">Allow &amp; Scan Gallery</string>
     <string name="open_app_settings">Open App Settings</string>
     <string name="add_more_photos">Add Photos</string>
     <string name="partial_access_hint">Limited photo access</string>
     <string name="gallery_go_import">Use Manual Import</string>
     <string name="gallery_scanning">Scanning gallery…</string>
-    <string name="gallery_empty_result">No Motion Photos or Live Photos found. Pull down to rescan.</string>
+    <string name="gallery_empty_result">No Dynamic Photos found. Pull down to rescan.</string>
     <string name="gallery_rescan">Rescan</string>
     <string name="filter_all">All</string>
-    <string name="filter_motion">Motion Photo</string>
-    <string name="filter_live">Live Photo</string>
+    <string name="filter_motion">Google / Huawei</string>
+    <string name="filter_live">Apple Live</string>
     <string name="select_all">Select All</string>
     <string name="deselect_all">Deselect All</string>
     <string name="gallery_selection_summary_zero">%1$d ready · Swipe to multi-select</string>
@@ -42,10 +42,10 @@
     <string name="share_all_outputs">Share All</string>
     <string name="preview_play">Play Dynamic Preview</string>
     <string name="preview_replay">Replay</string>
-    <string name="playback_tip_android">Note: Android galleries normally cannot play Apple Live Photos directly (they appear as still images). Convert them to Motion Photos first to play dynamically.</string>
+    <string name="playback_tip_android">Note: Android galleries normally cannot play Apple Live Photos directly (they appear as still images). Convert them to Google Motion or Huawei Dynamic Photos to play dynamically.</string>
 
-    <string name="kind_motion">Motion Photo</string>
-    <string name="kind_live">Live Photo</string>
+    <string name="kind_motion">Google Motion</string>
+    <string name="kind_live">Apple Live</string>
     <string name="kind_still">Still Photo</string>
     <string name="kind_video">Video</string>
     <string name="share_output">Share Output</string>
@@ -82,5 +82,5 @@
     <string name="target_format_auto">Auto</string>
     <string name="target_format_live">Apple Live</string>
     <string name="target_format_motion">Google Motion</string>
-    <string name="target_format_huawei">Huawei / Harmony</string>
+    <string name="target_format_huawei">Huawei Dynamic</string>
 </resources>

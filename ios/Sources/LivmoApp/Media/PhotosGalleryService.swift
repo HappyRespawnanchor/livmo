@@ -13,6 +13,7 @@ struct ScannedGalleryAsset: Identifiable, Hashable {
     let isMotionPhoto: Bool
     let isLivePhoto: Bool
     let imageFormat: String?
+    let motionVersion: String?
     let fileSize: UInt64
     let assetId: String?
     let videoLength: UInt64?
@@ -26,6 +27,7 @@ struct CachedGalleryEntry: Codable {
     let displayName: String
     let kindName: String
     let imageFormat: String?
+    var motionVersion: String? = nil
     let assetId: String?
     let videoLength: UInt64?
     let presentationTimestampUs: Int64?
@@ -329,6 +331,7 @@ enum PhotosGalleryService {
                 displayName: displayName,
                 kindName: kindName,
                 imageFormat: report.imageFormat,
+                motionVersion: report.motionVersion,
                 assetId: report.assetId,
                 videoLength: report.videoLength,
                 presentationTimestampUs: report.presentationTimestampUs,
@@ -367,6 +370,7 @@ enum PhotosGalleryService {
                     isMotionPhoto: entry.kindName == "motion",
                     isLivePhoto: entry.kindName == "live",
                     imageFormat: entry.imageFormat,
+                    motionVersion: entry.motionVersion,
                     fileSize: entry.fileSize,
                     assetId: entry.assetId,
                     videoLength: entry.videoLength,

@@ -2651,9 +2651,9 @@ private fun formatSize(bytes: ULong): String {
 
 private fun friendlyKindLabel(item: MediaTaskItem, isZh: Boolean): String {
     return when {
-        item.isHuaweiLive -> if (isZh) "鸿蒙动态照片" else "Huawei Live"
-        item.isMotionPhoto -> if (isZh) "动态照片" else "Motion Photo"
-        item.isLivePhoto -> if (isZh) "实况照片" else "Live Photo"
+        item.isHuaweiLive -> if (isZh) "华为动态照片" else "Huawei Dynamic"
+        item.isMotionPhoto -> if (isZh) "谷歌动态照片" else "Google Motion"
+        item.isLivePhoto -> if (isZh) "苹果实况照片" else "Apple Live"
         item.report.kind == FfiMediaKind.LIVE_PHOTO_VIDEO || item.report.kind == FfiMediaKind.VIDEO ->
             if (isZh) "视频" else "Video"
         else -> if (isZh) "普通照片" else "Still Photo"
@@ -2664,13 +2664,13 @@ private fun friendlyKindLabel(item: MediaTaskItem, isZh: Boolean): String {
 private fun kindSummary(item: MediaTaskItem): String {
     val isZh = LocalConfiguration.current.locales[0]?.language?.startsWith("zh") == true
     return when {
-        item.isHuaweiLive -> if (isZh) "华为/鸿蒙动态照片 · 可无损互转" else "Huawei/HarmonyOS Live · Ready"
-        item.isMotionPhoto -> if (isZh) "动态照片 · 可无损互转" else "Motion Photo · Ready to convert"
+        item.isHuaweiLive -> if (isZh) "华为动态照片 · 可无损互转" else "Huawei Dynamic Photo · Ready"
+        item.isMotionPhoto -> if (isZh) "谷歌动态照片 · 可无损互转" else "Google Motion Photo · Ready"
         item.isLivePhoto -> {
             val pairedName = item.pairedVideoPath?.let { File(it).name }
                 ?: item.pairedVideoUri?.lastPathSegment
                 ?: ".mov"
-            if (isZh) "实况照片（已配对 $pairedName）" else "Live Photo (paired $pairedName)"
+            if (isZh) "苹果实况照片（已配对 $pairedName）" else "Apple Live Photo (paired $pairedName)"
         }
         else -> if (isZh) "普通照片" else "Still Photo"
     }

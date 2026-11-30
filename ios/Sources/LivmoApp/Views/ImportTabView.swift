@@ -301,12 +301,15 @@ private struct ImportQueueRow: View {
     }
 
     private var defaultSummary: String {
+        if item.isHuaweiLive {
+            return L10n.s("华为动态照片 · 可无损互转", "Huawei Dynamic Photo · Ready")
+        }
         if item.isMotionPhoto {
-            return L10n.s("动态照片 · 可转为实况照片", "Motion Photo · Ready to convert")
+            return L10n.s("谷歌动态照片 · 可无损互转", "Google Motion Photo · Ready")
         }
         if item.isLivePhoto {
             let name = item.pairedVideoURL?.lastPathComponent ?? ".mov"
-            return L10n.s("实况照片（已配对 \(name)）", "Live Photo (paired \(name))")
+            return L10n.s("苹果实况照片（已配对 \(name)）", "Apple Live Photo (paired \(name))")
         }
         return L10n.kindStill
     }
@@ -403,7 +406,7 @@ private struct LegacyPhotosPickerSheet: UIViewControllerRepresentable {
                 provider.loadFileRepresentation(forTypeIdentifier: UTType.image.identifier) { srcURL, _ in
                     defer { group.leave() }
                     guard let srcURL else { return }
-                    let dest = tmpDir.appendingPathComponent(srcURL.lastPathComponent)
+                    let dest = Self.uniqueDestination(in: tmpDir, filename: srcURL.lastPathComponent)
                     if (try? FileManager.default.copyItem(at: srcURL, to: dest)) != nil {
                         collector.append(dest)
                     }
@@ -416,6 +419,22 @@ private struct LegacyPhotosPickerSheet: UIViewControllerRepresentable {
                     self.onPicked(collected)
                 }
             }
+        }
+
+        private static func uniqueDestination(in dir: URL, filename: String) -> URL {
+            var candidate = dir.appendingPathComponent(filename)
+            if !FileManager.default.fileExists(atPath: candidate.path) {
+                return candidate
+            }
+            let base = candidate.deletingPathExtension().lastPathComponent
+            let ext = candidate.pathExtension
+            var n = 1
+            while FileManager.default.fileExists(atPath: candidate.path) {
+                let name = ext.isEmpty ? "\(base)_\(n)" : "\(base)_\(n).\(ext)"
+                candidate = dir.appendingPathComponent(name)
+                n += 1
+            }
+            return candidate
         }
     }
 }

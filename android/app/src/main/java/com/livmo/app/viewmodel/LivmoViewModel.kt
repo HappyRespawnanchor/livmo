@@ -533,15 +533,71 @@ class LivmoViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch(Dispatchers.IO) {
             _uiState.update { it.copy(isProcessing = true, statusBanner = null) }
             val batchDir = File(workRoot, "import_${System.currentTimeMillis()}").apply { mkdirs() }
-            val imported = uris.mapNotNull { uri ->
-                runCatching { uri to GalleryStorage.importUriToCache(ctx, uri, batchDir) }.getOrNull()
+
+            val inspected = mutableListOf<Triple<Uri, File, FfiInspectReport>>()
+            val failedItems = mutableListOf<MediaTaskItem>()
+
+            for (uri in uris) {
+                val file = try {
+                    GalleryStorage.importUriToCache(ctx, uri, batchDir)
+                } catch (err: Throwable) {
+                    failedItems += MediaTaskItem(
+                        contentUri = uri,
+                        inputPath = "",
+                        displayName = uri.lastPathSegment ?: "unknown",
+                        report = FfiInspectReport(
+                            path = "",
+                            kind = FfiMediaKind.UNKNOWN,
+                            imageFormat = null,
+                            motionVersion = null,
+                            assetId = null,
+                            videoOffset = null,
+                            videoLength = null,
+                            presentationTimestampUs = null,
+                            hasStillImageTime = false,
+                            fileSize = 0u,
+                        ),
+                        status = TaskStatus.Failed,
+                        message = err.message ?: (if (isZh) "文件读取失败" else "Failed to read file"),
+                    )
+                    continue
+                }
+                val report = try {
+                    inspectFile(file.absolutePath)
+                } catch (err: Throwable) {
+                    failedItems += MediaTaskItem(
+                        contentUri = uri,
+                        inputPath = file.absolutePath,
+                        displayName = file.name,
+                        report = FfiInspectReport(
+                            path = file.absolutePath,
+                            kind = FfiMediaKind.UNKNOWN,
+                            imageFormat = null,
+                            motionVersion = null,
+                            assetId = null,
+                            videoOffset = null,
+                            videoLength = null,
+                            presentationTimestampUs = null,
+                            hasStillImageTime = false,
+                            fileSize = file.length().coerceAtLeast(0L).toULong(),
+                        ),
+                        status = TaskStatus.Failed,
+                        message = err.message ?: (if (isZh) "格式解析失败" else "Failed to inspect file"),
+                    )
+                    continue
+                }
+                inspected += Triple(uri, file, report)
             }
 
-            val inspected = imported.mapNotNull { (uri, file) ->
-                runCatching { Triple(uri, file, inspectFile(file.absolutePath)) }.getOrNull()
-            }
+            fun stemOf(name: String): String = name.substringBeforeLast('.').lowercase()
 
-            val pairedVideos = mutableSetOf<String>()
+            val newVideos = inspected.filter {
+                it.third.kind == FfiMediaKind.LIVE_PHOTO_VIDEO || it.third.kind == FfiMediaKind.VIDEO
+            }
+            val consumedNewVideos = mutableSetOf<String>()
+            val consumedExistingIds = mutableSetOf<String>()
+            val existingItems = _uiState.value.importItems
+            val updatedExisting = existingItems.toMutableList()
             val pending = mutableListOf<MediaTaskItem>()
 
             for ((uri, file, report) in inspected) {
@@ -555,20 +611,49 @@ class LivmoViewModel(application: Application) : AndroidViewModel(application) {
                         )
                     }
                     FfiMediaKind.LIVE_PHOTO_IMAGE, FfiMediaKind.STILL_IMAGE -> {
-                        val pair = findLivePhotoPair(file.absolutePath)
-                        if (pair != null) pairedVideos += pair
-                        val msg = if (pair == null) {
+                        val imgStem = stemOf(file.name)
+                        val imgAssetId = report.assetId
+
+                        // 1) Match video in same batch (stem, assetId, or core helper)
+                        val batchVideo = newVideos.firstOrNull { (_, vf, vr) ->
+                            vf.absolutePath !in consumedNewVideos &&
+                                (stemOf(vf.name) == imgStem ||
+                                    (imgAssetId != null && vr.assetId != null && imgAssetId.equals(vr.assetId, ignoreCase = true)))
+                        }
+                        var pairPath: String? = batchVideo?.second?.absolutePath
+                        if (pairPath != null) {
+                            consumedNewVideos += pairPath
+                        } else {
+                            pairPath = findLivePhotoPair(file.absolutePath)
+                            if (pairPath != null) consumedNewVideos += pairPath
+                        }
+
+                        // 2) Cross-match against previously imported standalone video in importItems
+                        if (pairPath == null) {
+                            val existingVid = updatedExisting.firstOrNull { ex ->
+                                ex.id !in consumedExistingIds &&
+                                    (ex.report.kind == FfiMediaKind.LIVE_PHOTO_VIDEO || ex.report.kind == FfiMediaKind.VIDEO) &&
+                                    (stemOf(ex.displayName) == imgStem ||
+                                        (imgAssetId != null && ex.report.assetId != null && imgAssetId.equals(ex.report.assetId, ignoreCase = true)))
+                            }
+                            if (existingVid != null) {
+                                pairPath = existingVid.inputPath
+                                consumedExistingIds += existingVid.id
+                            }
+                        }
+
+                        val msg = if (pairPath == null) {
                             if (isZh) {
                                 if (report.kind == FfiMediaKind.LIVE_PHOTO_IMAGE) {
-                                    "这是苹果实况照片，请用“选文件”同时选入对应的 .mov 视频"
+                                    "苹果实况照片，请通过“选文件”补充对应的 .mov 视频"
                                 } else {
-                                    "这是普通静态照片（不含动态视频）；如为苹果实况图请同时选 .mov"
+                                    "普通静态照片；如为苹果实况照片，请补充对应的 .mov 视频"
                                 }
                             } else {
                                 if (report.kind == FfiMediaKind.LIVE_PHOTO_IMAGE) {
-                                    "Apple Live Photo image — please also select its matching .mov video via Files"
+                                    "Apple Live Photo — also pick its matching .mov video via Files"
                                 } else {
-                                    "Ordinary still photo (not a Motion Photo); for Live Photos also pick .mov"
+                                    "Still photo; for Apple Live Photos also pick its .mov via Files"
                                 }
                             }
                         } else {
@@ -579,8 +664,8 @@ class LivmoViewModel(application: Application) : AndroidViewModel(application) {
                             inputPath = file.absolutePath,
                             displayName = file.name,
                             report = report,
-                            pairedVideoPath = pair,
-                            status = if (pair != null) TaskStatus.Ready else TaskStatus.Skipped,
+                            pairedVideoPath = pairPath,
+                            status = if (pairPath != null) TaskStatus.Ready else TaskStatus.Skipped,
                             message = msg,
                         )
                     }
@@ -588,14 +673,33 @@ class LivmoViewModel(application: Application) : AndroidViewModel(application) {
                 }
             }
 
-            for ((uri, file, report) in inspected) {
-                if ((report.kind == FfiMediaKind.LIVE_PHOTO_VIDEO || report.kind == FfiMediaKind.VIDEO) &&
-                    !pairedVideos.contains(file.absolutePath)
-                ) {
+            // Try pairing remaining new videos with previously imported unpaired images
+            for ((uri, file, report) in newVideos) {
+                if (file.absolutePath in consumedNewVideos) continue
+                val vidStem = stemOf(file.name)
+                val vidAssetId = report.assetId
+                val matchIdx = updatedExisting.indexOfFirst { ex ->
+                    !ex.isMotionPhoto &&
+                        ex.pairedVideoPath == null &&
+                        ex.pairedVideoUri == null &&
+                        (ex.report.kind == FfiMediaKind.LIVE_PHOTO_IMAGE || ex.report.kind == FfiMediaKind.STILL_IMAGE) &&
+                        (stemOf(ex.displayName) == vidStem ||
+                            (vidAssetId != null && ex.report.assetId != null && vidAssetId.equals(ex.report.assetId, ignoreCase = true)))
+                }
+                if (matchIdx >= 0) {
+                    val target = updatedExisting[matchIdx]
+                    updatedExisting[matchIdx] = target.copy(
+                        pairedVideoPath = file.absolutePath,
+                        pairedVideoUri = uri,
+                        status = TaskStatus.Ready,
+                        message = null,
+                    )
+                    consumedNewVideos += file.absolutePath
+                } else {
                     val msg = if (isZh) {
-                        "单独的视频文件，请与同名的照片文件一起选入以配对转换"
+                        "单独的视频文件，请再选入对应的照片文件以自动配对"
                     } else {
-                        "Standalone video — select together with its matching photo to convert"
+                        "Standalone video — pick its matching photo to pair automatically"
                     }
                     pending += MediaTaskItem(
                         contentUri = uri,
@@ -608,8 +712,9 @@ class LivmoViewModel(application: Application) : AndroidViewModel(application) {
                 }
             }
 
+            val finalExisting = updatedExisting.filterNot { it.id in consumedExistingIds }
             _uiState.update { state ->
-                val merged = state.importItems + pending
+                val merged = finalExisting + pending + failedItems
                 state.copy(
                     importItems = merged,
                     selectedItemId = state.selectedItemId ?: merged.firstOrNull()?.id,
@@ -736,7 +841,7 @@ class LivmoViewModel(application: Application) : AndroidViewModel(application) {
                                     savedUris += GalleryStorage.saveImageToGallery(ctx, File(res.imagePath))
                                     savedUris += GalleryStorage.saveVideoToGallery(ctx, File(res.videoPath))
                                 }
-                                infoMsg = if (isZh) "已转为实况照片（照片 + 视频）" else "Converted to Live Photo (photo + video)"
+                                infoMsg = if (isZh) "已转为苹果实况照片（照片 + 视频）" else "Converted to Apple Live Photo"
                             }
                             TargetFormat.MotionPhoto -> {
                                 val res = convertLiveToMotion(
@@ -766,7 +871,7 @@ class LivmoViewModel(application: Application) : AndroidViewModel(application) {
                                 if (saveGallery) {
                                     savedUris += GalleryStorage.saveImageToGallery(ctx, File(res.outputPath))
                                 }
-                                infoMsg = if (isZh) "已转为华为/鸿蒙动态照片" else "Converted to Huawei/HarmonyOS Live Photo"
+                                infoMsg = if (isZh) "已转为华为动态照片" else "Converted to Huawei Dynamic Photo"
                             }
                             TargetFormat.Auto -> error("Unreachable")
                         }
