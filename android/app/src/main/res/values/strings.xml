@@ -45,6 +45,7 @@
     <string name="playback_tip_android">Note: Android galleries normally cannot play Apple Live Photos directly (they appear as still images). Convert them to Google Motion or Huawei Dynamic Photos to play dynamically.</string>
 
     <string name="kind_motion">Google Motion</string>
+    <string name="kind_huawei_live">Huawei Dynamic</string>
     <string name="kind_live">Apple Live</string>
     <string name="kind_still">Still Photo</string>
     <string name="kind_video">Video</string>

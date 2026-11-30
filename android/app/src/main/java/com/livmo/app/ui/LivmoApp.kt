@@ -416,6 +416,9 @@ fun LivmoApp(vm: LivmoViewModel = viewModel()) {
                                 vm.refreshCacheSize()
                                 route = ScreenRoute.Settings
                             },
+                            onToggleCompatMode = { vm.setCompatMode(!state.compatMode) },
+                            onToggleAutoSave = { vm.setAutoSaveToGallery(!state.autoSaveToGallery) },
+                            onTargetFormatChanged = vm::setTargetFormat,
                             onShare = shareOutputs,
                         )
                         AppTab.Import -> ImportTabContent(
@@ -437,6 +440,9 @@ fun LivmoApp(vm: LivmoViewModel = viewModel()) {
                                 vm.refreshCacheSize()
                                 route = ScreenRoute.Settings
                             },
+                            onToggleCompatMode = { vm.setCompatMode(!state.compatMode) },
+                            onToggleAutoSave = { vm.setAutoSaveToGallery(!state.autoSaveToGallery) },
+                            onTargetFormatChanged = vm::setTargetFormat,
                             onShare = shareOutputs,
                         )
                     }
@@ -475,6 +481,9 @@ private fun GalleryTabContent(
     onCancelConversion: () -> Unit,
     onRetryItem: (String) -> Unit,
     onOpenSettings: () -> Unit,
+    onToggleCompatMode: () -> Unit,
+    onToggleAutoSave: () -> Unit,
+    onTargetFormatChanged: (TargetFormat) -> Unit,
     onShare: (List<String>) -> Unit,
 ) {
     val context = LocalContext.current
@@ -639,6 +648,10 @@ private fun GalleryTabContent(
                 CompactSettingsPill(
                     compatMode = state.compatMode,
                     autoSave = state.autoSaveToGallery,
+                    targetFormat = state.targetFormat,
+                    onToggleCompatMode = onToggleCompatMode,
+                    onToggleAutoSave = onToggleAutoSave,
+                    onTargetFormatChanged = onTargetFormatChanged,
                     onOpenSettings = onOpenSettings,
                     fillWidth = true,
                     modifier = Modifier.fillMaxWidth()
@@ -709,6 +722,10 @@ private fun GalleryTabContent(
                 CompactSettingsRow(
                     compatMode = state.compatMode,
                     autoSave = state.autoSaveToGallery,
+                    targetFormat = state.targetFormat,
+                    onToggleCompatMode = onToggleCompatMode,
+                    onToggleAutoSave = onToggleAutoSave,
+                    onTargetFormatChanged = onTargetFormatChanged,
                     onOpenSettings = onOpenSettings,
                     statusBanner = state.statusBanner,
                 )
@@ -1309,10 +1326,10 @@ private fun GalleryPhotoCard(
                     modifier = Modifier.align(Alignment.TopStart).padding(6.dp)
                 ) {
                     Text(
-                        text = if (item.isMotionPhoto) {
-                            stringResource(R.string.kind_motion)
-                        } else {
-                            stringResource(R.string.kind_live)
+                        text = when {
+                            item.isHuaweiLive -> stringResource(R.string.kind_huawei_live)
+                            item.isMotionPhoto -> stringResource(R.string.kind_motion)
+                            else -> stringResource(R.string.kind_live)
                         },
                         style = MaterialTheme.typography.labelSmall,
                         modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp)
@@ -1386,6 +1403,9 @@ private fun ImportTabContent(
     onRetryItem: (String) -> Unit,
     onRemoveItem: (String) -> Unit,
     onOpenSettings: () -> Unit,
+    onToggleCompatMode: () -> Unit,
+    onToggleAutoSave: () -> Unit,
+    onTargetFormatChanged: (TargetFormat) -> Unit,
     onShare: (List<String>) -> Unit,
 ) {
     val convertibleCount = state.importItems.count { it.isConvertible && it.status != TaskStatus.Done }
@@ -1411,6 +1431,10 @@ private fun ImportTabContent(
                 CompactSettingsPill(
                     compatMode = state.compatMode,
                     autoSave = state.autoSaveToGallery,
+                    targetFormat = state.targetFormat,
+                    onToggleCompatMode = onToggleCompatMode,
+                    onToggleAutoSave = onToggleAutoSave,
+                    onTargetFormatChanged = onTargetFormatChanged,
                     onOpenSettings = onOpenSettings,
                     fillWidth = true,
                     modifier = Modifier.fillMaxWidth()
@@ -1476,6 +1500,10 @@ private fun ImportTabContent(
                 CompactSettingsRow(
                     compatMode = state.compatMode,
                     autoSave = state.autoSaveToGallery,
+                    targetFormat = state.targetFormat,
+                    onToggleCompatMode = onToggleCompatMode,
+                    onToggleAutoSave = onToggleAutoSave,
+                    onTargetFormatChanged = onTargetFormatChanged,
                     onOpenSettings = onOpenSettings,
                     statusBanner = state.statusBanner,
                 )
@@ -1695,6 +1723,10 @@ private fun ImportQueueArea(
 private fun CompactSettingsRow(
     compatMode: Boolean,
     autoSave: Boolean,
+    targetFormat: TargetFormat,
+    onToggleCompatMode: () -> Unit,
+    onToggleAutoSave: () -> Unit,
+    onTargetFormatChanged: (TargetFormat) -> Unit,
     onOpenSettings: () -> Unit,
     statusBanner: String?,
 ) {
@@ -1705,6 +1737,10 @@ private fun CompactSettingsRow(
         CompactSettingsPill(
             compatMode = compatMode,
             autoSave = autoSave,
+            targetFormat = targetFormat,
+            onToggleCompatMode = onToggleCompatMode,
+            onToggleAutoSave = onToggleAutoSave,
+            onTargetFormatChanged = onTargetFormatChanged,
             onOpenSettings = onOpenSettings,
             fillWidth = true,
             modifier = Modifier.fillMaxWidth()
@@ -1717,6 +1753,10 @@ private fun CompactSettingsRow(
 private fun CompactSettingsPill(
     compatMode: Boolean,
     autoSave: Boolean,
+    targetFormat: TargetFormat,
+    onToggleCompatMode: () -> Unit,
+    onToggleAutoSave: () -> Unit,
+    onTargetFormatChanged: (TargetFormat) -> Unit,
     onOpenSettings: () -> Unit,
     fillWidth: Boolean = false,
     modifier: Modifier = Modifier,
@@ -1725,35 +1765,94 @@ private fun CompactSettingsPill(
         shape = MaterialTheme.shapes.medium,
         color = MaterialTheme.colorScheme.surfaceContainerHigh,
         modifier = modifier
-            .clip(MaterialTheme.shapes.medium)
-            .clickable(onClick = onOpenSettings)
     ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        Column(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            Icon(
-                imageVector = Icons.Rounded.Tune,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.size(18.dp)
-            )
-            val modeText = stringResource(if (compatMode) R.string.active_mode_compat else R.string.active_mode_lossless)
-            val saveText = stringResource(if (autoSave) R.string.active_save_on else R.string.active_save_off)
-            Text(
-                text = "$modeText · $saveText",
-                style = MaterialTheme.typography.labelLarge,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f, fill = fillWidth)
-            )
-            Icon(
-                imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
-                contentDescription = stringResource(R.string.settings_title),
-                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.size(18.dp)
-            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Surface(
+                    shape = MaterialTheme.shapes.small,
+                    color = if (compatMode) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerHighest,
+                    modifier = Modifier
+                        .clip(MaterialTheme.shapes.small)
+                        .clickable(onClick = onToggleCompatMode)
+                ) {
+                    Text(
+                        text = stringResource(if (compatMode) R.string.active_mode_compat else R.string.active_mode_lossless),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = if (compatMode) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                    )
+                }
+                Surface(
+                    shape = MaterialTheme.shapes.small,
+                    color = if (autoSave) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surfaceContainerHighest,
+                    modifier = Modifier
+                        .clip(MaterialTheme.shapes.small)
+                        .clickable(onClick = onToggleAutoSave)
+                ) {
+                    Text(
+                        text = stringResource(if (autoSave) R.string.active_save_on else R.string.active_save_off),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = if (autoSave) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                    )
+                }
+                if (fillWidth) {
+                    Spacer(Modifier.weight(1f))
+                }
+                IconButton(
+                    onClick = onOpenSettings,
+                    modifier = Modifier.size(30.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Tune,
+                        contentDescription = stringResource(R.string.settings_title),
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+            }
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                val options = listOf(
+                    TargetFormat.Auto to R.string.target_format_auto,
+                    TargetFormat.LivePhoto to R.string.target_format_live,
+                    TargetFormat.MotionPhoto to R.string.target_format_motion,
+                    TargetFormat.HuaweiLive to R.string.target_format_huawei,
+                )
+                options.forEach { (fmt, labelRes) ->
+                    val selected = targetFormat == fmt
+                    Surface(
+                        shape = MaterialTheme.shapes.small,
+                        color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainer,
+                        modifier = Modifier
+                            .clip(MaterialTheme.shapes.small)
+                            .clickable { onTargetFormatChanged(fmt) }
+                    ) {
+                        Text(
+                            text = stringResource(labelRes),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                        )
+                    }
+                }
+            }
         }
     }
 }

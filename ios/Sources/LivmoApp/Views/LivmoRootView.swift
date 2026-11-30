@@ -194,26 +194,62 @@ struct ActiveSettingsStrip: View {
 
     var body: some View {
         VStack(spacing: 8) {
-            Button(action: onTap) {
-                HStack(spacing: 10) {
-                    Image(systemName: "slider.horizontal.3")
-                        .foregroundStyle(Color.livmoAccent)
-                    let modeText = store.compatMode ? L10n.activeModeCompat : L10n.activeModeLossless
-                    let saveText = store.autoSaveToGallery ? L10n.activeSaveOn : L10n.activeSaveOff
-                    Text("\(modeText) · \(saveText)")
-                        .font(.subheadline.weight(.medium))
-                        .foregroundStyle(.primary)
-                        .lineLimit(1)
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 8) {
+                    Button {
+                        store.compatMode.toggle()
+                    } label: {
+                        Text(store.compatMode ? L10n.activeModeCompat : L10n.activeModeLossless)
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(store.compatMode ? .white : .primary)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 5)
+                            .background(
+                                store.compatMode ? Color.livmoAccent : Color(.tertiarySystemFill),
+                                in: Capsule()
+                            )
+                    }
+                    .buttonStyle(.plain)
+
+                    Button {
+                        store.autoSaveToGallery.toggle()
+                    } label: {
+                        Text(store.autoSaveToGallery ? L10n.activeSaveOn : L10n.activeSaveOff)
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(store.autoSaveToGallery ? Color.livmoAccent : .secondary)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 5)
+                            .background(
+                                store.autoSaveToGallery ? Color.livmoAccent.opacity(0.16) : Color(.tertiarySystemFill),
+                                in: Capsule()
+                            )
+                    }
+                    .buttonStyle(.plain)
+
                     Spacer()
-                    Image(systemName: "chevron.right")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(.secondary)
+
+                    Button(action: onTap) {
+                        Image(systemName: "slider.horizontal.3")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(Color.livmoAccent)
+                            .padding(6)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(L10n.settingsTitle)
                 }
-                .padding(.horizontal, 14)
-                .padding(.vertical, 10)
-                .livmoGlassSurface(cornerRadius: 14, interactive: true)
+
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 6) {
+                        targetChip(.auto, label: L10n.targetFormatAuto)
+                        targetChip(.livePhoto, label: L10n.targetFormatLive)
+                        targetChip(.motionPhoto, label: L10n.targetFormatMotion)
+                        targetChip(.huaweiLive, label: L10n.targetFormatHuawei)
+                    }
+                }
             }
-            .buttonStyle(.plain)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 10)
+            .livmoGlassSurface(cornerRadius: 14, interactive: true)
 
             if let banner = store.statusBanner {
                 HStack {
@@ -228,6 +264,24 @@ struct ActiveSettingsStrip: View {
                 .background(Color.livmoAccent.opacity(0.12), in: RoundedRectangle(cornerRadius: 12))
             }
         }
+    }
+
+    private func targetChip(_ fmt: TargetFormat, label: String) -> some View {
+        let selected = store.targetFormat == fmt
+        return Button {
+            store.targetFormat = fmt
+        } label: {
+            Text(label)
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(selected ? .white : .secondary)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 5)
+                .background(
+                    selected ? Color.livmoAccent : Color(.tertiarySystemFill),
+                    in: Capsule()
+                )
+        }
+        .buttonStyle(.plain)
     }
 }
 
