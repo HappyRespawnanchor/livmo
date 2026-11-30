@@ -238,12 +238,6 @@ jobs:
             archive_ext: zip
             zig: false
           - os: windows-latest
-            target: arm64ec-pc-windows-msvc
-            artifact_name: livmo-cli-windows-arm64ec
-            bin_name: livmo.exe
-            archive_ext: zip
-            zig: false
-          - os: windows-latest
             target: x86_64-pc-windows-gnu
             artifact_name: livmo-cli-windows-x86_64-gnu
             bin_name: livmo.exe
