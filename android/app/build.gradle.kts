@@ -17,19 +17,16 @@ android {
         versionName = "0.1.0"
     }
 
+    val releaseKeystorePath = System.getenv("LIVMO_KEYSTORE_PATH")
+    val hasReleaseKeystore = !releaseKeystorePath.isNullOrBlank() && file(releaseKeystorePath).exists()
+
     signingConfigs {
-        create("release") {
-            val envPath = System.getenv("LIVMO_KEYSTORE_PATH")
-            if (!envPath.isNullOrBlank() && file(envPath).exists()) {
-                storeFile = file(envPath)
+        if (hasReleaseKeystore) {
+            create("release") {
+                storeFile = file(releaseKeystorePath)
                 storePassword = System.getenv("LIVMO_KEYSTORE_PASSWORD") ?: ""
                 keyAlias = System.getenv("LIVMO_KEY_ALIAS") ?: ""
                 keyPassword = System.getenv("LIVMO_KEY_PASSWORD") ?: ""
-            } else {
-                storeFile = rootProject.file("keystore/livmo-ci.jks")
-                storePassword = "livmo123456"
-                keyAlias = "livmo-ci"
-                keyPassword = "livmo123456"
             }
         }
     }
@@ -38,7 +35,11 @@ android {
         release {
             isMinifyEnabled = true
             isShrinkResources = true
-            signingConfig = signingConfigs.getByName("release")
+            signingConfig = if (hasReleaseKeystore) {
+                signingConfigs.getByName("release")
+            } else {
+                signingConfigs.getByName("debug")
+            }
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"

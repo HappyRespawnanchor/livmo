@@ -59,8 +59,8 @@ cargo test --workspace --offline
   gradle -p android assembleRelease
   # Output: android/app/build/outputs/apk/release/app-release.apk
   ```
-- **Deterministic Signing**:
-  - `android/app/build.gradle.kts` checks `LIVMO_KEYSTORE_PATH` / `LIVMO_KEYSTORE_PASSWORD` / `LIVMO_KEY_ALIAS` / `LIVMO_KEY_PASSWORD` env vars (from GitHub Secrets `ANDROID_KEYSTORE_*`), and falls back to `android/keystore/livmo-ci.jks` (`livmo-ci` / `livmo123456`) so CI builds always share one signature and can upgrade in-place.
+- **Release Signing**:
+  - `android/app/build.gradle.kts` checks `LIVMO_KEYSTORE_PATH` / `LIVMO_KEYSTORE_PASSWORD` / `LIVMO_KEY_ALIAS` / `LIVMO_KEY_PASSWORD` env vars (from GitHub Secrets `ANDROID_KEYSTORE_*`), and falls back to `debug` signing for local/PR builds when those env vars are absent. Never commit `.jks`/`.keystore` files or passwords into the repository.
 
 ### iOS (Linux `xtool` Cross-Build & macOS XcodeGen)
 - **Rebuild iOS Rust staticlib / XCFramework / Swift bindings**:

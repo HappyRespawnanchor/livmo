@@ -302,8 +302,8 @@ gradle -p android assembleRelease
 ```
 
 **Android 签名说明（`android/app/build.gradle.kts`）**：
-- 若设置了环境变量 `LIVMO_KEYSTORE_PATH`、`LIVMO_KEYSTORE_PASSWORD`、`LIVMO_KEY_ALIAS`、`LIVMO_KEY_PASSWORD`，使用自定义正式证书签名。
-- 否则自动回退至仓库内置的 `android/keystore/livmo-ci.jks`（alias `livmo-ci` / 密码 `livmo123456`），保证所有本地与 CI 构建签名一致，可直接覆盖安装升级。
+- 若设置了环境变量 `LIVMO_KEYSTORE_PATH`、`LIVMO_KEYSTORE_PASSWORD`、`LIVMO_KEY_ALIAS`、`LIVMO_KEY_PASSWORD`，使用自定义正式证书签名（个人本地密钥保存在 `~/.android/livmo-release.jks`，绝不提交到仓库）。
+- 未设置上述环境变量时（例如 PR 构建或本地快速打包），自动回退到本机默认 `debug` 签名。
 
 ### 5.4 构建 iOS App / 无签名 IPA
 
@@ -368,8 +368,8 @@ gradle -p android assembleRelease
 | `ios.yml` | push / PR / 手动 | 在 **`macos-26`**（Xcode 26）上编译 XCFramework、运行 `xcodegen generate` + `xcodebuild archive`，校验主 App 与 `ShareExtension` 的 `Info.plist` 完整性后打包 `Livmo-ios-unsigned.ipa` |
 | `release.yml` | 推送 `v*` / `core-v*` / `android-v*` / `ios-v*` Tag 或手动 | 按 Tag 前缀按需编译对应平台并自动创建 GitHub Release 上传全部产物 |
 
-**Android Release 签名 GitHub Secrets（可选）**：
-在仓库 Settings → Secrets 中配置 `ANDROID_KEYSTORE_BASE64`、`ANDROID_KEYSTORE_PASSWORD`、`ANDROID_KEY_ALIAS`、`ANDROID_KEY_PASSWORD` 即可在发布时切换为你的私有签名证书；未配置时自动使用 `android/keystore/livmo-ci.jks`。
+**Android Release 签名 GitHub Secrets（发版必需）**：
+在仓库 Settings → Secrets and variables → Actions 中配置 `ANDROID_KEYSTORE_BASE64`、`ANDROID_KEYSTORE_PASSWORD`、`ANDROID_KEY_ALIAS`、`ANDROID_KEY_PASSWORD`；`release.yml` 会在缺少 `ANDROID_KEYSTORE_BASE64` 时直接报错阻断，防止误发出测试签名的正式包。
 
 **发布示例**：
 ```bash

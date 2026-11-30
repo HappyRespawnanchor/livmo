@@ -2,6 +2,8 @@
 /assets/candidates
 *.DS_Store
 **/*.rs.bk
+*.jks
+*.keystore
 /android/.gradle
 /android/build
 /android/app/build
