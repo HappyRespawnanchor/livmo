@@ -44,16 +44,109 @@ jobs:
             artifact_name: livmo-cli-linux-x86_64
             bin_name: livmo
             archive_ext: tar.gz
+            zig: false
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-musl
+            artifact_name: livmo-cli-linux-x86_64-musl
+            bin_name: livmo
+            archive_ext: tar.gz
+            zig: true
+          - os: ubuntu-latest
+            target: aarch64-unknown-linux-gnu
+            artifact_name: livmo-cli-linux-aarch64
+            bin_name: livmo
+            archive_ext: tar.gz
+            zig: true
+          - os: ubuntu-latest
+            target: aarch64-unknown-linux-musl
+            artifact_name: livmo-cli-linux-aarch64-musl
+            bin_name: livmo
+            archive_ext: tar.gz
+            zig: true
+          - os: ubuntu-latest
+            target: armv7-unknown-linux-gnueabihf
+            artifact_name: livmo-cli-linux-armv7
+            bin_name: livmo
+            archive_ext: tar.gz
+            zig: true
+          - os: ubuntu-latest
+            target: armv7-unknown-linux-musleabihf
+            artifact_name: livmo-cli-linux-armv7-musl
+            bin_name: livmo
+            archive_ext: tar.gz
+            zig: true
+          - os: ubuntu-latest
+            target: i686-unknown-linux-gnu
+            artifact_name: livmo-cli-linux-i686
+            bin_name: livmo
+            archive_ext: tar.gz
+            zig: true
+          - os: ubuntu-latest
+            target: i686-unknown-linux-musl
+            artifact_name: livmo-cli-linux-i686-musl
+            bin_name: livmo
+            archive_ext: tar.gz
+            zig: true
+          - os: ubuntu-latest
+            target: riscv64gc-unknown-linux-gnu
+            artifact_name: livmo-cli-linux-riscv64
+            bin_name: livmo
+            archive_ext: tar.gz
+            zig: true
+          - os: ubuntu-latest
+            target: riscv64gc-unknown-linux-musl
+            artifact_name: livmo-cli-linux-riscv64-musl
+            bin_name: livmo
+            archive_ext: tar.gz
+            zig: true
+          - os: ubuntu-latest
+            target: powerpc64le-unknown-linux-gnu
+            artifact_name: livmo-cli-linux-ppc64le
+            bin_name: livmo
+            archive_ext: tar.gz
+            zig: true
+          - os: ubuntu-latest
+            target: s390x-unknown-linux-gnu
+            artifact_name: livmo-cli-linux-s390x
+            bin_name: livmo
+            archive_ext: tar.gz
+            zig: true
+          - os: ubuntu-latest
+            target: loongarch64-unknown-linux-gnu
+            artifact_name: livmo-cli-linux-loongarch64
+            bin_name: livmo
+            archive_ext: tar.gz
+            zig: true
           - os: macos-15
             target: aarch64-apple-darwin
             artifact_name: livmo-cli-macos-aarch64
             bin_name: livmo
             archive_ext: tar.gz
+            zig: false
+          - os: macos-15
+            target: x86_64-apple-darwin
+            artifact_name: livmo-cli-macos-x86_64
+            bin_name: livmo
+            archive_ext: tar.gz
+            zig: false
           - os: windows-latest
             target: x86_64-pc-windows-msvc
             artifact_name: livmo-cli-windows-x86_64
             bin_name: livmo.exe
             archive_ext: zip
+            zig: false
+          - os: windows-latest
+            target: aarch64-pc-windows-msvc
+            artifact_name: livmo-cli-windows-aarch64
+            bin_name: livmo.exe
+            archive_ext: zip
+            zig: false
+          - os: windows-latest
+            target: i686-pc-windows-msvc
+            artifact_name: livmo-cli-windows-i686
+            bin_name: livmo.exe
+            archive_ext: zip
+            zig: false
     runs-on: ${{ matrix.os }}
     steps:
       - name: Checkout
@@ -63,6 +156,14 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target }}
+
+      - name: Setup Zig & cargo-zigbuild
+        if: matrix.zig
+        uses: mlugg/setup-zig@v1
+
+      - name: Install cargo-zigbuild
+        if: matrix.zig
+        uses: taiki-e/install-action@cargo-zigbuild
 
       - name: Cache Cargo dependencies
         uses: actions/cache@v4
@@ -74,7 +175,13 @@ jobs:
           key: ${{ runner.os }}-${{ matrix.target }}-${{ hashFiles('**/Cargo.lock') }}
 
       - name: Build livmo-cli release binary
-        run: cargo build --release -p livmo-cli --target ${{ matrix.target }}
+        run: |
+          if [ "${{ matrix.zig }}" = "true" ]; then
+            cargo zigbuild --release -p livmo-cli --target ${{ matrix.target }}
+          else
+            cargo build --release -p livmo-cli --target ${{ matrix.target }}
+          fi
+        shell: bash
 
       - name: Package archive (Unix)
         if: runner.os != 'Windows'
@@ -98,3 +205,44 @@ jobs:
         with:
           name: ${{ matrix.artifact_name }}
           path: ${{ matrix.artifact_name }}.${{ matrix.archive_ext }}
+
+  build-cli-bsd:
+    needs: test-and-lint
+    continue-on-error: true
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: freebsd-x86_64
+            action: freebsd
+            artifact_name: livmo-cli-freebsd-x86_64
+          - name: openbsd-x86_64
+            action: openbsd
+            artifact_name: livmo-cli-openbsd-x86_64
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build on FreeBSD VM
+        if: matrix.action == 'freebsd'
+        uses: vmactions/freebsd-vm@v1
+        with:
+          prepare: pkg install -y rust
+          run: |
+            cargo build --release -p livmo-cli
+            mkdir -p dist
+            cp target/release/livmo README.md README.zh-CN.md LICENSE dist/
+            tar -czf "${{ matrix.artifact_name }}.tar.gz" -C dist .
+      - name: Build on OpenBSD VM
+        if: matrix.action == 'openbsd'
+        uses: vmactions/openbsd-vm@v1
+        with:
+          prepare: pkg_add rust
+          run: |
+            cargo build --release -p livmo-cli
+            mkdir -p dist
+            cp target/release/livmo README.md README.zh-CN.md LICENSE dist/
+            tar -czf "${{ matrix.artifact_name }}.tar.gz" -C dist .
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact_name }}
+          path: ${{ matrix.artifact_name }}.tar.gz

@@ -190,8 +190,8 @@ cd ios && xtool dev build --configuration release --ipa
 ## GitHub Actions 自动构建与发布
 
 - 每次推送到 `main` 分支都会自动并行触发三套 CI：
-  - [`CLI Build`](.github/workflows/cli.yml)：运行单元测试与 `clippy`，并产出 **Linux (`x86_64`)**、**macOS (`aarch64`)**、**Windows (`x86_64`)** 发行包。
-  - [`Android Build`](.github/workflows/android.yml)：自动构建 Rust Android 动态库与 `Livmo-android-debug-apk`。
+  - [`CLI Build`](.github/workflows/cli.yml)：运行单元测试与 `clippy`，并产出 **Linux（`x86_64`、`aarch64`、`armv7`、`i686`、`riscv64`、`ppc64le`、`s390x`、`loongarch64` 龙芯 — gnu/musl）**、**macOS（`aarch64`、`x86_64`）**、**Windows（`x86_64`、`aarch64`、`i686`）**、**FreeBSD** 及 **OpenBSD** 二进制包。
+  - [`Android Build`](.github/workflows/android.yml)：自动构建全 4 架构 Rust Android 动态库（`arm64-v8a`、`armeabi-v7a`、`x86_64`、`x86`）与 `Livmo-android-release-apk`。
   - [`iOS Build`](.github/workflows/ios.yml)：在 **`xcode-27`**（最新正式版 Xcode / iOS SDK，启用原生**液态玻璃 Liquid Glass**）环境下打包上传 **`Livmo-ios-unsigned-ipa`**。
 - 推送版本标签（如 `git tag v0.1.0 && git push origin v0.1.0`）时，[`Release`](.github/workflows/release.yml) 会把三端成品统一发布到 **GitHub Releases** 页面。
 

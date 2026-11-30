@@ -16,7 +16,7 @@ This file provides complete context so any developer or coding agent starting a 
     1. `ios/project.yml` (XcodeGen — used on macOS & GitHub Actions `xcode-27`, builds `Livmo` + `LivmoShareExtension`).
     2. `ios/Package.swift` + `ios/xtool.yml` (SwiftPM — used on Linux with `xtool` for cross-compiling `LivmoApp`).
 - `scripts/`:
-  - `scripts/build-android-rust.sh`: Builds `liblivmo_ffi.so` (`arm64-v8a`, `x86_64`) via Android NDK and regenerates Kotlin UniFFI bindings.
+  - `scripts/build-android-rust.sh`: Builds `liblivmo_ffi.so` (`arm64-v8a`, `armeabi-v7a`, `x86_64`, `x86`) via Android NDK and regenerates Kotlin UniFFI bindings.
   - `scripts/build-ios-rust.sh`: Builds `aarch64-apple-ios` staticlib, `LivmoFFI.xcframework`, and regenerates Swift UniFFI bindings.
 - `assets/`: Brand logo (`logo.svg`, `logo.png` — P1 Emerald Orbit Photo).
 
