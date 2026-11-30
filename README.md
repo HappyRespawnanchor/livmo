@@ -193,7 +193,7 @@ cd ios && xtool dev build --configuration release --ipa
 - Every push to `main` automatically runs:
   - [`CLI Build`](.github/workflows/cli.yml) — tests, `clippy`, and binaries for **Linux (`x86_64`)**, **macOS (`aarch64`)**, and **Windows (`x86_64`)**.
   - [`Android Build`](.github/workflows/android.yml) — builds `liblivmo_ffi.so` + `Livmo-android-debug-apk`.
-  - [`iOS Build`](.github/workflows/ios.yml) — runs on **`macos-26`** (Xcode 26 / iOS 26 SDK with native **Liquid Glass**) and uploads **`Livmo-ios-unsigned-ipa`** for LiveContainer / AltStore / SideStore.
+  - [`iOS Build`](.github/workflows/ios.yml) — runs on **`xcode-27`** (latest stable Xcode / iOS SDK with native **Liquid Glass**) and uploads **`Livmo-ios-unsigned-ipa`** for LiveContainer / AltStore / SideStore.
 - Pushing a version tag (e.g. `git tag v0.1.0 && git push origin v0.1.0`) triggers [`Release`](.github/workflows/release.yml) to publish all 3 platform artifacts under **GitHub Releases**.
 
 ---

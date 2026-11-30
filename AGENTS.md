@@ -13,7 +13,7 @@ This file provides complete context so any developer or coding agent starting a 
 - `android/`: Kotlin + Jetpack Compose Material 3 Expressive app (`com.livmo.app`).
 - `ios/`: SwiftUI + iOS 26 Liquid Glass app (`com.livmo.app`) + `LivmoShareExtension` (`com.livmo.app.share`) + `AppIntents` shortcuts.
   - Supports **two iOS build definitions**:
-    1. `ios/project.yml` (XcodeGen — used on macOS & GitHub Actions `macos-26`, builds `Livmo` + `LivmoShareExtension`).
+    1. `ios/project.yml` (XcodeGen — used on macOS & GitHub Actions `xcode-27`, builds `Livmo` + `LivmoShareExtension`).
     2. `ios/Package.swift` + `ios/xtool.yml` (SwiftPM — used on Linux with `xtool` for cross-compiling `LivmoApp`).
 - `scripts/`:
   - `scripts/build-android-rust.sh`: Builds `liblivmo_ffi.so` (`arm64-v8a`, `x86_64`) via Android NDK and regenerates Kotlin UniFFI bindings.
@@ -76,7 +76,7 @@ cargo test --workspace --offline
       xtool dev build
     ```
 - **Official iOS IPA builds (Source of Truth)**:
-  - `.github/workflows/ios.yml` (`macos-26` native Xcode + `xcodegen generate` + `xcodebuild archive` unsigned IPA, including `Assets.xcassets`, `LivmoShareExtension`, and `AppIntents`).
+  - `.github/workflows/ios.yml` (`xcode-27` latest stable Xcode + `xcodegen generate` + `xcodebuild archive` unsigned IPA, including `Assets.xcassets`, `LivmoShareExtension`, and `AppIntents`).
   - **CRITICAL XcodeGen rule**: Never use `info: { path: ... }` blocks in `ios/project.yml` (XcodeGen overwrites the plist and wipes `UILaunchScreen`, `NSPhotoLibraryUsageDescription`, and `NSExtension`). Always keep `GENERATE_INFOPLIST_FILE: NO` + `INFOPLIST_FILE: ...` in `settings.base`.
 
 ---

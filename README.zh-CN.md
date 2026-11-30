@@ -192,7 +192,7 @@ cd ios && xtool dev build --configuration release --ipa
 - 每次推送到 `main` 分支都会自动并行触发三套 CI：
   - [`CLI Build`](.github/workflows/cli.yml)：运行单元测试与 `clippy`，并产出 **Linux (`x86_64`)**、**macOS (`aarch64`)**、**Windows (`x86_64`)** 发行包。
   - [`Android Build`](.github/workflows/android.yml)：自动构建 Rust Android 动态库与 `Livmo-android-debug-apk`。
-  - [`iOS Build`](.github/workflows/ios.yml)：在 **`macos-26`**（Xcode 26 / iOS 26 SDK，启用原生**液态玻璃 Liquid Glass**）环境下打包上传 **`Livmo-ios-unsigned-ipa`**。
+  - [`iOS Build`](.github/workflows/ios.yml)：在 **`xcode-27`**（最新正式版 Xcode / iOS SDK，启用原生**液态玻璃 Liquid Glass**）环境下打包上传 **`Livmo-ios-unsigned-ipa`**。
 - 推送版本标签（如 `git tag v0.1.0 && git push origin v0.1.0`）时，[`Release`](.github/workflows/release.yml) 会把三端成品统一发布到 **GitHub Releases** 页面。
 
 ---

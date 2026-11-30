@@ -155,7 +155,7 @@ flowchart TB
 - **App Group**：`group.com.livmo.app`（用于 `ShareExtension` 向主应用传递导入批次）
 - **最低系统**：**iOS 15.0**（Swift 5.9），在 iOS 26+ 上通过 `#if compiler(>=6.2)` + `if #available(iOS 26.0, *)` 启用原生 Liquid Glass
 - **双工程配置说明**：
-  - `ios/project.yml`（**正式发版唯一真相源**）：由 **XcodeGen** 在 macOS / GitHub Actions (`macos-26`) 上生成 `Livmo.xcodeproj`，包含主应用、`LivmoShareExtension`、`Assets.xcassets`、Entitlements 与 Weak Framework 链接。
+  - `ios/project.yml`（**正式发版唯一真相源**）：由 **XcodeGen** 在 macOS / GitHub Actions (`xcode-27`) 上生成 `Livmo.xcodeproj`，包含主应用、`LivmoShareExtension`、`Assets.xcassets`、Entitlements 与 Weak Framework 链接。
   - `ios/Package.swift` + `ios/xtool.yml`：仅用于 Linux 下 `xtool dev build` 快速语法与可用性检查（**严禁使用 `xtool` 产出的 `.ipa` 安装或分发**）。
 
 | 文件路径（相对 `ios/`） | 职责 |
@@ -365,7 +365,7 @@ gradle -p android assembleRelease
 | :--- | :--- | :--- |
 | `cli.yml` | push / PR / 手动 | 运行 `cargo test` + `clippy`，编译 Linux (`x86_64`)、macOS (`aarch64`)、Windows (`x86_64`) CLI 二进制 |
 | `android.yml` | push / PR / 手动 | 编译 Rust JNI `.so` 并构建 Android APK 产物 |
-| `ios.yml` | push / PR / 手动 | 在 **`macos-26`**（Xcode 26）上编译 XCFramework、运行 `xcodegen generate` + `xcodebuild archive`，校验主 App 与 `ShareExtension` 的 `Info.plist` 完整性后打包 `Livmo-ios-unsigned.ipa` |
+| `ios.yml` | push / PR / 手动 | 在 **`xcode-27`**（最新正式版 Xcode）上编译 XCFramework、运行 `xcodegen generate` + `xcodebuild archive`，校验主 App 与 `ShareExtension` 的 `Info.plist` 完整性后打包 `Livmo-ios-unsigned.ipa` |
 | `release.yml` | 推送 `v*` / `core-v*` / `android-v*` / `ios-v*` Tag 或手动 | 按 Tag 前缀按需编译对应平台并自动创建 GitHub Release 上传全部产物 |
 
 **Android Release 签名 GitHub Secrets（发版必需）**：
