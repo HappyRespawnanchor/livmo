@@ -322,6 +322,10 @@ jobs:
             action: cross
             target: aarch64-unknown-freebsd
             artifact_name: livmo-cli-freebsd-aarch64
+          - name: freebsd-i686
+            action: cross
+            target: i686-unknown-freebsd
+            artifact_name: livmo-cli-freebsd-i686
           - name: illumos-x86_64
             action: cross
             target: x86_64-unknown-illumos

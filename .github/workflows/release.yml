@@ -273,6 +273,9 @@ jobs:
             target: aarch64-unknown-freebsd
             asset_name: livmo-cli-freebsd-aarch64
           - action: cross
+            target: i686-unknown-freebsd
+            asset_name: livmo-cli-freebsd-i686
+          - action: cross
             target: x86_64-unknown-illumos
             asset_name: livmo-cli-illumos-x86_64
           - action: cross
