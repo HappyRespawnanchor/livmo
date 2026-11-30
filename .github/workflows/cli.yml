@@ -117,8 +117,7 @@ jobs:
             bin_name: livmo
             archive_ext: tar.gz
             zig: false
-            linker_pkg: gcc-arm-linux-gnueabi
-            linker_bin: arm-linux-gnueabi-gcc
+            cross: true
           - os: ubuntu-latest
             target: i686-unknown-linux-gnu
             artifact_name: livmo-cli-linux-i686
@@ -189,8 +188,7 @@ jobs:
             bin_name: livmo
             archive_ext: tar.gz
             zig: false
-            linker_pkg: gcc-powerpc-linux-gnu
-            linker_bin: powerpc-linux-gnu-gcc
+            cross: true
           - os: ubuntu-latest
             target: s390x-unknown-linux-gnu
             artifact_name: livmo-cli-linux-s390x
@@ -269,6 +267,10 @@ jobs:
         if: matrix.zig
         uses: taiki-e/install-action@cargo-zigbuild
 
+      - name: Install cross
+        if: matrix.cross
+        uses: taiki-e/install-action@cross
+
       - name: Install cross-gcc linker
         if: matrix.linker_pkg != ''
         run: |
@@ -288,6 +290,8 @@ jobs:
         run: |
           if [ "${{ matrix.zig }}" = "true" ]; then
             cargo zigbuild --release -p livmo-cli --target ${{ matrix.target }}
+          elif [ "${{ matrix.cross }}" = "true" ]; then
+            cross build --release -p livmo-cli --target ${{ matrix.target }}
           elif [ -n "${{ matrix.linker_bin }}" ]; then
             TARGET_ENV="CARGO_TARGET_$(echo '${{ matrix.target }}' | tr '[:lower:]-' '[:upper:]_')_LINKER"
             export "${TARGET_ENV}=${{ matrix.linker_bin }}"
