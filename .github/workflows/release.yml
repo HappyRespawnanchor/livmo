@@ -96,13 +96,9 @@ jobs:
             asset_name: livmo-cli-linux-armv5te
             bin_name: livmo
             ext: tar.gz
-            zig: true
-          - os: ubuntu-latest
-            target: armv5te-unknown-linux-musleabi
-            asset_name: livmo-cli-linux-armv5te-musl
-            bin_name: livmo
-            ext: tar.gz
-            zig: true
+            zig: false
+            linker_pkg: gcc-arm-linux-gnueabi
+            linker_bin: arm-linux-gnueabi-gcc
           - os: ubuntu-latest
             target: i686-unknown-linux-gnu
             asset_name: livmo-cli-linux-i686
@@ -132,7 +128,9 @@ jobs:
             asset_name: livmo-cli-linux-riscv64
             bin_name: livmo
             ext: tar.gz
-            zig: true
+            zig: false
+            linker_pkg: gcc-riscv64-linux-gnu
+            linker_bin: riscv64-linux-gnu-gcc
           - os: ubuntu-latest
             target: riscv64gc-unknown-linux-musl
             asset_name: livmo-cli-linux-riscv64-musl
@@ -156,7 +154,9 @@ jobs:
             asset_name: livmo-cli-linux-ppc64
             bin_name: livmo
             ext: tar.gz
-            zig: true
+            zig: false
+            linker_pkg: gcc-powerpc64-linux-gnu
+            linker_bin: powerpc64-linux-gnu-gcc
           - os: ubuntu-latest
             target: powerpc64-unknown-linux-musl
             asset_name: livmo-cli-linux-ppc64-musl
@@ -168,19 +168,25 @@ jobs:
             asset_name: livmo-cli-linux-powerpc
             bin_name: livmo
             ext: tar.gz
-            zig: true
+            zig: false
+            linker_pkg: gcc-powerpc-linux-gnu
+            linker_bin: powerpc-linux-gnu-gcc
           - os: ubuntu-latest
             target: s390x-unknown-linux-gnu
             asset_name: livmo-cli-linux-s390x
             bin_name: livmo
             ext: tar.gz
-            zig: true
+            zig: false
+            linker_pkg: gcc-s390x-linux-gnu
+            linker_bin: s390x-linux-gnu-gcc
           - os: ubuntu-latest
             target: loongarch64-unknown-linux-gnu
             asset_name: livmo-cli-linux-loongarch64
             bin_name: livmo
             ext: tar.gz
-            zig: true
+            zig: false
+            linker_pkg: gcc-loongarch64-linux-gnu
+            linker_bin: loongarch64-linux-gnu-gcc
           - os: ubuntu-latest
             target: loongarch64-unknown-linux-musl
             asset_name: livmo-cli-linux-loongarch64-musl
@@ -232,13 +238,21 @@ jobs:
       - if: matrix.zig
         uses: mlugg/setup-zig@v2
         with:
-          version: "0.13.0"
+          version: "0.14.0"
       - if: matrix.zig
         uses: taiki-e/install-action@cargo-zigbuild
+      - if: matrix.linker_pkg != ''
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y "${{ matrix.linker_pkg }}"
       - shell: bash
         run: |
           if [ "${{ matrix.zig }}" = "true" ]; then
             cargo zigbuild --release -p livmo-cli --target ${{ matrix.target }}
+          elif [ -n "${{ matrix.linker_bin }}" ]; then
+            TARGET_ENV="CARGO_TARGET_$(echo '${{ matrix.target }}' | tr '[:lower:]-' '[:upper:]_')_LINKER"
+            export "${TARGET_ENV}=${{ matrix.linker_bin }}"
+            cargo build --release -p livmo-cli --target ${{ matrix.target }}
           else
             cargo build --release -p livmo-cli --target ${{ matrix.target }}
           fi
@@ -281,6 +295,9 @@ jobs:
           - action: cross
             target: x86_64-unknown-illumos
             asset_name: livmo-cli-illumos-x86_64
+          - action: cross
+            target: armv5te-unknown-linux-musleabi
+            asset_name: livmo-cli-linux-armv5te-musl
           - action: apt-gcc
             target: sparc64-unknown-linux-gnu
             linker_pkg: gcc-sparc64-linux-gnu

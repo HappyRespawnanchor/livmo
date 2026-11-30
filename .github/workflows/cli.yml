@@ -116,13 +116,9 @@ jobs:
             artifact_name: livmo-cli-linux-armv5te
             bin_name: livmo
             archive_ext: tar.gz
-            zig: true
-          - os: ubuntu-latest
-            target: armv5te-unknown-linux-musleabi
-            artifact_name: livmo-cli-linux-armv5te-musl
-            bin_name: livmo
-            archive_ext: tar.gz
-            zig: true
+            zig: false
+            linker_pkg: gcc-arm-linux-gnueabi
+            linker_bin: arm-linux-gnueabi-gcc
           - os: ubuntu-latest
             target: i686-unknown-linux-gnu
             artifact_name: livmo-cli-linux-i686
@@ -152,7 +148,9 @@ jobs:
             artifact_name: livmo-cli-linux-riscv64
             bin_name: livmo
             archive_ext: tar.gz
-            zig: true
+            zig: false
+            linker_pkg: gcc-riscv64-linux-gnu
+            linker_bin: riscv64-linux-gnu-gcc
           - os: ubuntu-latest
             target: riscv64gc-unknown-linux-musl
             artifact_name: livmo-cli-linux-riscv64-musl
@@ -176,7 +174,9 @@ jobs:
             artifact_name: livmo-cli-linux-ppc64
             bin_name: livmo
             archive_ext: tar.gz
-            zig: true
+            zig: false
+            linker_pkg: gcc-powerpc64-linux-gnu
+            linker_bin: powerpc64-linux-gnu-gcc
           - os: ubuntu-latest
             target: powerpc64-unknown-linux-musl
             artifact_name: livmo-cli-linux-ppc64-musl
@@ -188,19 +188,25 @@ jobs:
             artifact_name: livmo-cli-linux-powerpc
             bin_name: livmo
             archive_ext: tar.gz
-            zig: true
+            zig: false
+            linker_pkg: gcc-powerpc-linux-gnu
+            linker_bin: powerpc-linux-gnu-gcc
           - os: ubuntu-latest
             target: s390x-unknown-linux-gnu
             artifact_name: livmo-cli-linux-s390x
             bin_name: livmo
             archive_ext: tar.gz
-            zig: true
+            zig: false
+            linker_pkg: gcc-s390x-linux-gnu
+            linker_bin: s390x-linux-gnu-gcc
           - os: ubuntu-latest
             target: loongarch64-unknown-linux-gnu
             artifact_name: livmo-cli-linux-loongarch64
             bin_name: livmo
             archive_ext: tar.gz
-            zig: true
+            zig: false
+            linker_pkg: gcc-loongarch64-linux-gnu
+            linker_bin: loongarch64-linux-gnu-gcc
           - os: ubuntu-latest
             target: loongarch64-unknown-linux-musl
             artifact_name: livmo-cli-linux-loongarch64-musl
@@ -257,11 +263,17 @@ jobs:
         if: matrix.zig
         uses: mlugg/setup-zig@v2
         with:
-          version: "0.13.0"
+          version: "0.14.0"
 
       - name: Install cargo-zigbuild
         if: matrix.zig
         uses: taiki-e/install-action@cargo-zigbuild
+
+      - name: Install cross-gcc linker
+        if: matrix.linker_pkg != ''
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y "${{ matrix.linker_pkg }}"
 
       - name: Cache Cargo dependencies
         uses: actions/cache@v4
@@ -276,6 +288,10 @@ jobs:
         run: |
           if [ "${{ matrix.zig }}" = "true" ]; then
             cargo zigbuild --release -p livmo-cli --target ${{ matrix.target }}
+          elif [ -n "${{ matrix.linker_bin }}" ]; then
+            TARGET_ENV="CARGO_TARGET_$(echo '${{ matrix.target }}' | tr '[:lower:]-' '[:upper:]_')_LINKER"
+            export "${TARGET_ENV}=${{ matrix.linker_bin }}"
+            cargo build --release -p livmo-cli --target ${{ matrix.target }}
           else
             cargo build --release -p livmo-cli --target ${{ matrix.target }}
           fi
@@ -333,6 +349,10 @@ jobs:
             action: cross
             target: x86_64-unknown-illumos
             artifact_name: livmo-cli-illumos-x86_64
+          - name: linux-armv5te-musl
+            action: cross
+            target: armv5te-unknown-linux-musleabi
+            artifact_name: livmo-cli-linux-armv5te-musl
           - name: linux-sparc64
             action: apt-gcc
             target: sparc64-unknown-linux-gnu
