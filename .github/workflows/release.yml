@@ -230,7 +230,9 @@ jobs:
         with:
           targets: ${{ matrix.target }}
       - if: matrix.zig
-        uses: mlugg/setup-zig@v1
+        uses: mlugg/setup-zig@v2
+        with:
+          version: "0.13.0"
       - if: matrix.zig
         uses: taiki-e/install-action@cargo-zigbuild
       - shell: bash
@@ -267,7 +269,8 @@ jobs:
             asset_name: livmo-cli-freebsd-x86_64
           - action: openbsd
             asset_name: livmo-cli-openbsd-x86_64
-          - action: netbsd
+          - action: cross
+            target: x86_64-unknown-netbsd
             asset_name: livmo-cli-netbsd-x86_64
           - action: cross
             target: aarch64-unknown-freebsd
@@ -278,8 +281,10 @@ jobs:
           - action: cross
             target: x86_64-unknown-illumos
             asset_name: livmo-cli-illumos-x86_64
-          - action: cross
+          - action: apt-gcc
             target: sparc64-unknown-linux-gnu
+            linker_pkg: gcc-sparc64-linux-gnu
+            linker_bin: sparc64-linux-gnu-gcc
             asset_name: livmo-cli-linux-sparc64
     runs-on: ubuntu-latest
     steps:
@@ -302,22 +307,24 @@ jobs:
             mkdir -p dist/out
             cp target/release/livmo README.md README.zh-CN.md LICENSE dist/
             tar -czf "dist/out/${{ matrix.asset_name }}.tar.gz" -C dist livmo README.md README.zh-CN.md LICENSE
-      - if: matrix.action == 'netbsd'
-        uses: vmactions/netbsd-vm@v1
-        with:
-          prepare: pkgin -y install rust
-          run: |
-            cargo build --release -p livmo-cli
-            mkdir -p dist/out
-            cp target/release/livmo README.md README.zh-CN.md LICENSE dist/
-            tar -czf "dist/out/${{ matrix.asset_name }}.tar.gz" -C dist livmo README.md README.zh-CN.md LICENSE
-      - if: matrix.action == 'cross'
+      - if: matrix.action == 'cross' || matrix.action == 'apt-gcc'
         uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
       - if: matrix.action == 'cross'
         uses: taiki-e/install-action@cross
       - if: matrix.action == 'cross'
         run: |
           cross build --release -p livmo-cli --target ${{ matrix.target }}
+          mkdir -p dist/out
+          cp "target/${{ matrix.target }}/release/livmo" README.md README.zh-CN.md LICENSE dist/
+          tar -czf "dist/out/${{ matrix.asset_name }}.tar.gz" -C dist livmo README.md README.zh-CN.md LICENSE
+      - if: matrix.action == 'apt-gcc'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y "${{ matrix.linker_pkg }}"
+          CARGO_TARGET_SPARC64_UNKNOWN_LINUX_GNU_LINKER="${{ matrix.linker_bin }}" \
+            cargo build --release -p livmo-cli --target "${{ matrix.target }}"
           mkdir -p dist/out
           cp "target/${{ matrix.target }}/release/livmo" README.md README.zh-CN.md LICENSE dist/
           tar -czf "dist/out/${{ matrix.asset_name }}.tar.gz" -C dist livmo README.md README.zh-CN.md LICENSE
