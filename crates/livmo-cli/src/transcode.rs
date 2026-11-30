@@ -1,14 +1,14 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use livmo_core::{LivmoError, MediaTranscoder};
 
 use crate::i18n::{self, Lang};
 
-static TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
+static TMP_COUNTER: AtomicUsize = AtomicUsize::new(0);
 
 /// CLI transcoder backed by `ffmpeg` in `PATH`.
 ///
