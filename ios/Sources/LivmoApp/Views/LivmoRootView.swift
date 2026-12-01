@@ -1,3 +1,4 @@
+import AVFoundation
 import AVKit
 #if canImport(LivmoFFI)
 import LivmoFFI
@@ -517,10 +518,38 @@ struct LivmoBatchActionBar: View {
     }
 }
 
+private final class LoopingPlayerContainerView: UIView {
+    override class var layerClass: AnyClass { AVPlayerLayer.self }
+
+    var playerLayer: AVPlayerLayer {
+        layer as! AVPlayerLayer
+    }
+}
+
+private struct LoopingVideoSurface: UIViewRepresentable {
+    let player: AVQueuePlayer
+
+    func makeUIView(context: Context) -> LoopingPlayerContainerView {
+        let view = LoopingPlayerContainerView()
+        view.backgroundColor = .black
+        view.isUserInteractionEnabled = false
+        view.playerLayer.videoGravity = .resizeAspect
+        view.playerLayer.player = player
+        return view
+    }
+
+    func updateUIView(_ uiView: LoopingPlayerContainerView, context: Context) {
+        if uiView.playerLayer.player !== player {
+            uiView.playerLayer.player = player
+        }
+    }
+}
+
 struct DynamicPreviewPlayerCard: View {
     let item: MediaTaskItem
 
-    @State private var player: AVPlayer?
+    @State private var player: AVQueuePlayer?
+    @State private var looper: AVPlayerLooper?
     @State private var tempPreviewDir: URL?
     @State private var isLoading = false
     @State private var errorMessage: String?
@@ -528,9 +557,11 @@ struct DynamicPreviewPlayerCard: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             if let player {
-                VideoPlayer(player: player)
+                LoopingVideoSurface(player: player)
                     .frame(height: 220)
+                    .background(Color.black)
                     .clipShape(RoundedRectangle(cornerRadius: 16))
+                    .allowsHitTesting(false)
 
                 HStack {
                     Spacer()
@@ -583,6 +614,8 @@ struct DynamicPreviewPlayerCard: View {
 
     private func cleanupPlayer() {
         player?.pause()
+        looper?.disableLooping()
+        looper = nil
         player = nil
         errorMessage = nil
         if let dir = tempPreviewDir {
@@ -604,10 +637,13 @@ struct DynamicPreviewPlayerCard: View {
                 let playableURL = try await Self.resolvePlayableVideoURL(for: targetItem, workingDir: dir)
                 await MainActor.run {
                     tempPreviewDir = dir
-                    let avPlayer = AVPlayer(url: playableURL)
-                    player = avPlayer
+                    let templateItem = AVPlayerItem(url: playableURL)
+                    let queuePlayer = AVQueuePlayer()
+                    let playerLooper = AVPlayerLooper(player: queuePlayer, templateItem: templateItem)
+                    player = queuePlayer
+                    looper = playerLooper
                     isLoading = false
-                    avPlayer.play()
+                    queuePlayer.play()
                 }
             } catch {
                 await MainActor.run {
@@ -640,8 +676,14 @@ struct DynamicPreviewPlayerCard: View {
             }
             if let videoLen = item.videoLength, videoLen > 0 {
                 let dest = workingDir.appendingPathComponent("preview.mp4")
+                let videoOff = item.videoOffset
                 return try await Task.detached(priority: .userInitiated) {
-                    try extractEmbeddedVideo(from: exportedPrimary, videoLength: videoLen, into: dest)
+                    try extractEmbeddedVideo(
+                        from: exportedPrimary,
+                        videoOffset: videoOff,
+                        videoLength: videoLen,
+                        into: dest
+                    )
                 }.value
             }
             throw NSError(
@@ -653,8 +695,14 @@ struct DynamicPreviewPlayerCard: View {
 
         if let videoLen = item.videoLength, videoLen > 0, let primary = item.inputURL {
             let dest = workingDir.appendingPathComponent("preview.mp4")
+            let videoOff = item.videoOffset
             return try await Task.detached(priority: .userInitiated) {
-                try extractEmbeddedVideo(from: primary, videoLength: videoLen, into: dest)
+                try extractEmbeddedVideo(
+                    from: primary,
+                    videoOffset: videoOff,
+                    videoLength: videoLen,
+                    into: dest
+                )
             }.value
         }
 
@@ -665,25 +713,44 @@ struct DynamicPreviewPlayerCard: View {
         )
     }
 
-    nonisolated private static func extractEmbeddedVideo(from sourceURL: URL, videoLength: UInt64, into destURL: URL) throws -> URL {
+    nonisolated private static func extractEmbeddedVideo(
+        from sourceURL: URL,
+        videoOffset: UInt64?,
+        videoLength: UInt64,
+        into destURL: URL
+    ) throws -> URL {
         let attrs = try FileManager.default.attributesOfItem(atPath: sourceURL.path)
         guard let totalSize = (attrs[.size] as? NSNumber)?.uint64Value,
               videoLength > 0, totalSize > videoLength
         else {
             throw NSError(domain: "LivmoPreview", code: 1, userInfo: [NSLocalizedDescriptionKey: "Invalid embedded video offset"])
         }
-        let offset = totalSize - videoLength
+
+        var resolvedOffset = videoOffset
+        #if canImport(LivmoFFI)
+        if resolvedOffset == nil {
+            resolvedOffset = try? inspectFile(path: sourceURL.path).videoOffset
+        }
+        #endif
+        let offset = resolvedOffset ?? (totalSize - videoLength)
+        guard offset + videoLength <= totalSize else {
+            throw NSError(domain: "LivmoPreview", code: 1, userInfo: [NSLocalizedDescriptionKey: "Invalid embedded video offset"])
+        }
+
         let handle = try FileHandle(forReadingFrom: sourceURL)
         defer { try? handle.close() }
         try handle.seek(toOffset: offset)
         FileManager.default.createFile(atPath: destURL.path, contents: nil)
         let outHandle = try FileHandle(forWritingTo: destURL)
         defer { try? outHandle.close() }
-        let chunkSize = 262_144
-        while true {
-            let chunk = handle.readData(ofLength: chunkSize)
+        let chunkSize: UInt64 = 262_144
+        var remaining = videoLength
+        while remaining > 0 {
+            let toRead = Int(min(chunkSize, remaining))
+            let chunk = handle.readData(ofLength: toRead)
             if chunk.isEmpty { break }
             outHandle.write(chunk)
+            remaining -= UInt64(chunk.count)
         }
         return destURL
     }

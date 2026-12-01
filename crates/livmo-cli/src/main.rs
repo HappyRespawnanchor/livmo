@@ -2,7 +2,7 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use clap::{CommandFactory, FromArgMatches, Parser, Subcommand};
+use clap::{CommandFactory, FromArgMatches, Parser, Subcommand, ValueEnum};
 use rayon::prelude::*;
 use walkdir::WalkDir;
 
@@ -12,25 +12,41 @@ use i18n::Lang;
 use transcode::FfmpegTranscoder;
 
 use livmo_core::{
-    ConvertMode, ConvertOptions, InspectReport, MediaKind, find_live_photo_video_pair,
-    inspect_path, live_to_motion_with_transcoder, motion_to_live_with_transcoder,
-    to_huawei_live_with_transcoder,
+    ConvertMode, ConvertOptions, InspectReport, MediaKind, MotionPhotoVersion,
+    find_live_photo_video_pair, inspect_path, live_to_motion_with_transcoder,
+    motion_to_live_with_transcoder, to_huawei_live_with_transcoder,
 };
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
+enum TargetFormat {
+    /// Auto-flip: Motion/Huawei -> Live Photo, Live Photo -> Motion Photo
+    Auto,
+    /// Apple Live Photo (.jpg/.heic + .mov pair)
+    #[value(alias = "apple", alias = "live-photo")]
+    Live,
+    /// Google/Samsung Motion Photo (.jpg)
+    #[value(alias = "google", alias = "motion-photo")]
+    Motion,
+    /// Huawei / HarmonyOS Live Photo (.jpg)
+    #[value(alias = "harmony", alias = "harmonyos", alias = "huawei-live")]
+    Huawei,
+}
 
 #[derive(Parser)]
 #[command(
     name = "livmo",
     version,
     disable_version_flag = true,
-    about = "Lossless bidirectional converter between Google Motion Photo and Apple Live Photo",
+    about = "Lossless 3-way converter between Google Motion Photo, Apple Live Photo, and Huawei Live Photo",
     args_conflicts_with_subcommands = true,
     arg_required_else_help = true,
     after_help = "\
 Examples:
-  livmo ./photos -o ./out -y            Auto-detect & convert directory (shorthand for `convert`)
-  livmo ./photos -o ./out -c            Compatibility mode (transcode HEIC->JPG, LPCM->AAC; copy video)
-  livmo to-live PXL_001.jpg -o ./out    Convert Motion Photo -> Live Photo (.jpg + .mov)
-  livmo to-motion IMG_001.jpg -o ./out  Convert Live Photo pair -> Motion Photo (.jpg)
+  livmo ./photos -t huawei -o ./out     Convert all live/motion photos to Huawei Live Photo
+  livmo ./photos -t motion -o ./out     Convert all to Google Motion Photo (.jpg)
+  livmo ./photos -t live -o ./out       Convert all to Apple Live Photo (.jpg + .mov)
+  livmo ./photos -o ./out -c            Auto-flip in compat mode (HEIC->JPG, LPCM->AAC)
+  livmo IMG_001.jpg --video a.mov -t huawei  Convert explicit pair to Huawei Live Photo
   livmo inspect ./photos --json         Inspect metadata as JSON"
 )]
 struct Cli {
@@ -39,6 +55,18 @@ struct Cli {
 
     /// Input files or directories (shorthand for `livmo convert <INPUTS>...`)
     inputs: Vec<PathBuf>,
+
+    /// Target format: auto, live, motion, huawei
+    #[arg(short = 't', long = "to", value_enum, default_value_t = TargetFormat::Auto)]
+    to: TargetFormat,
+
+    /// Explicit paired .mov video path (single-file conversion)
+    #[arg(long)]
+    video: Option<PathBuf>,
+
+    /// Explicit UUID AssetIdentifier (single-file conversion to live)
+    #[arg(long)]
+    asset_id: Option<String>,
 
     /// Output directory (defaults to each input file's directory)
     #[arg(short, long)]
@@ -143,12 +171,24 @@ enum Commands {
         compat: bool,
     },
 
-    /// Auto-detect Motion Photos and Live Photo pairs and convert them in parallel
+    /// Auto-detect or convert any input format to a target format (`live`, `motion`, `huawei`) in parallel
     #[command(aliases = ["conv", "c"])]
     Convert {
         /// Input files or directories
         #[arg(required = true)]
         inputs: Vec<PathBuf>,
+
+        /// Target format: auto, live, motion, huawei
+        #[arg(short = 't', long = "to", value_enum, default_value_t = TargetFormat::Auto)]
+        to: TargetFormat,
+
+        /// Explicit paired .mov video path (single-file conversion)
+        #[arg(long)]
+        video: Option<PathBuf>,
+
+        /// Explicit UUID AssetIdentifier (single-file conversion to live)
+        #[arg(long)]
+        asset_id: Option<String>,
 
         /// Output directory (defaults to each input file's directory)
         #[arg(short, long)]
@@ -195,7 +235,20 @@ fn run(cli: Cli, lang: Lang) -> Result<bool, String> {
             if cli.inputs.is_empty() {
                 return Err(i18n::msg_no_inputs_specified(lang).into());
             }
-            run_convert(cli.inputs, cli.output, cli.overwrite, cli.compat, quiet, lang)
+            run_convert(
+                ConvertRequest {
+                    inputs: cli.inputs,
+                    target: cli.to,
+                    video: cli.video,
+                    asset_id: cli.asset_id,
+                    output: cli.output,
+                    overwrite: cli.overwrite,
+                    compat: cli.compat,
+                    quiet,
+                    label: "convert",
+                },
+                lang,
+            )
         }
         Some(Commands::Inspect { paths, json }) => {
             let files = collect_files(&paths);
@@ -249,52 +302,20 @@ fn run(cli: Cli, lang: Lang) -> Result<bool, String> {
             overwrite,
             compat,
             asset_id,
-        }) => {
-            let files = collect_files(&inputs);
-            if files.is_empty() {
-                return Err(i18n::msg_no_input_files_found(lang).into());
-            }
-            if asset_id.is_some() && files.len() > 1 {
-                return Err(i18n::msg_asset_id_single_only(lang).into());
-            }
-
-            let opts = ConvertOptions {
-                overwrite,
+        }) => run_convert(
+            ConvertRequest {
+                inputs,
+                target: TargetFormat::Live,
+                video: None,
                 asset_id,
-                mode: if compat {
-                    ConvertMode::Compat
-                } else {
-                    ConvertMode::Lossless
-                },
-            };
-            let transcoder = FfmpegTranscoder { lang };
-
-            let outcomes: Vec<(PathBuf, Result<String, String>)> = files
-                .par_iter()
-                .map(|input| {
-                    let out_dir = resolve_output_dir(input, output.as_deref());
-                    let res = motion_to_live_with_transcoder(
-                        input,
-                        &out_dir,
-                        &opts,
-                        if compat { Some(&transcoder) } else { None },
-                    )
-                    .map(|o| {
-                        format!(
-                            "{} -> {} + {} (asset_id={})",
-                            input.display(),
-                            o.image_path.display(),
-                            o.video_path.display(),
-                            o.asset_id
-                        )
-                    })
-                    .map_err(|e| e.to_string());
-                    (input.clone(), res)
-                })
-                .collect();
-
-            Ok(report_batch("to-live", &outcomes, quiet, lang))
-        }
+                output,
+                overwrite,
+                compat,
+                quiet,
+                label: "to-live",
+            },
+            lang,
+        ),
 
         Some(Commands::ToMotion {
             inputs,
@@ -302,52 +323,20 @@ fn run(cli: Cli, lang: Lang) -> Result<bool, String> {
             output,
             overwrite,
             compat,
-        }) => {
-            let files = collect_files(&inputs);
-            if files.is_empty() {
-                return Err(i18n::msg_no_input_files_found(lang).into());
-            }
-            if video.is_some() && files.len() > 1 {
-                return Err(i18n::msg_video_single_only(lang).into());
-            }
-
-            let opts = ConvertOptions {
-                overwrite,
+        }) => run_convert(
+            ConvertRequest {
+                inputs,
+                target: TargetFormat::Motion,
+                video,
                 asset_id: None,
-                mode: if compat {
-                    ConvertMode::Compat
-                } else {
-                    ConvertMode::Lossless
-                },
-            };
-            let transcoder = FfmpegTranscoder { lang };
-
-            let outcomes: Vec<(PathBuf, Result<String, String>)> = files
-                .par_iter()
-                .map(|input| {
-                    let out_dir = resolve_output_dir(input, output.as_deref());
-                    let res = live_to_motion_with_transcoder(
-                        input,
-                        video.as_deref(),
-                        &out_dir,
-                        &opts,
-                        if compat { Some(&transcoder) } else { None },
-                    )
-                    .map(|o| {
-                        format!(
-                            "{} -> {} (video={} bytes)",
-                            input.display(),
-                            o.output_path.display(),
-                            o.video_size
-                        )
-                    })
-                    .map_err(|e| e.to_string());
-                    (input.clone(), res)
-                })
-                .collect();
-
-            Ok(report_batch("to-motion", &outcomes, quiet, lang))
-        }
+                output,
+                overwrite,
+                compat,
+                quiet,
+                label: "to-motion",
+            },
+            lang,
+        ),
 
         Some(Commands::ToHuawei {
             inputs,
@@ -355,59 +344,43 @@ fn run(cli: Cli, lang: Lang) -> Result<bool, String> {
             output,
             overwrite,
             compat,
-        }) => {
-            let files = collect_files(&inputs);
-            if files.is_empty() {
-                return Err(i18n::msg_no_input_files_found(lang).into());
-            }
-            if video.is_some() && files.len() > 1 {
-                return Err(i18n::msg_video_single_only(lang).into());
-            }
-
-            let opts = ConvertOptions {
-                overwrite,
+        }) => run_convert(
+            ConvertRequest {
+                inputs,
+                target: TargetFormat::Huawei,
+                video,
                 asset_id: None,
-                mode: if compat {
-                    ConvertMode::Compat
-                } else {
-                    ConvertMode::Lossless
-                },
-            };
-            let transcoder = FfmpegTranscoder { lang };
-
-            let outcomes: Vec<(PathBuf, Result<String, String>)> = files
-                .par_iter()
-                .map(|input| {
-                    let out_dir = resolve_output_dir(input, output.as_deref());
-                    let res = to_huawei_live_with_transcoder(
-                        input,
-                        video.as_deref(),
-                        &out_dir,
-                        &opts,
-                        if compat { Some(&transcoder) } else { None },
-                    )
-                    .map(|o| {
-                        format!(
-                            "{} -> {} (huawei_live, video={} bytes)",
-                            input.display(),
-                            o.output_path.display(),
-                            o.video_size
-                        )
-                    })
-                    .map_err(|e| e.to_string());
-                    (input.clone(), res)
-                })
-                .collect();
-
-            Ok(report_batch("to-huawei", &outcomes, quiet, lang))
-        }
+                output,
+                overwrite,
+                compat,
+                quiet,
+                label: "to-huawei",
+            },
+            lang,
+        ),
 
         Some(Commands::Convert {
             inputs,
+            to,
+            video,
+            asset_id,
             output,
             overwrite,
             compat,
-        }) => run_convert(inputs, output, overwrite, compat, quiet, lang),
+        }) => run_convert(
+            ConvertRequest {
+                inputs,
+                target: to,
+                video,
+                asset_id,
+                output,
+                overwrite,
+                compat,
+                quiet,
+                label: "convert",
+            },
+            lang,
+        ),
 
         Some(Commands::Version) => {
             println!("livmo {}", env!("CARGO_PKG_VERSION"));
@@ -416,118 +389,293 @@ fn run(cli: Cli, lang: Lang) -> Result<bool, String> {
     }
 }
 
-fn run_convert(
+struct ConvertRequest {
     inputs: Vec<PathBuf>,
+    target: TargetFormat,
+    video: Option<PathBuf>,
+    asset_id: Option<String>,
     output: Option<PathBuf>,
     overwrite: bool,
     compat: bool,
     quiet: bool,
-    lang: Lang,
-) -> Result<bool, String> {
-    let files = collect_files(&inputs);
+    label: &'static str,
+}
+
+enum JobOutcome {
+    Converted(String),
+    Skipped(String),
+}
+
+enum ConvertJob {
+    ToLive(PathBuf),
+    ToMotion {
+        image: PathBuf,
+        video: Option<PathBuf>,
+        from_tag: &'static str,
+    },
+    ToHuawei {
+        image: PathBuf,
+        video: Option<PathBuf>,
+        from_tag: &'static str,
+    },
+    Skip {
+        input: PathBuf,
+        format_name: &'static str,
+    },
+}
+
+fn is_huawei_report(report: &InspectReport) -> bool {
+    report.kind == MediaKind::MotionPhoto
+        && report.motion_version == Some(MotionPhotoVersion::HuaweiLive)
+}
+
+fn run_convert(req: ConvertRequest, lang: Lang) -> Result<bool, String> {
+    let files = collect_files(&req.inputs);
     if files.is_empty() {
         return Err(i18n::msg_no_input_files_found(lang).into());
     }
+    if req.asset_id.is_some() && files.len() > 1 {
+        return Err(i18n::msg_asset_id_single_only(lang).into());
+    }
+    if req.video.is_some() && files.len() > 1 {
+        return Err(i18n::msg_video_single_only(lang).into());
+    }
 
-    // Inspect all inputs in parallel first so we can pair Live Photos cleanly
-    // and avoid double-processing paired `.mov` files.
-    let inspected: Vec<InspectReport> = files
-        .par_iter()
-        .filter_map(|p| inspect_path(p).ok())
-        .collect();
-
-    let mut paired_videos: HashSet<PathBuf> = HashSet::new();
     let mut jobs: Vec<ConvertJob> = Vec::new();
 
-    for report in &inspected {
-        match report.kind {
-            MediaKind::MotionPhoto => {
-                jobs.push(ConvertJob::MotionToLive(report.path.clone()));
-            }
-            MediaKind::LivePhotoImage | MediaKind::StillImage => {
-                if let Some(mov) = find_live_photo_video_pair(&report.path) {
-                    let canonical_mov = std::fs::canonicalize(&mov).unwrap_or(mov.clone());
-                    paired_videos.insert(canonical_mov);
-                    jobs.push(ConvertJob::LiveToMotion {
-                        image: report.path.clone(),
-                        video: mov,
+    if let Some(video_path) = req.video.clone() {
+        let input = files[0].clone();
+        match req.target {
+            TargetFormat::Auto | TargetFormat::Motion => jobs.push(ConvertJob::ToMotion {
+                image: input,
+                video: Some(video_path),
+                from_tag: "live->motion",
+            }),
+            TargetFormat::Huawei => jobs.push(ConvertJob::ToHuawei {
+                image: input,
+                video: Some(video_path),
+                from_tag: "live->huawei",
+            }),
+            TargetFormat::Live => jobs.push(ConvertJob::Skip {
+                input,
+                format_name: "live_photo",
+            }),
+        }
+    } else if req.inputs.len() == 1 && req.inputs[0].is_file() && req.target != TargetFormat::Auto {
+        let input = files[0].clone();
+        match req.target {
+            TargetFormat::Live => {
+                if let Ok(r) = inspect_path(&input)
+                    && r.kind == MediaKind::LivePhotoImage
+                    && find_live_photo_video_pair(&input).is_some()
+                {
+                    jobs.push(ConvertJob::Skip {
+                        input,
+                        format_name: "live_photo",
                     });
+                } else {
+                    jobs.push(ConvertJob::ToLive(input));
                 }
             }
-            MediaKind::LivePhotoVideo | MediaKind::Video | MediaKind::Unknown => {}
+            TargetFormat::Motion => jobs.push(ConvertJob::ToMotion {
+                image: input,
+                video: None,
+                from_tag: "to-motion",
+            }),
+            TargetFormat::Huawei => jobs.push(ConvertJob::ToHuawei {
+                image: input,
+                video: None,
+                from_tag: "to-huawei",
+            }),
+            TargetFormat::Auto => unreachable!(),
+        }
+    } else {
+        // Inspect all inputs in parallel so we can pair Live Photos cleanly
+        // and avoid treating paired `.mov` sidecars as standalone inputs.
+        let inspected: Vec<InspectReport> = files
+            .par_iter()
+            .filter_map(|p| inspect_path(p).ok())
+            .collect();
+
+        for report in &inspected {
+            let is_huawei = is_huawei_report(report);
+            let is_motion = report.kind == MediaKind::MotionPhoto && !is_huawei;
+            let live_pair = if matches!(report.kind, MediaKind::LivePhotoImage | MediaKind::StillImage) {
+                find_live_photo_video_pair(&report.path)
+            } else {
+                None
+            };
+
+            match req.target {
+                TargetFormat::Auto => {
+                    if report.kind == MediaKind::MotionPhoto {
+                        jobs.push(ConvertJob::ToLive(report.path.clone()));
+                    } else if let Some(mov) = live_pair {
+                        jobs.push(ConvertJob::ToMotion {
+                            image: report.path.clone(),
+                            video: Some(mov),
+                            from_tag: "live->motion",
+                        });
+                    }
+                }
+                TargetFormat::Live => {
+                    if report.kind == MediaKind::MotionPhoto {
+                        jobs.push(ConvertJob::ToLive(report.path.clone()));
+                    } else if report.kind == MediaKind::LivePhotoImage && live_pair.is_some() {
+                        jobs.push(ConvertJob::Skip {
+                            input: report.path.clone(),
+                            format_name: "live_photo",
+                        });
+                    }
+                }
+                TargetFormat::Motion => {
+                    if let Some(mov) = live_pair {
+                        jobs.push(ConvertJob::ToMotion {
+                            image: report.path.clone(),
+                            video: Some(mov),
+                            from_tag: "live->motion",
+                        });
+                    } else if is_huawei {
+                        jobs.push(ConvertJob::ToMotion {
+                            image: report.path.clone(),
+                            video: None,
+                            from_tag: "huawei->motion",
+                        });
+                    } else if is_motion {
+                        jobs.push(ConvertJob::Skip {
+                            input: report.path.clone(),
+                            format_name: "motion_photo",
+                        });
+                    }
+                }
+                TargetFormat::Huawei => {
+                    if let Some(mov) = live_pair {
+                        jobs.push(ConvertJob::ToHuawei {
+                            image: report.path.clone(),
+                            video: Some(mov),
+                            from_tag: "live->huawei",
+                        });
+                    } else if is_motion {
+                        jobs.push(ConvertJob::ToHuawei {
+                            image: report.path.clone(),
+                            video: None,
+                            from_tag: "motion->huawei",
+                        });
+                    } else if is_huawei {
+                        jobs.push(ConvertJob::Skip {
+                            input: report.path.clone(),
+                            format_name: "huawei_live",
+                        });
+                    }
+                }
+            }
         }
     }
 
-    let _ = paired_videos;
     if jobs.is_empty() {
-        if !quiet {
+        if !req.quiet {
             println!("{}", i18n::msg_no_convertible(lang));
         }
         return Ok(false);
     }
 
     let opts = ConvertOptions {
-        overwrite,
-        asset_id: None,
-        mode: if compat {
+        overwrite: req.overwrite,
+        asset_id: req.asset_id,
+        mode: if req.compat {
             ConvertMode::Compat
         } else {
             ConvertMode::Lossless
         },
     };
     let transcoder = FfmpegTranscoder { lang };
+    let tc_opt: Option<&dyn livmo_core::MediaTranscoder> =
+        if req.compat { Some(&transcoder) } else { None };
 
-    let outcomes: Vec<(PathBuf, Result<String, String>)> = jobs
+    let outcomes: Vec<(PathBuf, Result<JobOutcome, String>)> = jobs
         .par_iter()
         .map(|job| match job {
-            ConvertJob::MotionToLive(input) => {
-                let out_dir = resolve_output_dir(input, output.as_deref());
-                let res = motion_to_live_with_transcoder(
-                    input,
-                    &out_dir,
-                    &opts,
-                    if compat { Some(&transcoder) } else { None },
-                )
-                .map(|o| {
-                    format!(
-                        "[motion->live] {} -> {} + {}",
-                        input.display(),
-                        o.image_path.display(),
-                        o.video_path.display()
-                    )
-                })
-                .map_err(|e| e.to_string());
+            ConvertJob::ToLive(input) => {
+                let out_dir = resolve_output_dir(input, req.output.as_deref());
+                let res = motion_to_live_with_transcoder(input, &out_dir, &opts, tc_opt)
+                    .map(|o| {
+                        JobOutcome::Converted(format!(
+                            "[->live] {} -> {} + {} (asset_id={})",
+                            input.display(),
+                            o.image_path.display(),
+                            o.video_path.display(),
+                            o.asset_id
+                        ))
+                    })
+                    .map_err(|e| e.to_string());
                 (input.clone(), res)
             }
-            ConvertJob::LiveToMotion { image, video } => {
-                let out_dir = resolve_output_dir(image, output.as_deref());
+            ConvertJob::ToMotion {
+                image,
+                video,
+                from_tag,
+            } => {
+                let out_dir = resolve_output_dir(image, req.output.as_deref());
                 let res = live_to_motion_with_transcoder(
                     image,
-                    Some(video),
+                    video.as_deref(),
                     &out_dir,
                     &opts,
-                    if compat { Some(&transcoder) } else { None },
+                    tc_opt,
                 )
                 .map(|o| {
-                    format!(
-                        "[live->motion] {} + {} -> {}",
-                        image.display(),
-                        video.display(),
-                        o.output_path.display()
-                    )
+                    let src = match video {
+                        Some(v) => format!("{} + {}", image.display(), v.display()),
+                        None => format!("{}", image.display()),
+                    };
+                    JobOutcome::Converted(format!(
+                        "[{from_tag}] {src} -> {} (video={} bytes)",
+                        o.output_path.display(),
+                        o.video_size
+                    ))
                 })
                 .map_err(|e| e.to_string());
                 (image.clone(), res)
             }
+            ConvertJob::ToHuawei {
+                image,
+                video,
+                from_tag,
+            } => {
+                let out_dir = resolve_output_dir(image, req.output.as_deref());
+                let res = to_huawei_live_with_transcoder(
+                    image,
+                    video.as_deref(),
+                    &out_dir,
+                    &opts,
+                    tc_opt,
+                )
+                .map(|o| {
+                    let src = match video {
+                        Some(v) => format!("{} + {}", image.display(), v.display()),
+                        None => format!("{}", image.display()),
+                    };
+                    JobOutcome::Converted(format!(
+                        "[{from_tag}] {src} -> {} (huawei_live, video={} bytes)",
+                        o.output_path.display(),
+                        o.video_size
+                    ))
+                })
+                .map_err(|e| e.to_string());
+                (image.clone(), res)
+            }
+            ConvertJob::Skip { input, format_name } => (
+                input.clone(),
+                Ok(JobOutcome::Skipped(format!(
+                    "[skip] {} ({})",
+                    input.display(),
+                    i18n::msg_already_format(lang, format_name)
+                ))),
+            ),
         })
         .collect();
 
-    Ok(report_batch("convert", &outcomes, quiet, lang))
-}
-
-enum ConvertJob {
-    MotionToLive(PathBuf),
-    LiveToMotion { image: PathBuf, video: PathBuf },
+    Ok(report_batch(req.label, &outcomes, req.quiet, lang))
 }
 
 fn collect_files(inputs: &[PathBuf]) -> Vec<PathBuf> {
@@ -580,16 +728,23 @@ fn resolve_output_dir(input: &Path, explicit: Option<&Path>) -> PathBuf {
 
 fn report_batch(
     label: &str,
-    outcomes: &[(PathBuf, Result<String, String>)],
+    outcomes: &[(PathBuf, Result<JobOutcome, String>)],
     quiet: bool,
     lang: Lang,
 ) -> bool {
     let mut ok_count = 0usize;
+    let mut skip_count = 0usize;
     let mut err_count = 0usize;
     for (input, res) in outcomes {
         match res {
-            Ok(msg) => {
+            Ok(JobOutcome::Converted(msg)) => {
                 ok_count += 1;
+                if !quiet {
+                    println!("{msg}");
+                }
+            }
+            Ok(JobOutcome::Skipped(msg)) => {
+                skip_count += 1;
                 if !quiet {
                     println!("{msg}");
                 }
@@ -601,7 +756,10 @@ fn report_batch(
         }
     }
     if !quiet {
-        println!("{}", i18n::msg_batch_summary(lang, label, ok_count, err_count));
+        println!(
+            "{}",
+            i18n::msg_batch_summary(lang, label, ok_count, skip_count, err_count)
+        );
     }
     err_count > 0
 }

@@ -6,28 +6,82 @@ pub enum Lang {
     Zh,
 }
 
-/// Detect display language using POSIX locale environment precedence:
-/// `LIVMO_LANG` -> `LC_ALL` -> `LC_MESSAGES` -> `LANGUAGE` -> `LANG`.
+/// Detect display language using standard POSIX / GNU gettext locale conventions on Unix:
+/// `LC_ALL` -> `LC_MESSAGES` -> `LANG` (with `LANGUAGE` honored when the active locale is not `C`/`POSIX`).
+/// Non-Unix platforms always use English.
 pub fn detect_lang() -> Lang {
-    for var in ["LIVMO_LANG", "LC_ALL", "LC_MESSAGES", "LANGUAGE", "LANG"] {
-        if let Ok(raw) = std::env::var(var) {
-            let candidate = if var == "LANGUAGE" {
-                raw.split(':').next().unwrap_or("").trim()
-            } else {
-                raw.trim()
-            };
-            if candidate.is_empty() {
-                continue;
-            }
-            if candidate.eq_ignore_ascii_case("c") || candidate.eq_ignore_ascii_case("posix") {
-                return Lang::En;
-            }
-            if candidate.to_ascii_lowercase().starts_with("zh") {
-                return Lang::Zh;
-            }
+    #[cfg(unix)]
+    {
+        detect_lang_unix()
+    }
+    #[cfg(not(unix))]
+    {
+        Lang::En
+    }
+}
+
+#[cfg(unix)]
+fn is_c_locale(val: &str) -> bool {
+    val.eq_ignore_ascii_case("c")
+        || val.eq_ignore_ascii_case("posix")
+        || val.len() >= 2 && val[..2].eq_ignore_ascii_case("c.")
+}
+
+#[cfg(unix)]
+fn parse_lang_tag(val: &str) -> Lang {
+    let lower = val.trim().to_ascii_lowercase();
+    if lower.starts_with("zh") {
+        Lang::Zh
+    } else {
+        Lang::En
+    }
+}
+
+#[cfg(unix)]
+fn non_empty_env(name: &str) -> Option<String> {
+    std::env::var(name)
+        .ok()
+        .map(|v| v.trim().to_string())
+        .filter(|v| !v.is_empty())
+}
+
+#[cfg(unix)]
+fn detect_lang_language_list() -> Option<Lang> {
+    let raw = non_empty_env("LANGUAGE")?;
+    for part in raw.split(':') {
+        let candidate = part.trim();
+        if candidate.is_empty() {
+            continue;
+        }
+        if is_c_locale(candidate) {
+            return Some(Lang::En);
+        }
+        return Some(parse_lang_tag(candidate));
+    }
+    None
+}
+
+#[cfg(unix)]
+fn detect_lang_unix() -> Lang {
+    if let Some(lc_all) = non_empty_env("LC_ALL") {
+        if is_c_locale(&lc_all) {
             return Lang::En;
         }
+        return parse_lang_tag(&lc_all);
     }
+
+    for var in ["LC_MESSAGES", "LANG"] {
+        if let Some(val) = non_empty_env(var) {
+            if is_c_locale(&val) {
+                return Lang::En;
+            }
+            if let Some(lang) = detect_lang_language_list() {
+                return lang;
+            }
+            return parse_lang_tag(&val);
+        }
+    }
+
     Lang::En
 }
 
@@ -79,7 +133,7 @@ pub fn localize_command(cmd: Command, lang: Lang) -> Command {
             .help("显示帮助信息（使用 '--help' 查看更详细说明）")
     };
 
-    cmd.about("Google Motion Photo 与 Apple Live Photo 无损双向转换工具")
+    cmd.about("Google Motion Photo、Apple Live Photo 与华为/鸿蒙动态照片无损三格式互转工具")
         .override_usage("livmo [选项] [路径]...\n       livmo <子命令>")
         .help_template(ROOT_HELP_TEMPLATE_ZH)
         .disable_help_flag(true)
@@ -89,6 +143,18 @@ pub fn localize_command(cmd: Command, lang: Lang) -> Command {
         .mut_arg("inputs", |a| {
             a.value_name("路径")
                 .help("输入文件或目录（省略子命令时默认等价于 `livmo convert`）")
+        })
+        .mut_arg("to", |a| {
+            a.value_name("格式")
+                .help("目标格式: auto（自动互转）、live（苹果实况）、motion（谷歌动态）、huawei（华为动态）")
+        })
+        .mut_arg("video", |a| {
+            a.value_name("MOV")
+                .help("显式指定配对的 .mov 视频路径（仅单文件转换）")
+        })
+        .mut_arg("asset_id", |a| {
+            a.value_name("UUID")
+                .help("显式指定 UUID AssetIdentifier（仅单文件转为 live 时有效）")
         })
         .mut_arg("output", |a| {
             a.value_name("目录")
@@ -102,10 +168,11 @@ pub fn localize_command(cmd: Command, lang: Lang) -> Command {
         .after_help(
             "\
 示例:
-  livmo ./photos -o ./out -y            自动识别目录并并行双向转换（`convert` 简写）
-  livmo ./photos -o ./out -c            兼容模式转换（iPhone HEIC + LPCM 自动转安卓通吃 JPG）
-  livmo to-live PXL_001.jpg -o ./out    将 Motion Photo 转为 Live Photo（.jpg + .mov）
-  livmo to-motion IMG_001.jpg -o ./out  将 Live Photo 配对转为 Motion Photo（.jpg）
+  livmo ./photos -t huawei -o ./out     将目录内所有实况/动态照片统一转为华为动态照片
+  livmo ./photos -t motion -o ./out     统一转为 Google Motion Photo（.jpg）
+  livmo ./photos -t live -o ./out       统一转为 Apple Live Photo（.jpg + .mov）
+  livmo ./photos -o ./out -c            自动互转并启用兼容模式（HEIC/LPCM 自动转码）
+  livmo IMG_001.jpg --video a.mov -t huawei  手动指定配对视频并转为华为动态照片
   livmo inspect ./photos --json         以 JSON 格式查看文件元数据",
         )
         .mut_subcommand("inspect", |sub| {
@@ -181,12 +248,24 @@ pub fn localize_command(cmd: Command, lang: Lang) -> Command {
                 })
         })
         .mut_subcommand("convert", |sub| {
-            sub.about("自动识别 Motion Photo 与 Live Photo 配对并并行转换")
+            sub.about("自动识别或按目标格式（live / motion / huawei）并行转换")
                 .override_usage("livmo convert [选项] <路径>...")
                 .help_template(SUB_HELP_TEMPLATE_ZH)
                 .disable_help_flag(true)
                 .arg(help_arg())
                 .mut_arg("inputs", |a| a.value_name("路径").help("输入文件或目录"))
+                .mut_arg("to", |a| {
+                    a.value_name("格式")
+                        .help("目标格式: auto（自动互转）、live（苹果实况）、motion（谷歌动态）、huawei（华为动态）")
+                })
+                .mut_arg("video", |a| {
+                    a.value_name("MOV")
+                        .help("显式指定配对的 .mov 视频路径（仅单文件转换）")
+                })
+                .mut_arg("asset_id", |a| {
+                    a.value_name("UUID")
+                        .help("显式指定 UUID AssetIdentifier（仅单文件转为 live 时有效）")
+                })
                 .mut_arg("output", |a| {
                     a.value_name("目录")
                         .help("输出目录（默认输出到各输入文件所在目录）")
@@ -240,10 +319,30 @@ pub fn msg_no_convertible(lang: Lang) -> &'static str {
     }
 }
 
-pub fn msg_batch_summary(lang: Lang, label: &str, ok_count: usize, err_count: usize) -> String {
+pub fn msg_batch_summary(
+    lang: Lang,
+    label: &str,
+    ok_count: usize,
+    skip_count: usize,
+    err_count: usize,
+) -> String {
+    if skip_count > 0 {
+        match lang {
+            Lang::En => format!("{label}: {ok_count} succeeded, {skip_count} skipped, {err_count} failed"),
+            Lang::Zh => format!("{label}: 成功 {ok_count} 个，跳过 {skip_count} 个，失败 {err_count} 个"),
+        }
+    } else {
+        match lang {
+            Lang::En => format!("{label}: {ok_count} succeeded, {err_count} failed"),
+            Lang::Zh => format!("{label}: 成功 {ok_count} 个，失败 {err_count} 个"),
+        }
+    }
+}
+
+pub fn msg_already_format(lang: Lang, fmt: &str) -> String {
     match lang {
-        Lang::En => format!("{label}: {ok_count} succeeded, {err_count} failed"),
-        Lang::Zh => format!("{label}: 成功 {ok_count} 个，失败 {err_count} 个"),
+        Lang::En => format!("already {fmt}"),
+        Lang::Zh => format!("已是 {fmt} 格式"),
     }
 }
 

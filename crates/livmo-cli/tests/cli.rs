@@ -5,7 +5,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use livmo_core::isobmff::{make_box, make_full_box};
 use livmo_core::xmp::build_motion_photo_xmp;
-use livmo_core::{MediaKind, inspect_path};
+use livmo_core::{MediaKind, MotionPhotoVersion, inspect_path};
 
 fn temp_dir(name: &str) -> PathBuf {
     let nanos = SystemTime::now()
@@ -252,6 +252,150 @@ fn cli_end_to_end_inspect_to_live_to_motion_convert_and_flags() {
     assert!(!help_zh_txt.contains("--ver,"));
     assert!(!help_zh_txt.contains("[aliases:"));
     assert!(!help_zh_txt.contains("-v,"));
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn cli_three_format_conversion_and_unix_locale() {
+    let bin = env!("CARGO_BIN_EXE_livmo");
+    let dir = temp_dir("3fmt");
+    let src_motion = dir.join("sample.jpg");
+    fs::write(&src_motion, sample_motion_photo()).unwrap();
+
+    // 1. Motion -> Huawei via shorthand `-t huawei`
+    let huawei_dir = dir.join("huawei");
+    let out = Command::new(bin)
+        .args([
+            src_motion.to_str().unwrap(),
+            "-t",
+            "huawei",
+            "-o",
+            huawei_dir.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    let huawei_jpg = huawei_dir.join("sample.jpg");
+    let hw_info = inspect_path(&huawei_jpg).unwrap();
+    assert_eq!(hw_info.kind, MediaKind::MotionPhoto);
+    assert_eq!(hw_info.motion_version, Some(MotionPhotoVersion::HuaweiLive));
+
+    // 2. Huawei -> Live via `convert --to live`
+    let live_dir = dir.join("live");
+    let out = Command::new(bin)
+        .args([
+            "convert",
+            huawei_jpg.to_str().unwrap(),
+            "--to",
+            "live",
+            "-o",
+            live_dir.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    let live_jpg = live_dir.join("sample.jpg");
+    let live_mov = live_dir.join("sample.mov");
+    assert_eq!(inspect_path(&live_jpg).unwrap().kind, MediaKind::LivePhotoImage);
+    assert_eq!(inspect_path(&live_mov).unwrap().kind, MediaKind::LivePhotoVideo);
+
+    // 3. Huawei -> Motion via `-t motion`
+    let motion_dir = dir.join("motion");
+    let out = Command::new(bin)
+        .args([
+            huawei_jpg.to_str().unwrap(),
+            "-t",
+            "motion",
+            "-o",
+            motion_dir.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    let motion_info = inspect_path(&motion_dir.join("sample.jpg")).unwrap();
+    assert_eq!(motion_info.kind, MediaKind::MotionPhoto);
+    assert_ne!(motion_info.motion_version, Some(MotionPhotoVersion::HuaweiLive));
+
+    // 4. Live -> Huawei via shorthand `--video ... -t huawei`
+    let live_to_hw_dir = dir.join("live_to_hw");
+    let out = Command::new(bin)
+        .args([
+            live_jpg.to_str().unwrap(),
+            "--video",
+            live_mov.to_str().unwrap(),
+            "-t",
+            "huawei",
+            "-o",
+            live_to_hw_dir.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(
+        inspect_path(&live_to_hw_dir.join("sample.jpg")).unwrap().motion_version,
+        Some(MotionPhotoVersion::HuaweiLive)
+    );
+
+    // 5. Mixed directory containing Huawei + Live pair -> `-t huawei` skips Huawei & converts Live cleanly
+    let mixed_dir = dir.join("mixed");
+    fs::create_dir_all(&mixed_dir).unwrap();
+    fs::copy(&huawei_jpg, mixed_dir.join("already_hw.jpg")).unwrap();
+    fs::copy(&live_jpg, mixed_dir.join("apple_item.jpg")).unwrap();
+    fs::copy(&live_mov, mixed_dir.join("apple_item.mov")).unwrap();
+    let mixed_out = dir.join("mixed_out");
+    let out = Command::new(bin)
+        .env("LC_ALL", "C")
+        .args([
+            mixed_dir.to_str().unwrap(),
+            "-t",
+            "huawei",
+            "-o",
+            mixed_out.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(stdout.contains("1 succeeded, 1 skipped, 0 failed"), "stdout: {stdout}");
+    assert_eq!(
+        inspect_path(&mixed_out.join("apple_item.jpg")).unwrap().motion_version,
+        Some(MotionPhotoVersion::HuaweiLive)
+    );
+
+    // 6. Strict Unix locale precedence (POSIX/GNU): LC_ALL=C overrides LANGUAGE; LC_MESSAGES works; non-standard LIVMO_LANG is ignored
+    #[cfg(unix)]
+    {
+        let c_overrides = Command::new(bin)
+            .env("LC_ALL", "C")
+            .env("LANGUAGE", "zh_CN")
+            .env("LANG", "zh_CN.UTF-8")
+            .env("LIVMO_LANG", "zh")
+            .arg("--help")
+            .output()
+            .unwrap();
+        assert!(String::from_utf8_lossy(&c_overrides.stdout).contains("Usage:"));
+
+        let lc_messages_zh = Command::new(bin)
+            .env_remove("LC_ALL")
+            .env_remove("LANGUAGE")
+            .env("LC_MESSAGES", "zh_CN.UTF-8")
+            .env("LANG", "C")
+            .arg("--help")
+            .output()
+            .unwrap();
+        assert!(String::from_utf8_lossy(&lc_messages_zh.stdout).contains("用法:"));
+
+        let lang_c_disables_language = Command::new(bin)
+            .env_remove("LC_ALL")
+            .env_remove("LC_MESSAGES")
+            .env("LANGUAGE", "zh_CN")
+            .env("LANG", "C")
+            .arg("--help")
+            .output()
+            .unwrap();
+        assert!(String::from_utf8_lossy(&lang_c_disables_language.stdout).contains("Usage:"));
+    }
 
     let _ = fs::remove_dir_all(&dir);
 }

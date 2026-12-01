@@ -54,6 +54,7 @@ struct MediaTaskItem: Identifiable, Equatable {
     var motionVersion: String? = nil
     let fileSize: UInt64
     let assetId: String?
+    var videoOffset: UInt64? = nil
     let videoLength: UInt64?
     let presentationTimestampUs: Int64?
     var pairedVideoURL: URL?

@@ -2657,6 +2657,24 @@ private fun DynamicPreviewCard(item: MediaTaskItem) {
     }
 }
 
+private fun extractRangeToFile(src: File, startOffset: Long, length: Long, dest: File): Boolean {
+    if (startOffset < 0L || length <= 0L || startOffset + length > src.length()) return false
+    RandomAccessFile(src, "r").use { raf ->
+        raf.seek(startOffset)
+        dest.outputStream().use { out ->
+            val buf = ByteArray(16 * 1024)
+            var remaining = length
+            while (remaining > 0) {
+                val read = raf.read(buf, 0, minOf(buf.size.toLong(), remaining).toInt())
+                if (read <= 0) break
+                out.write(buf, 0, read)
+                remaining -= read
+            }
+        }
+    }
+    return dest.length() == length
+}
+
 private fun resolvePreviewVideoUri(context: Context, item: MediaTaskItem): Uri? {
     item.pairedVideoPath?.let { path ->
         val f = File(path)
@@ -2666,7 +2684,9 @@ private fun resolvePreviewVideoUri(context: Context, item: MediaTaskItem): Uri? 
 
     val videoLen = item.report.videoLength?.toLong() ?: return null
     if (videoLen <= 0L) return null
-    val outFile = File(context.cacheDir, "preview_${item.id.hashCode()}.mp4")
+    val explicitOffset = item.report.videoOffset?.toLong()
+    val cacheTag = explicitOffset?.toString() ?: "tail"
+    val outFile = File(context.cacheDir, "preview_v2_${item.id.hashCode()}_${cacheTag}.mp4")
     if (outFile.exists() && outFile.length() == videoLen) {
         return Uri.fromFile(outFile)
     }
@@ -2675,20 +2695,12 @@ private fun resolvePreviewVideoUri(context: Context, item: MediaTaskItem): Uri? 
         val src = File(item.inputPath)
         if (src.canRead() && src.length() > videoLen) {
             runCatching {
-                RandomAccessFile(src, "r").use { raf ->
-                    raf.seek(src.length() - videoLen)
-                    outFile.outputStream().use { out ->
-                        val buf = ByteArray(16 * 1024)
-                        var remaining = videoLen
-                        while (remaining > 0) {
-                            val read = raf.read(buf, 0, minOf(buf.size.toLong(), remaining).toInt())
-                            if (read <= 0) break
-                            out.write(buf, 0, read)
-                            remaining -= read
-                        }
-                    }
+                val offset = explicitOffset
+                    ?: runCatching { uniffi.livmo_ffi.inspectFile(src.absolutePath).videoOffset?.toLong() }.getOrNull()
+                    ?: (src.length() - videoLen)
+                if (extractRangeToFile(src, offset, videoLen, outFile)) {
+                    return Uri.fromFile(outFile)
                 }
-                return Uri.fromFile(outFile)
             }
         }
     }
@@ -2696,28 +2708,22 @@ private fun resolvePreviewVideoUri(context: Context, item: MediaTaskItem): Uri? 
     item.contentUri?.let { uri ->
         runCatching {
             val tmpInput = File(context.cacheDir, "preview_src_${item.id.hashCode()}")
-            context.contentResolver.openInputStream(uri)?.use { input ->
-                tmpInput.outputStream().use { output -> input.copyTo(output) }
-            }
-            val totalLen = tmpInput.length()
-            if (totalLen > videoLen) {
-                RandomAccessFile(tmpInput, "r").use { raf ->
-                    raf.seek(totalLen - videoLen)
-                    outFile.outputStream().use { out ->
-                        val buf = ByteArray(16 * 1024)
-                        var remaining = videoLen
-                        while (remaining > 0) {
-                            val read = raf.read(buf, 0, minOf(buf.size.toLong(), remaining).toInt())
-                            if (read <= 0) break
-                            out.write(buf, 0, read)
-                            remaining -= read
-                        }
+            try {
+                context.contentResolver.openInputStream(uri)?.use { input ->
+                    tmpInput.outputStream().use { output -> input.copyTo(output) }
+                }
+                val totalLen = tmpInput.length()
+                if (totalLen > videoLen) {
+                    val offset = explicitOffset
+                        ?: runCatching { uniffi.livmo_ffi.inspectFile(tmpInput.absolutePath).videoOffset?.toLong() }.getOrNull()
+                        ?: (totalLen - videoLen)
+                    if (extractRangeToFile(tmpInput, offset, videoLen, outFile)) {
+                        return Uri.fromFile(outFile)
                     }
                 }
+            } finally {
                 tmpInput.delete()
-                return Uri.fromFile(outFile)
             }
-            tmpInput.delete()
         }
     }
     return null
