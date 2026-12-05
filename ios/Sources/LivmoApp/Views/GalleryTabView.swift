@@ -7,6 +7,8 @@ struct GalleryTabView: View {
     let isRegularWidth: Bool
     let onInspectMobile: () -> Void
 
+    @State private var tileGlobalFrames: [String: CGRect] = [:]
+
     private var selectedItems: [MediaTaskItem] {
         store.galleryItems.filter { $0.selected && $0.isConvertible }
     }
@@ -23,6 +25,10 @@ struct GalleryTabView: View {
         return pool.allSatisfy(\.selected)
     }
 
+    private var showFloatingDock: Bool {
+        store.isGallerySelectionMode || store.isProcessing || !store.recentGalleryOutputs.isEmpty
+    }
+
     var body: some View {
         if !store.hasGalleryPermission {
             permissionCard
@@ -36,28 +42,7 @@ struct GalleryTabView: View {
                     filterChipsBar
 
                     if !visibleConvertibleItems.isEmpty {
-                        let visibleSelectedCount = visibleConvertibleItems.filter(\.selected).count
-                        HStack(spacing: 8) {
-                            Text(L10n.gallerySelectionSummary(selected: visibleSelectedCount, total: visibleConvertibleItems.count))
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                                .lineLimit(1)
-                            Spacer()
-                            Button {
-                                store.toggleSelectAllCurrentGallery()
-                            } label: {
-                                Label(
-                                    allPreferredSelected ? L10n.deselectAll : L10n.selectAll,
-                                    systemImage: allPreferredSelected ? "xmark.circle" : "checklist"
-                                )
-                                .font(.caption.weight(.semibold))
-                                .foregroundStyle(Color.livmoAccent)
-                                .padding(.horizontal, 10)
-                                .padding(.vertical, 5)
-                                .background(Color.livmoAccent.opacity(0.12), in: Capsule())
-                            }
-                            .buttonStyle(.plain)
-                        }
+                        selectionHeaderBar
                     }
 
                     StatusBannerBar()
@@ -78,17 +63,22 @@ struct GalleryTabView: View {
                     }
 
                     galleryGridContainer
-
-                    if !store.galleryItems.isEmpty || store.isProcessing || !store.recentGalleryOutputs.isEmpty {
-                        LivmoConversionDock(
-                            convertibleCount: selectedItems.count,
-                            targetItems: selectedItems,
-                            shareableURLs: store.recentGalleryOutputs,
-                            showIdleHint: true,
-                            onConvert: { store.convertSelectedGalleryItems() },
-                            onCancel: { store.cancelConversion() }
-                        )
-                    }
+                        .overlay(alignment: .bottom) {
+                            if showFloatingDock {
+                                LivmoConversionDock(
+                                    convertibleCount: selectedItems.count,
+                                    targetItems: selectedItems,
+                                    shareableURLs: store.recentGalleryOutputs,
+                                    showIdleHint: store.isGallerySelectionMode && selectedItems.isEmpty,
+                                    onConvert: { store.convertSelectedGalleryItems() },
+                                    onCancel: { store.cancelConversion() }
+                                )
+                                .padding(.horizontal, 2)
+                                .padding(.bottom, 6)
+                                .transition(.move(edge: .bottom).combined(with: .opacity))
+                            }
+                        }
+                        .animation(.spring(response: 0.28, dampingFraction: 0.86), value: showFloatingDock)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
 
@@ -106,7 +96,70 @@ struct GalleryTabView: View {
                 }
             }
             .padding(.horizontal, 16)
-            .padding(.vertical, 8)
+            .padding(.top, 8)
+        }
+    }
+
+    private var selectionHeaderBar: some View {
+        let visibleSelectedCount = visibleConvertibleItems.filter(\.selected).count
+        return HStack(spacing: 8) {
+            Text(
+                L10n.gallerySelectionSummary(
+                    selected: visibleSelectedCount,
+                    total: visibleConvertibleItems.count,
+                    isSelecting: store.isGallerySelectionMode
+                )
+            )
+            .font(.caption)
+            .foregroundStyle(.secondary)
+            .lineLimit(1)
+
+            Spacer(minLength: 4)
+
+            if store.isGallerySelectionMode {
+                Button {
+                    store.toggleSelectAllCurrentGallery()
+                } label: {
+                    Label(
+                        allPreferredSelected ? L10n.deselectAll : L10n.selectAll,
+                        systemImage: allPreferredSelected ? "xmark.circle" : "checklist"
+                    )
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(Color.livmoAccent)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 5)
+                    .background(Color.livmoAccent.opacity(0.12), in: Capsule())
+                }
+                .buttonStyle(.plain)
+
+                Button {
+                    withAnimation(.easeInOut(duration: 0.2)) {
+                        store.setGallerySelectionMode(false)
+                    }
+                } label: {
+                    Text(L10n.doneAction)
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 5)
+                        .background(Color.livmoAccent, in: Capsule())
+                }
+                .buttonStyle(.plain)
+            } else {
+                Button {
+                    withAnimation(.easeInOut(duration: 0.2)) {
+                        store.setGallerySelectionMode(true)
+                    }
+                } label: {
+                    Label(L10n.selectMode, systemImage: "checkmark.circle")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(Color.livmoAccent)
+                        .padding(.horizontal, 11)
+                        .padding(.vertical, 5)
+                        .background(Color.livmoAccent.opacity(0.12), in: Capsule())
+                }
+                .buttonStyle(.plain)
+            }
         }
     }
 
@@ -260,14 +313,61 @@ struct GalleryTabView: View {
                             ForEach(store.currentList) { item in
                                 GalleryPhotoTile(
                                     item: item,
-                                    onToggleSelect: { store.toggleGallerySelection(item.id) },
+                                    isSelectionMode: store.isGallerySelectionMode,
+                                    onPrimaryTap: {
+                                        if store.isGallerySelectionMode {
+                                            store.toggleGallerySelection(item.id)
+                                        } else {
+                                            store.selectedItemID = item.id
+                                            if !isRegularWidth { onInspectMobile() }
+                                        }
+                                    },
                                     onInspect: {
                                         store.selectedItemID = item.id
                                         if !isRegularWidth { onInspectMobile() }
+                                    },
+                                    onStartSelectionWithItem: {
+                                        store.setGallerySelectionMode(true)
+                                        store.toggleGallerySelection(item.id)
                                     }
                                 )
+                                .background {
+                                    if store.isGallerySelectionMode {
+                                        GeometryReader { geo in
+                                            Color.clear.preference(
+                                                key: GalleryTileGlobalFrameKey.self,
+                                                value: [item.id: geo.frame(in: .global)]
+                                            )
+                                        }
+                                    }
+                                }
                             }
                         }
+                        .onPreferenceChange(GalleryTileGlobalFrameKey.self) { frames in
+                            if store.isGallerySelectionMode {
+                                tileGlobalFrames = frames
+                            }
+                        }
+                        .background(
+                            ScrollViewSwipeSelectBridge(
+                                isEnabled: store.isGallerySelectionMode,
+                                visibleIds: store.currentList.map(\.id),
+                                tileGlobalFrames: tileGlobalFrames,
+                                snapshotSelection: {
+                                    Dictionary(uniqueKeysWithValues: store.currentList.map { ($0.id, $0.selected) })
+                                },
+                                onRangeSelect: { anchorId, currentId, targetSelected, baseline in
+                                    store.applyGalleryRangeSelection(
+                                        visibleIds: store.currentList.map(\.id),
+                                        anchorId: anchorId,
+                                        currentId: currentId,
+                                        targetSelected: targetSelected,
+                                        baseline: baseline
+                                    )
+                                }
+                            )
+                            .frame(width: 0, height: 0)
+                        )
 
                         Text(L10n.playbackTipIos)
                             .font(.caption)
@@ -277,12 +377,150 @@ struct GalleryTabView: View {
                             .padding(.vertical, 10)
                             .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12))
                     }
-                    .padding(.bottom, 8)
+                    .padding(.bottom, showFloatingDock ? 142 : 16)
                 }
             }
             .refreshable {
                 await store.refreshGallery()
             }
+        }
+    }
+}
+
+private struct GalleryTileGlobalFrameKey: PreferenceKey {
+    static var defaultValue: [String: CGRect] = [:]
+    static func reduce(value: inout [String: CGRect], nextValue: () -> [String: CGRect]) {
+        value.merge(nextValue(), uniquingKeysWith: { _, new in new })
+    }
+}
+
+/// Attaches a `UIPanGestureRecognizer` directly onto the ancestor `UIScrollView`.
+/// `gestureRecognizerShouldBegin` returns `true` ONLY when `isEnabled` is true AND the pan starts horizontally,
+/// so vertical scrolling and tile taps have zero latency or interference, while horizontal-start drags
+/// can sweep across multiple rows and columns just like Apple Photos.
+private struct ScrollViewSwipeSelectBridge: UIViewRepresentable {
+    let isEnabled: Bool
+    let visibleIds: [String]
+    let tileGlobalFrames: [String: CGRect]
+    let snapshotSelection: () -> [String: Bool]
+    let onRangeSelect: (String, String, Bool, [String: Bool]) -> Void
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator()
+    }
+
+    func makeUIView(context: Context) -> UIView {
+        let v = UIView(frame: .zero)
+        v.isUserInteractionEnabled = false
+        return v
+    }
+
+    func updateUIView(_ uiView: UIView, context: Context) {
+        let coord = context.coordinator
+        coord.isEnabled = isEnabled
+        coord.visibleIds = visibleIds
+        coord.tileGlobalFrames = tileGlobalFrames
+        coord.snapshotSelection = snapshotSelection
+        coord.onRangeSelect = onRangeSelect
+        DispatchQueue.main.async {
+            coord.attachIfNeeded(from: uiView)
+        }
+    }
+
+    final class Coordinator: NSObject, UIGestureRecognizerDelegate {
+        var isEnabled: Bool = false
+        var visibleIds: [String] = []
+        var tileGlobalFrames: [String: CGRect] = [:]
+        var snapshotSelection: (() -> [String: Bool])?
+        var onRangeSelect: ((String, String, Bool, [String: Bool]) -> Void)?
+
+        private weak var attachedScrollView: UIScrollView?
+        private var panRecognizer: UIPanGestureRecognizer?
+
+        private var anchorId: String?
+        private var targetSelected: Bool = true
+        private var baseline: [String: Bool] = [:]
+
+        func attachIfNeeded(from view: UIView) {
+            var cursor: UIView? = view.superview
+            while let current = cursor {
+                if let sv = current as? UIScrollView {
+                    if attachedScrollView !== sv {
+                        if let existing = panRecognizer, let oldSv = attachedScrollView {
+                            oldSv.removeGestureRecognizer(existing)
+                        }
+                        let pan = UIPanGestureRecognizer(target: self, action: #selector(handlePan(_:)))
+                        pan.delegate = self
+                        pan.cancelsTouchesInView = true
+                        sv.addGestureRecognizer(pan)
+                        sv.panGestureRecognizer.require(toFail: pan)
+                        attachedScrollView = sv
+                        panRecognizer = pan
+                    }
+                    return
+                }
+                cursor = current.superview
+            }
+        }
+
+        func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+            guard isEnabled,
+                  let pan = gestureRecognizer as? UIPanGestureRecognizer,
+                  let sv = attachedScrollView
+            else { return false }
+            let vel = pan.velocity(in: sv)
+            guard abs(vel.x) > abs(vel.y) * 1.15 && abs(vel.x) > 12 else { return false }
+            let globalPt = pan.location(in: sv.window)
+            return hitTestTileId(at: globalPt) != nil
+        }
+
+        func gestureRecognizer(
+            _ gestureRecognizer: UIGestureRecognizer,
+            shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer
+        ) -> Bool {
+            false
+        }
+
+        @objc private func handlePan(_ pan: UIPanGestureRecognizer) {
+            guard let sv = attachedScrollView else { return }
+            let globalPt = pan.location(in: sv.window)
+
+            switch pan.state {
+            case .began:
+                guard let hit = hitTestTileId(at: globalPt) else { return }
+                let snap = snapshotSelection?() ?? [:]
+                anchorId = hit
+                baseline = snap
+                targetSelected = !(snap[hit] ?? false)
+                onRangeSelect?(hit, hit, targetSelected, snap)
+            case .changed:
+                guard let anchor = anchorId, let hit = hitTestTileId(at: globalPt) else { return }
+                onRangeSelect?(anchor, hit, targetSelected, baseline)
+            case .ended, .cancelled, .failed:
+                anchorId = nil
+                baseline = [:]
+            default:
+                break
+            }
+        }
+
+        private func hitTestTileId(at globalPoint: CGPoint) -> String? {
+            if let direct = tileGlobalFrames.first(where: { $0.value.contains(globalPoint) })?.key {
+                return direct
+            }
+            // Fallback to nearest tile within 24pt so dragging across grid spacing feels seamless
+            var bestId: String?
+            var bestDist = CGFloat.greatestFiniteMagnitude
+            for (id, rect) in tileGlobalFrames {
+                let dx = max(rect.minX - globalPoint.x, 0, globalPoint.x - rect.maxX)
+                let dy = max(rect.minY - globalPoint.y, 0, globalPoint.y - rect.maxY)
+                let dist = hypot(dx, dy)
+                if dist < 24 && dist < bestDist {
+                    bestDist = dist
+                    bestId = id
+                }
+            }
+            return bestId
         }
     }
 }
@@ -307,11 +545,13 @@ private struct FilterPill: View {
 
 private struct GalleryPhotoTile: View, Equatable {
     let item: MediaTaskItem
-    let onToggleSelect: () -> Void
+    let isSelectionMode: Bool
+    let onPrimaryTap: () -> Void
     let onInspect: () -> Void
+    let onStartSelectionWithItem: () -> Void
 
     static func == (lhs: GalleryPhotoTile, rhs: GalleryPhotoTile) -> Bool {
-        lhs.item == rhs.item
+        lhs.item == rhs.item && lhs.isSelectionMode == rhs.isSelectionMode
     }
 
     @State private var thumbnail: UIImage? = nil
@@ -351,8 +591,10 @@ private struct GalleryPhotoTile: View, Equatable {
                 VStack {
                     HStack {
                         Spacer()
-                        selectionIndicator
-                            .padding(6)
+                        if isSelectionMode || item.selected {
+                            selectionIndicator
+                                .padding(6)
+                        }
                     }
                     Spacer()
                     if item.status == .done && !item.selected {
@@ -379,16 +621,10 @@ private struct GalleryPhotoTile: View, Equatable {
                 }
             }
             .contentShape(Rectangle())
-            .onTapGesture(perform: onToggleSelect)
+            .onTapGesture(perform: onPrimaryTap)
 
             HStack(spacing: 4) {
-                Button {
-                    if item.status == .failed {
-                        onInspect()
-                    } else {
-                        onToggleSelect()
-                    }
-                } label: {
+                Button(action: onPrimaryTap) {
                     Text(item.message ?? item.displayName)
                         .font(.caption)
                         .foregroundStyle(item.status == .failed ? Color.red : Color.primary)
@@ -424,11 +660,17 @@ private struct GalleryPhotoTile: View, Equatable {
             Button(action: onInspect) {
                 Label(L10n.previewPlay, systemImage: "play.circle")
             }
-            Button(action: onToggleSelect) {
-                Label(
-                    item.selected ? L10n.s("取消勾选", "Deselect") : L10n.s("勾选转换", "Select"),
-                    systemImage: item.selected ? "xmark.circle" : "checkmark.circle"
-                )
+            if isSelectionMode {
+                Button(action: onPrimaryTap) {
+                    Label(
+                        item.selected ? L10n.s("取消勾选", "Deselect") : L10n.s("勾选转换", "Select"),
+                        systemImage: item.selected ? "xmark.circle" : "checkmark.circle"
+                    )
+                }
+            } else {
+                Button(action: onStartSelectionWithItem) {
+                    Label(L10n.s("多选转换", "Select for Conversion"), systemImage: "checkmark.circle")
+                }
             }
         }
         .task(id: item.assetIdentifier) {

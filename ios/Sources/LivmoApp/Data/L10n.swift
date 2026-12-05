@@ -80,6 +80,8 @@ enum L10n {
     static var filterHuawei: String { s("华为动态", "Huawei") }
     static var filterVivo: String { s("vivo 动态", "vivo") }
 
+    static var selectMode: String { s("选择", "Select") }
+    static var doneAction: String { s("完成", "Done") }
     static var selectAll: String { s("全选", "Select All") }
     static var deselectAll: String { s("取消全选", "Deselect All") }
     static var cancel: String { s("取消", "Cancel") }
@@ -88,9 +90,12 @@ enum L10n {
     static var previewPlay: String { s("播放动态预览", "Play Dynamic Preview") }
     static var previewReplay: String { s("重播", "Replay") }
 
-    static func gallerySelectionSummary(selected: Int, total: Int) -> String {
+    static func gallerySelectionSummary(selected: Int, total: Int, isSelecting: Bool) -> String {
+        if !isSelecting {
+            return s("共 \(total) 张动态照片 · 点击预览，点「选择」批量转换", "\(total) items · Tap to preview, or tap Select")
+        }
         if selected == 0 {
-            return s("当前共 \(total) 张 · 点击照片勾选，点右下角预览", "\(total) items · Tap to select, tap icon to preview")
+            return s("共 \(total) 张 · 点击或横滑跨行多选", "\(total) items · Tap or swipe across rows to select")
         }
         return s("已选 \(selected) / \(total) 张", "\(selected) / \(total) selected")
     }

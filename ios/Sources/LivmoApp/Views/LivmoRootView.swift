@@ -342,7 +342,8 @@ struct LivmoConversionDock: View {
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 10)
-        .livmoGlassSurface(cornerRadius: 16, interactive: true)
+        .livmoGlassSurface(cornerRadius: 20, interactive: true)
+        .shadow(color: .black.opacity(0.14), radius: 14, x: 0, y: 6)
     }
 
     @ViewBuilder
@@ -738,12 +739,8 @@ struct DynamicPreviewPlayerCard: View {
         from sourceURL: URL,
         into destURL: URL
     ) throws -> URL {
-        #if canImport(LivmoFFI)
         _ = try extractMotionVideo(inputPath: sourceURL.path, outputPath: destURL.path)
         return destURL
-        #else
-        throw NSError(domain: "LivmoPreview", code: 1, userInfo: [NSLocalizedDescriptionKey: "LivmoFFI unavailable"])
-        #endif
     }
 }
 

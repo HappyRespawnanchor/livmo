@@ -43,9 +43,12 @@
     <string name="filter_huawei">华为动态</string>
     <string name="filter_vivo">vivo 动态</string>
 
+    <string name="select_mode">选择</string>
+    <string name="done_action">完成</string>
     <string name="select_all">全选</string>
     <string name="deselect_all">取消全选</string>
-    <string name="gallery_selection_summary_zero">当前共 %1$d 张 · 点击勾选，横滑可连续多选</string>
+    <string name="gallery_selection_summary_zero">共 %1$d 张 · 点击预览，点「选择」批量转换</string>
+    <string name="gallery_selection_summary_selecting_zero">共 %1$d 张 · 点击或横滑跨行多选</string>
     <string name="gallery_selection_summary_count">已选 %1$d / %2$d 张</string>
     <string name="cancel">取消</string>
     <string name="retry">重试</string>

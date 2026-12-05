@@ -114,6 +114,7 @@ data class LivmoUiState(
     val isRefreshingGallery: Boolean = false,
     val scanProgressText: String? = null,
     val galleryFilter: GalleryFilter = GalleryFilter.All,
+    val isGallerySelectionMode: Boolean = false,
     val galleryItems: List<MediaTaskItem> = emptyList(),
     val importItems: List<MediaTaskItem> = emptyList(),
     val recentGalleryOutputs: List<String> = emptyList(),
@@ -240,11 +241,44 @@ class LivmoViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update { it.copy(selectedItemId = id) }
     }
 
+    fun setGallerySelectionMode(enabled: Boolean) {
+        _uiState.update { state ->
+            state.copy(
+                isGallerySelectionMode = enabled,
+                galleryItems = if (enabled) state.galleryItems else state.galleryItems.map { it.copy(selected = false) },
+            )
+        }
+    }
+
     fun toggleGallerySelection(id: String) {
         _uiState.update { state ->
             state.copy(
                 galleryItems = state.galleryItems.map {
                     if (it.id == id) it.copy(selected = !it.selected) else it
+                }
+            )
+        }
+    }
+
+    fun applyGalleryRangeSelection(
+        visibleIds: List<String>,
+        anchorId: String,
+        currentId: String,
+        targetSelected: Boolean,
+        baseline: Map<String, Boolean>,
+    ) {
+        val aIdx = visibleIds.indexOf(anchorId)
+        val cIdx = visibleIds.indexOf(currentId)
+        if (aIdx < 0 || cIdx < 0) return
+        val rangeIds = visibleIds.subList(minOf(aIdx, cIdx), maxOf(aIdx, cIdx) + 1).toSet()
+        _uiState.update { state ->
+            state.copy(
+                galleryItems = state.galleryItems.map { item ->
+                    when {
+                        item.id in rangeIds && item.isConvertible -> item.copy(selected = targetSelected)
+                        item.id in baseline -> item.copy(selected = baseline.getValue(item.id))
+                        else -> item
+                    }
                 }
             )
         }
@@ -973,10 +1007,20 @@ class LivmoViewModel(application: Application) : AndroidViewModel(application) {
                         throw e
                     } catch (t: Throwable) {
                         failCount++
+                        val rawMsg = t.message ?: t.javaClass.simpleName
+                        val readable = if (rawMsg.contains("HEIC still images require HEIC->JPEG transcoding")) {
+                            if (isZh) {
+                                "该照片为 HEIC 格式，转为安卓动态照片需开启底部「兼容模式」（仅图片转 JPEG，视频流仍无损直拷）"
+                            } else {
+                                "HEIC image requires enabling \"Compat\" mode below (converts HEIC to JPEG while copying video bit-exact)"
+                            }
+                        } else {
+                            rawMsg
+                        }
                         updateItem(item.id, isGallery) {
                             it.copy(
                                 status = TaskStatus.Failed,
-                                message = t.message ?: t.javaClass.simpleName,
+                                message = readable,
                             )
                         }
                     } finally {

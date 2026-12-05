@@ -43,9 +43,12 @@
     <string name="filter_huawei">Huawei</string>
     <string name="filter_vivo">vivo</string>
 
+    <string name="select_mode">Select</string>
+    <string name="done_action">Done</string>
     <string name="select_all">Select All</string>
     <string name="deselect_all">Deselect All</string>
-    <string name="gallery_selection_summary_zero">%1$d items · Tap to select, swipe horizontally to multi-select</string>
+    <string name="gallery_selection_summary_zero">%1$d items · Tap to preview, or tap Select</string>
+    <string name="gallery_selection_summary_selecting_zero">%1$d items · Tap or swipe across rows</string>
     <string name="gallery_selection_summary_count">%1$d / %2$d selected</string>
     <string name="cancel">Cancel</string>
     <string name="retry">Retry</string>

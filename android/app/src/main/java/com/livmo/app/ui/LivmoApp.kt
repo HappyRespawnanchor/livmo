@@ -391,11 +391,12 @@ fun LivmoApp(vm: LivmoViewModel = viewModel()) {
                             onRefreshGallery = { vm.scanGallery(isUserRefresh = true) },
                             onSwitchToImport = { vm.setTab(AppTab.Import) },
                             onFilterChanged = vm::setGalleryFilter,
+                            onSetSelectionMode = vm::setGallerySelectionMode,
                             onToggleSelect = { item ->
                                 vm.selectItem(item.id)
                                 vm.toggleGallerySelection(item.id)
                             },
-                            onSetItemSelected = vm::setGalleryItemSelected,
+                            onRangeSelect = vm::applyGalleryRangeSelection,
                             onToggleSelectAll = vm::toggleSelectAllCurrentGallery,
                             onInspect = { item ->
                                 vm.selectItem(item.id)
@@ -460,8 +461,9 @@ private fun GalleryTabContent(
     onRefreshGallery: () -> Unit,
     onSwitchToImport: () -> Unit,
     onFilterChanged: (GalleryFilter) -> Unit,
+    onSetSelectionMode: (Boolean) -> Unit,
     onToggleSelect: (MediaTaskItem) -> Unit,
-    onSetItemSelected: (String, Boolean) -> Unit,
+    onRangeSelect: (List<String>, String, String, Boolean, Map<String, Boolean>) -> Unit,
     onToggleSelectAll: () -> Unit,
     onInspect: (MediaTaskItem) -> Unit,
     onConvertSelected: () -> Unit,
@@ -645,17 +647,40 @@ private fun GalleryTabContent(
                     onFilterChanged = onFilterChanged
                 )
                 if (visibleConvertible.isNotEmpty()) {
-                    OutlinedButton(
-                        onClick = onToggleSelectAll,
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
-                        modifier = Modifier.fillMaxWidth().height(36.dp)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        Icon(Icons.Rounded.DoneAll, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text(
-                            stringResource(if (allVisibleSelected) R.string.deselect_all else R.string.select_all),
-                            maxLines = 1
-                        )
+                        if (state.isGallerySelectionMode) {
+                            OutlinedButton(
+                                onClick = onToggleSelectAll,
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                                modifier = Modifier.weight(1f).height(34.dp)
+                            ) {
+                                Text(
+                                    stringResource(if (allVisibleSelected) R.string.deselect_all else R.string.select_all),
+                                    style = MaterialTheme.typography.labelMedium,
+                                    maxLines = 1
+                                )
+                            }
+                            Button(
+                                onClick = { onSetSelectionMode(false) },
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                modifier = Modifier.height(34.dp)
+                            ) {
+                                Text(stringResource(R.string.done_action), style = MaterialTheme.typography.labelMedium, maxLines = 1)
+                            }
+                        } else {
+                            FilledTonalButton(
+                                onClick = { onSetSelectionMode(true) },
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                                modifier = Modifier.fillMaxWidth().height(34.dp)
+                            ) {
+                                Icon(Icons.Rounded.DoneAll, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text(stringResource(R.string.select_mode), maxLines = 1)
+                            }
+                        }
                     }
                 }
                 StatusBannerStrip(
@@ -694,15 +719,17 @@ private fun GalleryTabContent(
                 GalleryGridArea(
                     state = state,
                     isCompactHeight = true,
+                    bottomReserveDp = 12,
                     onRefreshGallery = onRefreshGallery,
                     onToggleSelect = onToggleSelect,
-                    onSetItemSelected = onSetItemSelected,
+                    onRangeSelect = onRangeSelect,
                     onInspect = onInspect,
                     onAddMorePhotos = onRequestPermission,
                     modifier = Modifier.weight(1f).fillMaxWidth()
                 )
             }
         } else {
+            val showFloatingDock = state.isGallerySelectionMode || state.isProcessing || state.recentGalleryOutputs.isNotEmpty()
             Column(
                 modifier = Modifier
                     .weight(1.2f)
@@ -729,14 +756,17 @@ private fun GalleryTabContent(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            text = if (visibleSelectedCount == 0) {
-                                stringResource(R.string.gallery_selection_summary_zero, visibleConvertible.size)
-                            } else {
-                                stringResource(
-                                    R.string.gallery_selection_summary_count,
-                                    visibleSelectedCount,
-                                    visibleConvertible.size
-                                )
+                            text = when {
+                                !state.isGallerySelectionMode ->
+                                    stringResource(R.string.gallery_selection_summary_zero, visibleConvertible.size)
+                                visibleSelectedCount == 0 ->
+                                    stringResource(R.string.gallery_selection_summary_selecting_zero, visibleConvertible.size)
+                                else ->
+                                    stringResource(
+                                        R.string.gallery_selection_summary_count,
+                                        visibleSelectedCount,
+                                        visibleConvertible.size
+                                    )
                             },
                             style = MaterialTheme.typography.labelMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -744,18 +774,45 @@ private fun GalleryTabContent(
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f).padding(end = 8.dp)
                         )
-                        TextButton(
-                            onClick = onToggleSelectAll,
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
-                            modifier = Modifier.height(30.dp)
-                        ) {
-                            Icon(Icons.Rounded.DoneAll, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text(
-                                stringResource(if (allVisibleSelected) R.string.deselect_all else R.string.select_all),
-                                style = MaterialTheme.typography.labelLarge,
-                                maxLines = 1
-                            )
+                        if (state.isGallerySelectionMode) {
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                TextButton(
+                                    onClick = onToggleSelectAll,
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                                    modifier = Modifier.height(30.dp)
+                                ) {
+                                    Text(
+                                        stringResource(if (allVisibleSelected) R.string.deselect_all else R.string.select_all),
+                                        style = MaterialTheme.typography.labelMedium,
+                                        maxLines = 1
+                                    )
+                                }
+                                FilledTonalButton(
+                                    onClick = { onSetSelectionMode(false) },
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 2.dp),
+                                    modifier = Modifier.height(30.dp)
+                                ) {
+                                    Text(
+                                        stringResource(R.string.done_action),
+                                        style = MaterialTheme.typography.labelMedium,
+                                        maxLines = 1
+                                    )
+                                }
+                            }
+                        } else {
+                            FilledTonalButton(
+                                onClick = { onSetSelectionMode(true) },
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 2.dp),
+                                modifier = Modifier.height(30.dp)
+                            ) {
+                                Icon(Icons.Rounded.DoneAll, contentDescription = null, modifier = Modifier.size(15.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text(
+                                    stringResource(R.string.select_mode),
+                                    style = MaterialTheme.typography.labelMedium,
+                                    maxLines = 1
+                                )
+                            }
                         }
                     }
                 }
@@ -765,40 +822,47 @@ private fun GalleryTabContent(
                     onDismiss = onDismissBanner
                 )
                 GalleryScanningBar(state = state)
-                GalleryGridArea(
-                    state = state,
-                    isCompactHeight = false,
-                    onRefreshGallery = onRefreshGallery,
-                    onToggleSelect = onToggleSelect,
-                    onSetItemSelected = onSetItemSelected,
-                    onInspect = onInspect,
-                    onAddMorePhotos = onRequestPermission,
+                Box(
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxWidth()
-                        .padding(bottom = if (state.galleryItems.isNotEmpty() || state.isProcessing || state.recentGalleryOutputs.isNotEmpty()) 0.dp else 12.dp)
-                )
-                if (state.galleryItems.isNotEmpty() || state.isProcessing || state.recentGalleryOutputs.isNotEmpty()) {
-                    ConversionBottomDock(
-                        compatMode = state.compatMode,
-                        autoSave = state.autoSaveToGallery,
-                        targetFormat = state.targetFormat,
-                        targetItems = selectedItems,
-                        convertibleCount = selectedCount,
-                        isProcessing = state.isProcessing,
-                        done = state.convertDone,
-                        total = state.convertTotal,
-                        shareOutputs = state.recentGalleryOutputs,
-                        showIdleHint = true,
-                        compact = false,
-                        onToggleCompatMode = onToggleCompatMode,
-                        onToggleAutoSave = onToggleAutoSave,
-                        onTargetFormatChanged = onTargetFormatChanged,
-                        onConvert = onConvertSelected,
-                        onCancel = onCancelConversion,
-                        onShare = onShare,
-                        modifier = Modifier.padding(bottom = 8.dp)
+                ) {
+                    GalleryGridArea(
+                        state = state,
+                        isCompactHeight = false,
+                        bottomReserveDp = if (showFloatingDock) 138 else 16,
+                        onRefreshGallery = onRefreshGallery,
+                        onToggleSelect = onToggleSelect,
+                        onRangeSelect = onRangeSelect,
+                        onInspect = onInspect,
+                        onAddMorePhotos = onRequestPermission,
+                        modifier = Modifier.fillMaxSize()
                     )
+                    if (showFloatingDock) {
+                        ConversionBottomDock(
+                            compatMode = state.compatMode,
+                            autoSave = state.autoSaveToGallery,
+                            targetFormat = state.targetFormat,
+                            targetItems = selectedItems,
+                            convertibleCount = selectedCount,
+                            isProcessing = state.isProcessing,
+                            done = state.convertDone,
+                            total = state.convertTotal,
+                            shareOutputs = state.recentGalleryOutputs,
+                            showIdleHint = state.isGallerySelectionMode && selectedCount == 0,
+                            compact = false,
+                            floating = true,
+                            onToggleCompatMode = onToggleCompatMode,
+                            onToggleAutoSave = onToggleAutoSave,
+                            onTargetFormatChanged = onTargetFormatChanged,
+                            onConvert = onConvertSelected,
+                            onCancel = onCancelConversion,
+                            onShare = onShare,
+                            modifier = Modifier
+                                .align(Alignment.BottomCenter)
+                                .padding(bottom = 10.dp)
+                        )
+                    }
                 }
             }
         }
@@ -919,9 +983,10 @@ private fun GalleryScanningBar(state: LivmoUiState) {
 private fun GalleryGridArea(
     state: LivmoUiState,
     isCompactHeight: Boolean,
+    bottomReserveDp: Int,
     onRefreshGallery: () -> Unit,
     onToggleSelect: (MediaTaskItem) -> Unit,
-    onSetItemSelected: (String, Boolean) -> Unit,
+    onRangeSelect: (List<String>, String, String, Boolean, Map<String, Boolean>) -> Unit,
     onInspect: (MediaTaskItem) -> Unit,
     onAddMorePhotos: () -> Unit,
     modifier: Modifier = Modifier,
@@ -929,6 +994,7 @@ private fun GalleryGridArea(
     val viewConfig = LocalViewConfiguration.current
     val itemBounds = remember { mutableStateMapOf<String, Rect>() }
     val currentItems by rememberUpdatedState(state.currentList)
+    val isSelectionMode by rememberUpdatedState(state.isGallerySelectionMode)
 
     PullToRefreshBox(
         isRefreshing = state.isRefreshingGallery,
@@ -994,14 +1060,17 @@ private fun GalleryGridArea(
                 columns = GridCells.Adaptive(minSize = if (isCompactHeight) 128.dp else 148.dp),
                 modifier = Modifier
                     .fillMaxSize()
-                    .pointerInput(Unit) {
+                    .pointerInput(state.isGallerySelectionMode) {
+                        if (!isSelectionMode) return@pointerInput
                         awaitEachGesture {
                             val down = awaitFirstDown(requireUnconsumed = false)
                             val startPos = down.position
                             var swipeSelectActive = false
                             var swipeDecided = false
+                            var anchorId: String? = null
                             var dragTargetSelected = true
-                            val visited = mutableSetOf<String>()
+                            var baseline: Map<String, Boolean> = emptyMap()
+                            var visibleIds: List<String> = emptyList()
 
                             while (true) {
                                 val event = awaitPointerEvent()
@@ -1012,29 +1081,30 @@ private fun GalleryGridArea(
                                 val dy = change.position.y - startPos.y
 
                                 if (!swipeDecided && hypot(dx, dy) > viewConfig.touchSlop) {
-                                    if (abs(dx) > abs(dy) * 1.1f) {
+                                    if (abs(dx) > abs(dy) * 1.15f) {
                                         swipeDecided = true
                                         swipeSelectActive = true
                                         val startHitId = itemBounds.entries
                                             .firstOrNull { it.value.contains(startPos) }?.key
                                             ?: itemBounds.entries.firstOrNull { it.value.contains(change.position) }?.key
                                         if (startHitId != null) {
-                                            val hitItem = currentItems.firstOrNull { it.id == startHitId }
-                                            dragTargetSelected = !(hitItem?.selected ?: false)
-                                            visited.add(startHitId)
-                                            onSetItemSelected(startHitId, dragTargetSelected)
+                                            anchorId = startHitId
+                                            visibleIds = currentItems.map { it.id }
+                                            baseline = currentItems.associate { it.id to it.selected }
+                                            dragTargetSelected = !(baseline[startHitId] ?: false)
+                                            onRangeSelect(visibleIds, startHitId, startHitId, dragTargetSelected, baseline)
                                         }
                                     } else {
-                                        // Vertical scroll: stop tracking so LazyVerticalGrid/PullToRefresh scrolls freely
                                         break
                                     }
                                 }
 
                                 if (swipeSelectActive) {
                                     change.consume()
+                                    val anchor = anchorId ?: continue
                                     val hitId = itemBounds.entries.firstOrNull { it.value.contains(change.position) }?.key
-                                    if (hitId != null && visited.add(hitId)) {
-                                        onSetItemSelected(hitId, dragTargetSelected)
+                                    if (hitId != null) {
+                                        onRangeSelect(visibleIds, anchor, hitId, dragTargetSelected, baseline)
                                     }
                                 }
                             }
@@ -1042,7 +1112,7 @@ private fun GalleryGridArea(
                     },
                 verticalArrangement = Arrangement.spacedBy(if (isCompactHeight) 8.dp else 10.dp),
                 horizontalArrangement = Arrangement.spacedBy(if (isCompactHeight) 8.dp else 10.dp),
-                contentPadding = PaddingValues(bottom = 10.dp)
+                contentPadding = PaddingValues(bottom = bottomReserveDp.dp)
             ) {
                 items(state.currentList, key = { it.id }) { item ->
                     Box(
@@ -1052,7 +1122,14 @@ private fun GalleryGridArea(
                     ) {
                         GalleryPhotoCard(
                             item = item,
-                            onClick = { onToggleSelect(item) },
+                            isSelectionMode = state.isGallerySelectionMode,
+                            onClick = {
+                                if (state.isGallerySelectionMode) {
+                                    onToggleSelect(item)
+                                } else {
+                                    onInspect(item)
+                                }
+                            },
                             onInfoClick = { onInspect(item) }
                         )
                     }
@@ -1249,6 +1326,7 @@ private fun loadThumbnailBitmap(context: Context, item: MediaTaskItem, sizePx: I
 @Composable
 private fun GalleryPhotoCard(
     item: MediaTaskItem,
+    isSelectionMode: Boolean,
     onClick: () -> Unit,
     onInfoClick: () -> Unit,
 ) {
@@ -1319,6 +1397,15 @@ private fun GalleryPhotoCard(
                             .padding(6.dp)
                             .size(24.dp)
                             .background(Color.White, CircleShape)
+                    )
+                } else if (isSelectionMode) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(7.dp)
+                            .size(22.dp)
+                            .clip(CircleShape)
+                            .background(Color.Black.copy(alpha = 0.28f))
                     )
                 }
 
@@ -1578,37 +1665,45 @@ private fun ImportTabContent(
                     }
                 }
 
-                ImportQueueArea(
-                    state = state,
-                    isCompactHeight = false,
-                    onSelectItem = onSelectItem,
-                    onRetryItem = onRetryItem,
-                    onRemoveItem = onRemoveItem,
+                Box(
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxWidth()
-                )
+                ) {
+                    ImportQueueArea(
+                        state = state,
+                        isCompactHeight = false,
+                        bottomReserveDp = 138,
+                        onSelectItem = onSelectItem,
+                        onRetryItem = onRetryItem,
+                        onRemoveItem = onRemoveItem,
+                        modifier = Modifier.fillMaxSize()
+                    )
 
-                ConversionBottomDock(
-                    compatMode = state.compatMode,
-                    autoSave = state.autoSaveToGallery,
-                    targetFormat = state.targetFormat,
-                    targetItems = convertibleItems,
-                    convertibleCount = convertibleCount,
-                    isProcessing = state.isProcessing,
-                    done = state.convertDone,
-                    total = state.convertTotal,
-                    shareOutputs = allOutputFiles,
-                    showIdleHint = false,
-                    compact = false,
-                    onToggleCompatMode = onToggleCompatMode,
-                    onToggleAutoSave = onToggleAutoSave,
-                    onTargetFormatChanged = onTargetFormatChanged,
-                    onConvert = onConvert,
-                    onCancel = onCancelConversion,
-                    onShare = onShare,
-                    modifier = Modifier.padding(bottom = 8.dp)
-                )
+                    ConversionBottomDock(
+                        compatMode = state.compatMode,
+                        autoSave = state.autoSaveToGallery,
+                        targetFormat = state.targetFormat,
+                        targetItems = convertibleItems,
+                        convertibleCount = convertibleCount,
+                        isProcessing = state.isProcessing,
+                        done = state.convertDone,
+                        total = state.convertTotal,
+                        shareOutputs = allOutputFiles,
+                        showIdleHint = false,
+                        compact = false,
+                        floating = true,
+                        onToggleCompatMode = onToggleCompatMode,
+                        onToggleAutoSave = onToggleAutoSave,
+                        onTargetFormatChanged = onTargetFormatChanged,
+                        onConvert = onConvert,
+                        onCancel = onCancelConversion,
+                        onShare = onShare,
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .padding(bottom = 10.dp)
+                    )
+                }
             }
         }
 
@@ -1636,6 +1731,7 @@ private fun ImportTabContent(
 private fun ImportQueueArea(
     state: LivmoUiState,
     isCompactHeight: Boolean,
+    bottomReserveDp: Int = 12,
     onSelectItem: (String) -> Unit,
     onRetryItem: (String) -> Unit,
     onRemoveItem: (String) -> Unit,
@@ -1643,7 +1739,7 @@ private fun ImportQueueArea(
 ) {
     if (state.importItems.isEmpty()) {
         Surface(
-            modifier = modifier,
+            modifier = modifier.padding(bottom = bottomReserveDp.dp),
             shape = MaterialTheme.shapes.large,
             color = MaterialTheme.colorScheme.surfaceContainerLow
         ) {
@@ -1687,7 +1783,7 @@ private fun ImportQueueArea(
         LazyColumn(
             modifier = modifier,
             verticalArrangement = Arrangement.spacedBy(8.dp),
-            contentPadding = PaddingValues(bottom = 10.dp)
+            contentPadding = PaddingValues(bottom = bottomReserveDp.dp)
         ) {
             items(state.importItems, key = { it.id }) { item ->
                 val selected = item.id == state.selectedItemId
@@ -1785,6 +1881,7 @@ private fun ConversionBottomDock(
     shareOutputs: List<String>,
     showIdleHint: Boolean,
     compact: Boolean,
+    floating: Boolean = false,
     onToggleCompatMode: () -> Unit,
     onToggleAutoSave: () -> Unit,
     onTargetFormatChanged: (TargetFormat) -> Unit,
@@ -1797,8 +1894,14 @@ private fun ConversionBottomDock(
     val resolvedLabel = resolvedTargetLabel(targetFormat, targetItems)
 
     Surface(
-        shape = MaterialTheme.shapes.large,
-        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        shape = if (floating) MaterialTheme.shapes.extraLarge else MaterialTheme.shapes.large,
+        color = if (floating) {
+            MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.96f)
+        } else {
+            MaterialTheme.colorScheme.surfaceContainerHigh
+        },
+        tonalElevation = if (floating) 6.dp else 0.dp,
+        shadowElevation = if (floating) 10.dp else 0.dp,
         modifier = modifier.fillMaxWidth()
     ) {
         Column(

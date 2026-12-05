@@ -146,6 +146,7 @@ final class LivmoStore: ObservableObject {
 
     @Published var activeTab: AppTab = .gallery
     @Published var galleryFilter: GalleryFilter = .all
+    @Published var isGallerySelectionMode: Bool = false
     @Published var hasGalleryPermission: Bool = false
     @Published var isLimitedGalleryAccess: Bool = false
     @Published var isGalleryPermissionDenied: Bool = false
@@ -399,10 +400,44 @@ final class LivmoStore: ObservableObject {
         scanGallery()
     }
 
+    func setGallerySelectionMode(_ enabled: Bool) {
+        isGallerySelectionMode = enabled
+        if !enabled {
+            for idx in galleryItems.indices where galleryItems[idx].selected {
+                galleryItems[idx].selected = false
+            }
+        }
+    }
+
     func toggleGallerySelection(_ id: String) {
         guard let idx = galleryItems.firstIndex(where: { $0.id == id }) else { return }
         galleryItems[idx].selected.toggle()
         selectedItemID = id
+    }
+
+    func applyGalleryRangeSelection(
+        visibleIds: [String],
+        anchorId: String,
+        currentId: String,
+        targetSelected: Bool,
+        baseline: [String: Bool]
+    ) {
+        guard let aIdx = visibleIds.firstIndex(of: anchorId),
+              let cIdx = visibleIds.firstIndex(of: currentId)
+        else { return }
+        let lo = min(aIdx, cIdx)
+        let hi = max(aIdx, cIdx)
+        let rangeIds = Set(visibleIds[lo...hi])
+        for idx in galleryItems.indices {
+            let id = galleryItems[idx].id
+            if rangeIds.contains(id) {
+                if galleryItems[idx].isConvertible && galleryItems[idx].selected != targetSelected {
+                    galleryItems[idx].selected = targetSelected
+                }
+            } else if let base = baseline[id], galleryItems[idx].selected != base {
+                galleryItems[idx].selected = base
+            }
+        }
     }
 
     func toggleSelectAllCurrentGallery() {
@@ -1095,6 +1130,18 @@ final class LivmoStore: ObservableObject {
     }
 
     private static func humanizeError(_ error: Error) -> String {
+        if let ffiErr = error as? FfiError {
+            switch ffiErr {
+            case .Message(let msg):
+                if msg.contains("HEIC still images require HEIC->JPEG transcoding") {
+                    return L10n.s(
+                        "该照片为 HEIC 格式，转为安卓动态照片需开启底部「兼容模式」（仅图片转 JPEG，视频流仍无损直拷）",
+                        "HEIC image requires \"Compat\" mode below (converts HEIC to JPEG while copying video bit-exact)"
+                    )
+                }
+                return msg
+            }
+        }
         let ns = error as NSError
         if ns.domain == PHPhotosErrorDomain {
             switch ns.code {

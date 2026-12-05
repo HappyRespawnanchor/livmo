@@ -64,29 +64,38 @@ struct ImportTabView: View {
                 if store.importItems.isEmpty {
                     emptyPlaceholder
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .padding(.bottom, 120)
                 } else {
-                    List(store.importItems) { item in
-                        ImportQueueRow(
-                            item: item,
-                            isSelected: item.id == store.selectedItemID,
-                            onSelect: {
-                                store.selectedItemID = item.id
-                                if !isRegularWidth { onInspectMobile() }
-                            },
-                            onRetry: item.status == .failed ? {
-                                store.retryItem(item.id, isGallery: false)
-                            } : nil,
-                            onRemove: {
-                                store.removeImportItem(item.id)
-                            }
-                        )
-                        .listRowInsets(EdgeInsets(top: 5, leading: 0, bottom: 5, trailing: 0))
-                        .listRowBackground(Color.clear)
-                        .listRowSeparator(.hidden)
+                    List {
+                        ForEach(store.importItems) { item in
+                            ImportQueueRow(
+                                item: item,
+                                isSelected: item.id == store.selectedItemID,
+                                onSelect: {
+                                    store.selectedItemID = item.id
+                                    if !isRegularWidth { onInspectMobile() }
+                                },
+                                onRetry: item.status == .failed ? {
+                                    store.retryItem(item.id, isGallery: false)
+                                } : nil,
+                                onRemove: {
+                                    store.removeImportItem(item.id)
+                                }
+                            )
+                            .listRowInsets(EdgeInsets(top: 5, leading: 0, bottom: 5, trailing: 0))
+                            .listRowBackground(Color.clear)
+                            .listRowSeparator(.hidden)
+                        }
+                        Color.clear
+                            .frame(height: 120)
+                            .listRowBackground(Color.clear)
+                            .listRowSeparator(.hidden)
                     }
                     .listStyle(.plain)
                 }
-
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .overlay(alignment: .bottom) {
                 LivmoConversionDock(
                     convertibleCount: convertibleItems.count,
                     targetItems: convertibleItems,
@@ -95,8 +104,9 @@ struct ImportTabView: View {
                     onConvert: { store.convertImportQueue() },
                     onCancel: { store.cancelConversion() }
                 )
+                .padding(.horizontal, 2)
+                .padding(.bottom, 6)
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
 
             if isRegularWidth {
                 InspectorPaneView(
@@ -112,7 +122,7 @@ struct ImportTabView: View {
             }
         }
         .padding(.horizontal, 16)
-        .padding(.vertical, 8)
+        .padding(.top, 8)
         .sheet(isPresented: $showLegacyPicker) {
             LegacyPhotosPickerSheet { urls in
                 store.importFileURLs(urls)
