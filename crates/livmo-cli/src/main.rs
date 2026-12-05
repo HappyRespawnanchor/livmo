@@ -14,7 +14,8 @@ use transcode::FfmpegTranscoder;
 use livmo_core::{
     ConvertMode, ConvertOptions, InspectReport, MediaKind, MotionPhotoVersion,
     extract_motion_video, find_live_photo_video_pair, inspect_path, live_to_motion_with_transcoder,
-    motion_to_live_with_transcoder, to_huawei_live_with_transcoder, to_vivo_live_with_transcoder,
+    motion_to_live_with_transcoder, pair_to_live_with_transcoder, to_huawei_live_with_transcoder,
+    to_vivo_live_with_transcoder,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
@@ -485,6 +486,7 @@ enum ConvertJob {
     ToLive {
         input: PathBuf,
         base_dir: Option<PathBuf>,
+        video: Option<PathBuf>,
     },
     ToMotion {
         image: PathBuf,
@@ -534,7 +536,9 @@ fn is_candidate_image_ext(path: &Path) -> bool {
 fn is_mov_ext(path: &Path) -> bool {
     path.extension()
         .and_then(|e| e.to_str())
-        .is_some_and(|ext| ext.eq_ignore_ascii_case("mov"))
+        .is_some_and(|ext| {
+            ext.eq_ignore_ascii_case("mov") || ext.eq_ignore_ascii_case("mp4")
+        })
 }
 
 fn find_cross_input_mov(
@@ -601,9 +605,10 @@ fn run_convert(req: ConvertRequest, lang: Lang) -> Result<bool, String> {
                 video: Some(video_path),
                 from_tag: "live->vivo",
             }),
-            TargetFormat::Live => jobs.push(ConvertJob::Skip {
+            TargetFormat::Live => jobs.push(ConvertJob::ToLive {
                 input: item.path,
-                format_name: "live_photo",
+                base_dir: item.base_dir,
+                video: Some(video_path),
             }),
         }
     } else if req.inputs.len() == 1 && req.inputs[0].is_file() && req.target != TargetFormat::Auto {
@@ -622,6 +627,7 @@ fn run_convert(req: ConvertRequest, lang: Lang) -> Result<bool, String> {
                     jobs.push(ConvertJob::ToLive {
                         input: item.path,
                         base_dir: item.base_dir,
+                        video: None,
                     });
                 }
             }
@@ -667,7 +673,8 @@ fn run_convert(req: ConvertRequest, lang: Lang) -> Result<bool, String> {
             .iter()
             .filter(|(f, r)| {
                 f.base_dir.is_none()
-                    && (is_mov_ext(&r.path) || r.kind == MediaKind::LivePhotoVideo)
+                    && (is_mov_ext(&r.path)
+                        || matches!(r.kind, MediaKind::LivePhotoVideo | MediaKind::Video))
             })
             .map(|(_, r)| r)
             .collect();
@@ -682,10 +689,16 @@ fn run_convert(req: ConvertRequest, lang: Lang) -> Result<bool, String> {
             let is_huawei = is_huawei_report(report);
             let is_vivo = is_vivo_report(report);
             let is_motion = report.kind == MediaKind::MotionPhoto && !is_huawei && !is_vivo;
+            let explicit_pair = if matches!(report.kind, MediaKind::LivePhotoImage | MediaKind::StillImage) {
+                find_cross_input_mov(report, &explicit_movs, single_image_input)
+            } else {
+                None
+            };
             let live_pair = if matches!(report.kind, MediaKind::LivePhotoImage | MediaKind::StillImage)
             {
-                find_live_photo_video_pair(&report.path)
-                    .or_else(|| find_cross_input_mov(report, &explicit_movs, single_image_input))
+                explicit_pair
+                    .clone()
+                    .or_else(|| find_live_photo_video_pair(&report.path))
             } else {
                 None
             };
@@ -697,6 +710,7 @@ fn run_convert(req: ConvertRequest, lang: Lang) -> Result<bool, String> {
                         jobs.push(ConvertJob::ToLive {
                             input: report.path.clone(),
                             base_dir,
+                            video: None,
                         });
                     } else if let Some(mov) = live_pair {
                         jobs.push(ConvertJob::ToMotion {
@@ -712,11 +726,24 @@ fn run_convert(req: ConvertRequest, lang: Lang) -> Result<bool, String> {
                         jobs.push(ConvertJob::ToLive {
                             input: report.path.clone(),
                             base_dir,
+                            video: None,
+                        });
+                    } else if let Some(mov) = explicit_pair {
+                        jobs.push(ConvertJob::ToLive {
+                            input: report.path.clone(),
+                            base_dir,
+                            video: Some(mov),
                         });
                     } else if report.kind == MediaKind::LivePhotoImage && live_pair.is_some() {
                         jobs.push(ConvertJob::Skip {
                             input: report.path.clone(),
                             format_name: "live_photo",
+                        });
+                    } else if let Some(mov) = live_pair {
+                        jobs.push(ConvertJob::ToLive {
+                            input: report.path.clone(),
+                            base_dir,
+                            video: Some(mov),
                         });
                     }
                 }
@@ -813,22 +840,32 @@ fn run_convert(req: ConvertRequest, lang: Lang) -> Result<bool, String> {
     let mut outcomes: Vec<(PathBuf, Result<JobOutcome, String>)> = jobs
         .par_iter()
         .map(|job| match job {
-            ConvertJob::ToLive { input, base_dir } => {
+            ConvertJob::ToLive {
+                input,
+                base_dir,
+                video,
+            } => {
                 let out_dir = resolve_output_dir(input, base_dir.as_deref(), req.output.as_deref());
                 let res = std::fs::create_dir_all(&out_dir)
                     .map_err(|e| e.to_string())
                     .and_then(|()| {
-                        motion_to_live_with_transcoder(input, &out_dir, &opts, tc_opt)
-                            .map(|o| {
-                                JobOutcome::Converted(format!(
-                                    "[->live] {} -> {} + {} (asset_id={})",
-                                    input.display(),
-                                    o.image_path.display(),
-                                    o.video_path.display(),
-                                    o.asset_id
-                                ))
-                            })
-                            .map_err(|e| i18n::format_core_error(lang, &e))
+                        let call = match video {
+                            Some(v) => pair_to_live_with_transcoder(input, v, &out_dir, &opts, tc_opt),
+                            None => motion_to_live_with_transcoder(input, &out_dir, &opts, tc_opt),
+                        };
+                        call.map(|o| {
+                            let src = match video {
+                                Some(v) => format!("{} + {}", input.display(), v.display()),
+                                None => format!("{}", input.display()),
+                            };
+                            JobOutcome::Converted(format!(
+                                "[->live] {src} -> {} + {} (asset_id={})",
+                                o.image_path.display(),
+                                o.video_path.display(),
+                                o.asset_id
+                            ))
+                        })
+                        .map_err(|e| i18n::format_core_error(lang, &e))
                     });
                 (input.clone(), res)
             }

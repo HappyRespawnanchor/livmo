@@ -506,6 +506,51 @@ fn cli_extract_subdir_preservation_cross_pairing_and_non_image_skip() {
         MediaKind::MotionPhoto
     );
 
+    // 2b. Manual pairing of image + .mp4 into Apple Live Photo via `--video` and positional cross-input
+    let pair_live_flag = dir.join("pair_live_flag");
+    let out = Command::new(bin)
+        .env("LC_ALL", "C")
+        .args([
+            live_a_jpg.to_str().unwrap(),
+            "--video",
+            mp4_a.to_str().unwrap(),
+            "-t",
+            "live",
+            "-o",
+            pair_live_flag.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    let out_jpg_rep = inspect_path(&pair_live_flag.join("IMG_001.jpg")).unwrap();
+    let out_mov_rep = inspect_path(&pair_live_flag.join("IMG_001.mov")).unwrap();
+    assert_eq!(out_jpg_rep.kind, MediaKind::LivePhotoImage);
+    assert_eq!(out_mov_rep.kind, MediaKind::LivePhotoVideo);
+    assert!(out_jpg_rep.asset_id.is_some() && out_jpg_rep.asset_id == out_mov_rep.asset_id);
+
+    let pair_live_pos = dir.join("pair_live_pos");
+    let out = Command::new(bin)
+        .env("LC_ALL", "C")
+        .args([
+            live_a_jpg.to_str().unwrap(),
+            mp4_a.to_str().unwrap(),
+            "-t",
+            "live",
+            "-o",
+            pair_live_pos.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(
+        inspect_path(&pair_live_pos.join("IMG_001.jpg")).unwrap().kind,
+        MediaKind::LivePhotoImage
+    );
+    assert_eq!(
+        inspect_path(&pair_live_pos.join("IMG_001.mov")).unwrap().kind,
+        MediaKind::LivePhotoVideo
+    );
+
     // 3. Corrupted candidate .jpg in directory surfaces error instead of silent drop
     let bad_dir = dir.join("bad_dir");
     fs::create_dir_all(&bad_dir).unwrap();

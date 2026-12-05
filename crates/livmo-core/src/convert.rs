@@ -244,33 +244,17 @@ pub fn motion_to_live_with_transcoder(
             .or_else(|| heic.motion_xmp.map(|m| m.presentation_timestamp_us))
             .unwrap_or(0);
 
-        let still_bytes = strip_motion_video_and_set_asset_id(&data, &asset_id)?;
-        let prepared_mp4 = prepare_mp4_for_live_mov(mp4_slice, opts.mode, transcoder);
-        let mov_bytes = mp4_to_live_mov(&prepared_mp4, &asset_id, pts_us)?;
-
-        fs::create_dir_all(output_dir)?;
-        let stem = input
-            .file_stem()
-            .and_then(|s| s.to_str())
-            .ok_or_else(|| LivmoError::UnsupportedFormat("invalid input filename".into()))?;
-        let ext = input
-            .extension()
-            .and_then(|e| e.to_str())
-            .filter(|e| e.eq_ignore_ascii_case("heic") || e.eq_ignore_ascii_case("heif"))
-            .unwrap_or("heic");
-        let image_path = output_dir.join(format!("{stem}.{ext}"));
-        let video_path = output_dir.join(format!("{stem}.mov"));
-
-        ensure_writable(&image_path, opts.overwrite)?;
-        ensure_writable(&video_path, opts.overwrite)?;
-        fs::write(&image_path, &still_bytes)?;
-        fs::write(&video_path, &mov_bytes)?;
-
-        return Ok(LivePhotoOutput {
-            image_path,
-            video_path,
+        return build_and_write_live_pair(
+            input,
+            &data,
+            None,
+            mp4_slice,
+            pts_us,
             asset_id,
-        });
+            output_dir,
+            opts,
+            transcoder,
+        );
     }
 
     if !data.starts_with(&[0xFF, 0xD8]) {
@@ -280,46 +264,131 @@ pub fn motion_to_live_with_transcoder(
         )));
     }
 
-    let mut jpeg = parse_jpeg(&data)?;
+    let jpeg = parse_jpeg(&data)?;
     let (video_start, video_len, _version, pts_us) = locate_motion_video(&data, &jpeg)
         .ok_or_else(|| LivmoError::MissingVideo(input.to_path_buf()))?;
     let mp4_slice = &data[video_start..video_start + video_len];
-    let gainmap = extract_gainmap_jpeg(&data, &jpeg, Some(video_start));
 
-    // Update EXIF with Apple MakerNote Tag 17 and strip Motion Photo XMP (preserving Ultra HDR GainMap if present).
-    let updated_exif = write_apple_content_identifier(jpeg.find_exif(), &asset_id)?;
-    jpeg.set_exif(updated_exif)?;
-    let next_xmp = if let Some(gm) = &gainmap {
-        Some(build_gainmap_only_xmp(gm.len() as u64))
+    build_and_write_live_pair(
+        input,
+        &data,
+        Some(video_start),
+        mp4_slice,
+        pts_us,
+        asset_id,
+        output_dir,
+        opts,
+        transcoder,
+    )
+}
+
+/// Pair a still image (`JPEG`/`HEIC`) and a video (`MP4`/`MOV`) into an Apple Live Photo pair.
+pub fn pair_to_live(
+    image_path: &Path,
+    video_path: &Path,
+    output_dir: &Path,
+    opts: &ConvertOptions,
+) -> Result<LivePhotoOutput, LivmoError> {
+    pair_to_live_with_transcoder(image_path, video_path, output_dir, opts, None)
+}
+
+/// Pair a still image (`JPEG`/`HEIC`) and a video (`MP4`/`MOV`) into an Apple Live Photo pair,
+/// using `transcoder` if `opts.mode == ConvertMode::Compat` and audio transcoding is needed.
+pub fn pair_to_live_with_transcoder(
+    image_path: &Path,
+    video_path: &Path,
+    output_dir: &Path,
+    opts: &ConvertOptions,
+    transcoder: Option<&dyn MediaTranscoder>,
+) -> Result<LivePhotoOutput, LivmoError> {
+    let img_data = fs::read(image_path)?;
+    let mov_data = fs::read(video_path)?;
+    let mov_info = inspect_mov(&mov_data)?;
+
+    let asset_id = opts
+        .asset_id
+        .clone()
+        .or_else(|| mov_info.content_identifier.clone())
+        .unwrap_or_else(|| Uuid::new_v4().to_string().to_uppercase());
+    let pts_us = mov_info.still_image_time_us.unwrap_or(0);
+
+    build_and_write_live_pair(
+        image_path,
+        &img_data,
+        None,
+        &mov_data,
+        pts_us,
+        asset_id,
+        output_dir,
+        opts,
+        transcoder,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_and_write_live_pair(
+    image_path: &Path,
+    img_data: &[u8],
+    video_start: Option<usize>,
+    mp4_slice: &[u8],
+    pts_us: i64,
+    asset_id: String,
+    output_dir: &Path,
+    opts: &ConvertOptions,
+    transcoder: Option<&dyn MediaTranscoder>,
+) -> Result<LivePhotoOutput, LivmoError> {
+    let (still_bytes, ext) = if is_heic(img_data) {
+        let still_bytes = strip_motion_video_and_set_asset_id(img_data, &asset_id)?;
+        let ext = image_path
+            .extension()
+            .and_then(|e| e.to_str())
+            .filter(|e| e.eq_ignore_ascii_case("heic") || e.eq_ignore_ascii_case("heif"))
+            .unwrap_or("heic");
+        (still_bytes, ext)
+    } else if img_data.starts_with(&[0xFF, 0xD8]) {
+        let mut jpeg = parse_jpeg(img_data)?;
+        let gainmap = extract_gainmap_jpeg(img_data, &jpeg, video_start);
+
+        // Update EXIF with Apple MakerNote Tag 17 and strip Motion Photo XMP (preserving Ultra HDR GainMap if present).
+        let updated_exif = write_apple_content_identifier(jpeg.find_exif(), &asset_id)?;
+        jpeg.set_exif(updated_exif)?;
+        let next_xmp = if let Some(gm) = &gainmap {
+            Some(build_gainmap_only_xmp(gm.len() as u64))
+        } else {
+            jpeg.find_xmp().and_then(strip_motion_photo_xmp)
+        };
+        jpeg.set_xmp(next_xmp.as_deref())?;
+        if let Some(gm) = &gainmap {
+            jpeg.patch_mpf_offsets(gm.len());
+        }
+        (jpeg.serialize(gainmap.as_deref().unwrap_or(&[])), "jpg")
     } else {
-        jpeg.find_xmp().and_then(strip_motion_photo_xmp)
+        return Err(LivmoError::UnsupportedFormat(format!(
+            "unsupported still image format for Live Photo: {}",
+            image_path.display()
+        )));
     };
-    jpeg.set_xmp(next_xmp.as_deref())?;
-    if let Some(gm) = &gainmap {
-        jpeg.patch_mpf_offsets(gm.len());
-    }
 
-    let still_bytes = jpeg.serialize(gainmap.as_deref().unwrap_or(&[]));
     let prepared_mp4 = prepare_mp4_for_live_mov(mp4_slice, opts.mode, transcoder);
     let mov_bytes = mp4_to_live_mov(&prepared_mp4, &asset_id, pts_us)?;
 
     fs::create_dir_all(output_dir)?;
-    let stem = input
+    let stem = image_path
         .file_stem()
         .and_then(|s| s.to_str())
         .ok_or_else(|| LivmoError::UnsupportedFormat("invalid input filename".into()))?;
-    let image_path = output_dir.join(format!("{stem}.jpg"));
-    let video_path = output_dir.join(format!("{stem}.mov"));
+    let image_path_out = output_dir.join(format!("{stem}.{ext}"));
+    let video_path_out = output_dir.join(format!("{stem}.mov"));
 
-    ensure_writable(&image_path, opts.overwrite)?;
-    ensure_writable(&video_path, opts.overwrite)?;
+    ensure_writable(&image_path_out, opts.overwrite)?;
+    ensure_writable(&video_path_out, opts.overwrite)?;
 
-    fs::write(&image_path, &still_bytes)?;
-    fs::write(&video_path, &mov_bytes)?;
+    fs::write(&image_path_out, &still_bytes)?;
+    fs::write(&video_path_out, &mov_bytes)?;
 
     Ok(LivePhotoOutput {
-        image_path,
-        video_path,
+        image_path: image_path_out,
+        video_path: video_path_out,
         asset_id,
     })
 }
