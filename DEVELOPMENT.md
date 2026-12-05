@@ -234,32 +234,48 @@ sequenceDiagram
 | :--- | :--- | :--- |
 | **通用 / Rust Core & CLI** | `rustup`、`cargo` | Rust **1.85+**（Edition 2024），`clippy` |
 | **CLI 兼容模式（可选）** | `ffmpeg` | 仅在运行 `livmo -c` 时需要；无损模式零依赖 |
-| **Android** | Rust targets | `rustup target add aarch64-linux-android x86_64-linux-android` |
-| **Android** | JDK | **JDK 17**（Temurin / OpenJDK） |
+| **Android** | Rust targets | `rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-android i686-linux-android` |
+| **Android** | JDK | **JDK 17 或 JDK 21**（勿用 JDK 27，否则 `jlink` 转换 `android-36` 模块会报错） |
 | **Android** | Android SDK & NDK | Platform `android-36`、Build-Tools `35.0.0`、NDK `28.x`（如 `28.2.13676358`） |
 | **Android** | Gradle | **Gradle 9.5.0**（可用系统 `gradle` 或 Gradle Wrapper） |
-| **iOS（正式构建，macOS）** | macOS + Xcode | **Xcode 26**（含 iOS 26 SDK，以编译 Liquid Glass），`xcodebuild` |
+| **iOS（正式构建，macOS）** | macOS + Xcode | **Xcode 26+**（`xcode-27` / 含 iOS 26 SDK，以编译 Liquid Glass），`xcodebuild` |
 | **iOS（正式构建，macOS）** | XcodeGen + Rust target | `brew install xcodegen`；`rustup target add aarch64-apple-ios` |
 | **iOS（Linux 仅语法检查）** | `swiftly` + `xtool` | 可选，仅用于 Linux 下运行 `xtool dev build` 做编译/类型/iOS 15 可用性检查，**不用于打包 IPA** |
+
+### 4.1 推荐 IDE 与编辑器组合
+
+项目横跨 Rust + Android (Kotlin/Compose) + iOS (SwiftUI)，建议按职责搭配使用：
+
+| 开发场景 | 推荐工具 | 关键插件 / 配置 |
+| :--- | :--- | :--- |
+| **日常主力（Rust 核心 / CLI / FFI / 全局联调）** | **VS Code / Antigravity / Cursor**（或 **RustRover**） | 安装 **`rust-analyzer`**、**`Even Better TOML`**；若同时在 Linux 看 Swift，可装官方 **`Swift`** 扩展配合本机 `swiftly` 工具链跳转 `livmo_ffi.swift` |
+| **Android UI（Compose）/ 相册 / 真机调试** | **Android Studio** | Gradle JDK 设为 **JDK 17 / 21**，支持 Compose `@Preview`、`strings.xml` 资源跳转与 Logcat 调试 |
+| **iOS SwiftUI / PhotoKit / 真机调试** | **macOS Xcode**（Linux 下用编辑器 + `xtool dev build`） | macOS 上运行 `cd ios && xcodegen generate` 后打开 `Livmo.xcodeproj` 即可真机调试与预览 |
 
 ---
 
 ## 5. 本地构建、测试与调试指南
 
-### 5.1 Rust 核心、CLI 与 FFI 测试
+### 5.1 Rust 核心、CLI 与 FFI 测试（及交叉编译）
+
+> **Linux 提示**：若本机 `PATH` 中 `swiftly` 的 `ld.lld` 优先级高于系统 `ld`，运行 `cargo` 命令时需加上 `LD_LIBRARY_PATH="$HOME/.local/share/swiftly/lib"`（否则会提示缺少 `libxml2.so.2`）。
 
 ```bash
-# 运行全部 12 个工作区测试（livmo-core 10 + livmo-cli 1 + livmo-ffi 1）
+# 运行全部 16 个工作区测试（livmo-core 13 + livmo-cli 2 + livmo-ffi 1）
 cargo test --workspace
 
 # 离线环境可加 --offline
 cargo test --workspace --offline
 
-# 静态代码检查
+# 静态代码检查（CI 强制门禁）
 cargo clippy --workspace --all-targets -- -D warnings
 
-# 构建 Release CLI 二进制（产物：target/release/livmo）
+# 构建本机 Release CLI 二进制（产物：target/release/livmo）
 cargo build --release -p livmo-cli
+
+# 使用 cross 进行多平台交叉编译（目标镜像配置见根目录 Cross.toml）
+cross build --release -p livmo-cli --target x86_64-unknown-linux-musl
+cross build --release -p livmo-cli --target aarch64-unknown-linux-musl
 ```
 
 ### 5.2 重新编译 Rust 原生库与重新生成 UniFFI 绑定
@@ -271,9 +287,11 @@ cargo build --release -p livmo-cli
   # 可选：离线构建加 CARGO_EXTRA_FLAGS=--offline
   ./scripts/build-android-rust.sh
   ```
-  产物位置：
+  产物位置（4-ABI）：
   - `android/app/src/main/jniLibs/arm64-v8a/liblivmo_ffi.so`
+  - `android/app/src/main/jniLibs/armeabi-v7a/liblivmo_ffi.so`
   - `android/app/src/main/jniLibs/x86_64/liblivmo_ffi.so`
+  - `android/app/src/main/jniLibs/x86/liblivmo_ffi.so`
   - `android/app/src/main/java/uniffi/livmo_ffi/livmo_ffi.kt`
 
 - **更新 iOS `XCFramework` 与 Swift 绑定**：
@@ -292,6 +310,9 @@ cargo build --release -p livmo-cli
 ### 5.3 构建 Android APK
 
 ```bash
+# 若系统默认 JDK 不是 17/21（如 JDK 27），需显式指定 JAVA_HOME：
+export JAVA_HOME=/usr/lib/jvm/liberica-jdk-21-full
+
 # Debug 包
 gradle -p android assembleDebug
 # 产物：android/app/build/outputs/apk/debug/app-debug.apk
