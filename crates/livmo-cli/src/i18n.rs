@@ -297,6 +297,19 @@ pub fn localize_command(cmd: Command, lang: Lang) -> Command {
                     a.help("兼容模式：仅在需要时将 HEIC 转码为 JPEG、LPCM 转码为 AAC（视频流无损直拷）")
                 })
         })
+        .mut_subcommand("extract", |sub| {
+            sub.about("从 Motion Photo 或 Live Photo 中提取内置视频流（.mp4）")
+                .override_usage("livmo extract [选项] <路径>...")
+                .help_template(SUB_HELP_TEMPLATE_ZH)
+                .disable_help_flag(true)
+                .arg(help_arg())
+                .mut_arg("inputs", |a| a.value_name("路径").help("输入 Motion Photo 或 Live Photo 文件/目录"))
+                .mut_arg("output", |a| {
+                    a.value_name("目录")
+                        .help("输出目录（默认输出到各输入文件所在目录）")
+                })
+                .mut_arg("overwrite", |a| a.help("覆盖已存在的输出文件"))
+        })
 }
 
 pub fn err_prefix(lang: Lang) -> &'static str {
@@ -373,6 +386,26 @@ pub fn msg_ffmpeg_not_found(lang: Lang) -> &'static str {
         Lang::En => "ffmpeg was not found in PATH (required for --compat HEIC/LPCM transcoding)",
         Lang::Zh => "未在 PATH 中找到 ffmpeg（--compat 兼容模式转码 HEIC/LPCM 时需要）",
     }
+}
+
+pub fn msg_no_extractable(lang: Lang) -> &'static str {
+    match lang {
+        Lang::En => "No Motion Photos or Live Photos found to extract.",
+        Lang::Zh => "未发现可提取视频的 Motion Photo 或 Live Photo。",
+    }
+}
+
+pub fn format_core_error(lang: Lang, err: &livmo_core::LivmoError) -> String {
+    let raw = err.to_string();
+    if lang == Lang::Zh {
+        if raw.contains("HEIC still images require HEIC->JPEG transcoding") {
+            return "HEIC 静态图片需要转码为 JPEG；请传入 --compat (-c) 以启用兼容转码（需安装 ffmpeg）".to_string();
+        }
+        if raw.contains("no MediaTranscoder was provided") {
+            return "已请求 --compat HEIC->JPEG 转码，但未提供转码器".to_string();
+        }
+    }
+    raw
 }
 
 pub fn label_kind(lang: Lang) -> &'static str {

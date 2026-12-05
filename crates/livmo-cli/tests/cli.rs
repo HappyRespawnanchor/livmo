@@ -420,3 +420,104 @@ fn cli_three_format_conversion_and_unix_locale() {
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn cli_extract_subdir_preservation_cross_pairing_and_non_image_skip() {
+    let bin = env!("CARGO_BIN_EXE_livmo");
+    let dir = temp_dir("fixes");
+
+    // 1. Nested subdirectories with identical filenames + non-image files
+    let photos_dir = dir.join("photos");
+    let sub_a = photos_dir.join("A");
+    let sub_b = photos_dir.join("B");
+    fs::create_dir_all(&sub_a).unwrap();
+    fs::create_dir_all(&sub_b).unwrap();
+
+    let motion_bytes = sample_motion_photo();
+    let img_a = sub_a.join("IMG_001.jpg");
+    let img_b = sub_b.join("IMG_001.jpg");
+    fs::write(&img_a, &motion_bytes).unwrap();
+    fs::write(&img_b, &motion_bytes).unwrap();
+    // Non-image files should be ignored by directory scan
+    fs::write(photos_dir.join("notes.txt"), b"ignore me").unwrap();
+    fs::write(sub_a.join("archive.zip"), b"PK\x03\x04dummy").unwrap();
+
+    // Extract to -o preserving relative subdirs A/ and B/
+    let extract_out = dir.join("extracted");
+    let out = Command::new(bin)
+        .env("LC_ALL", "C")
+        .args([
+            "extract",
+            photos_dir.to_str().unwrap(),
+            "-o",
+            extract_out.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    let mp4_a = extract_out.join("A").join("IMG_001.mp4");
+    let mp4_b = extract_out.join("B").join("IMG_001.mp4");
+    assert!(mp4_a.is_file(), "expected {}", mp4_a.display());
+    assert!(mp4_b.is_file(), "expected {}", mp4_b.display());
+
+    // Convert to Live Photo preserving relative subdirs A/ and B/
+    let live_out = dir.join("live_out");
+    let out = Command::new(bin)
+        .env("LC_ALL", "C")
+        .args([
+            photos_dir.to_str().unwrap(),
+            "-t",
+            "live",
+            "-o",
+            live_out.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    let live_a_jpg = live_out.join("A").join("IMG_001.jpg");
+    let live_a_mov = live_out.join("A").join("IMG_001.mov");
+    let live_b_jpg = live_out.join("B").join("IMG_001.jpg");
+    let live_b_mov = live_out.join("B").join("IMG_001.mov");
+    assert_eq!(inspect_path(&live_a_jpg).unwrap().kind, MediaKind::LivePhotoImage);
+    assert_eq!(inspect_path(&live_b_jpg).unwrap().kind, MediaKind::LivePhotoImage);
+    assert!(live_a_mov.is_file() && live_b_mov.is_file());
+
+    // 2. Cross-input pairing across separate directories and different stems
+    let pair_out = dir.join("cross_pair");
+    let renamed_mov = dir.join("sidecar_other_name.mov");
+    fs::copy(&live_a_mov, &renamed_mov).unwrap();
+    // Create a clean still JPEG without asset id by stripping/using a standalone JPEG?
+    // Even with LivePhotoImage + different stem .mov, cross-input pairing matches single image + single explicit .mov.
+    let out = Command::new(bin)
+        .env("LC_ALL", "C")
+        .args([
+            live_a_jpg.to_str().unwrap(),
+            renamed_mov.to_str().unwrap(),
+            "-t",
+            "motion",
+            "-o",
+            pair_out.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(
+        inspect_path(&pair_out.join("IMG_001.jpg")).unwrap().kind,
+        MediaKind::MotionPhoto
+    );
+
+    // 3. Corrupted candidate .jpg in directory surfaces error instead of silent drop
+    let bad_dir = dir.join("bad_dir");
+    fs::create_dir_all(&bad_dir).unwrap();
+    fs::write(bad_dir.join("broken.jpg"), b"\xff\xd8\xff\xe1\x00\x50").unwrap();
+    let out = Command::new(bin)
+        .env("LC_ALL", "C")
+        .args([bad_dir.to_str().unwrap(), "-t", "live"])
+        .output()
+        .unwrap();
+    assert!(!out.status.success(), "expected failure for broken.jpg");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("broken.jpg"), "stderr: {stderr}");
+
+    let _ = fs::remove_dir_all(&dir);
+}
