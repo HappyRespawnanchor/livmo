@@ -872,6 +872,7 @@ class LivmoViewModel(application: Application) : AndroidViewModel(application) {
             var failCount = 0
             var cancelled = false
             val batchGalleryOuts = mutableListOf<String>()
+            transcoder.resetGainMapLossCount()
 
             try {
                 for ((index, item) in targets.withIndex()) {
@@ -1033,17 +1034,20 @@ class LivmoViewModel(application: Application) : AndroidViewModel(application) {
             }
 
             if (!cancelled) {
+                val hdrLostCount = transcoder.consumeGainMapLossCount()
                 val banner = if (isZh) {
                     buildString {
                         append("转换完成：成功 $okCount 张")
                         if (skipCount > 0) append("，跳过同格式 $skipCount 张")
                         if (failCount > 0) append("，失败 $failCount 张")
+                        if (hdrLostCount > 0) append("；$hdrLostCount 张 HEIC 在 Android 14 以下系统转 JPEG 时无法保留 HDR GainMap")
                     }
                 } else {
                     buildString {
                         append("Finished: $okCount succeeded")
                         if (skipCount > 0) append(", $skipCount skipped")
                         if (failCount > 0) append(", $failCount failed")
+                        if (hdrLostCount > 0) append("; $hdrLostCount HEIC lost HDR GainMap (Android 14+ required)")
                     }
                 }
                 _uiState.update {

@@ -948,6 +948,7 @@ final class LivmoStore: ObservableObject {
             var failCount = 0
             var cancelled = false
             var batchGalleryOuts: [URL] = []
+            transcoder.resetGainMapLossCount()
 
             for (index, item) in targets.enumerated() {
                 if Task.isCancelled {
@@ -1119,6 +1120,11 @@ final class LivmoStore: ObservableObject {
                 if failCount > 0 {
                     summaryZh += "，失败 \(failCount) 张（点条目查看详情）"
                     summaryEn += ", \(failCount) failed (tap item for details)"
+                }
+                let hdrLostCount = transcoder.consumeGainMapLossCount()
+                if hdrLostCount > 0 {
+                    summaryZh += "；\(hdrLostCount) 张 HEIC 在 iOS 18 以下系统转 JPEG 时无法保留 HDR GainMap"
+                    summaryEn += "; \(hdrLostCount) HEIC lost HDR GainMap (iOS 18+ required)"
                 }
                 setBanner(L10n.s(summaryZh, summaryEn), isError: failCount > 0)
 

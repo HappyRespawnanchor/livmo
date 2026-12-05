@@ -14,6 +14,23 @@ import UniformTypeIdentifiers
 ///   to prevent `PHPhotosErrorDomain` error 3302 across iOS 15–26.
 final class AppleMediaTranscoder: FfiTranscoder, @unchecked Sendable {
 
+    private let lossLock = NSLock()
+    private var _gainMapLossCount = 0
+
+    func resetGainMapLossCount() {
+        lossLock.lock()
+        _gainMapLossCount = 0
+        lossLock.unlock()
+    }
+
+    func consumeGainMapLossCount() -> Int {
+        lossLock.lock()
+        let count = _gainMapLossCount
+        _gainMapLossCount = 0
+        lossLock.unlock()
+        return count
+    }
+
     func heicToJpeg(heicPath: String) throws -> Data {
         let url = URL(fileURLWithPath: heicPath)
         guard let source = CGImageSourceCreateWithURL(url as CFURL, nil) else {
@@ -35,6 +52,14 @@ final class AppleMediaTranscoder: FfiTranscoder, @unchecked Sendable {
         ]
         if #available(iOS 18.0, *) {
             options[kCGImageDestinationPreserveGainMap] = true
+        } else if CGImageSourceCopyAuxiliaryDataInfoAtIndex(
+            source,
+            0,
+            kCGImageAuxiliaryDataTypeHDRGainMap
+        ) != nil {
+            lossLock.lock()
+            _gainMapLossCount += 1
+            lossLock.unlock()
         }
         CGImageDestinationAddImageFromSource(destination, source, 0, options as CFDictionary)
         guard CGImageDestinationFinalize(destination) else {

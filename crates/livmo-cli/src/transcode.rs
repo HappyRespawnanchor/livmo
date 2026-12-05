@@ -19,6 +19,18 @@ pub struct FfmpegTranscoder {
 
 impl MediaTranscoder for FfmpegTranscoder {
     fn heic_to_jpeg(&self, heic_path: &Path) -> Result<Vec<u8>, LivmoError> {
+        if has_heic_gainmap_marker(heic_path) {
+            match self.lang {
+                Lang::Zh => eprintln!(
+                    "警告: {} 包含 HDR GainMap，通过 ffmpeg 转为 JPEG 后将丢失 HDR 信息",
+                    heic_path.display()
+                ),
+                Lang::En => eprintln!(
+                    "warning: {} contains an HDR GainMap which is not preserved when transcoding HEIC->JPEG via ffmpeg",
+                    heic_path.display()
+                ),
+            }
+        }
         let out_jpg = TempFile(unique_temp_path("heic2jpg", "jpg"));
         let status = Command::new("ffmpeg")
             .args(["-v", "error", "-y", "-i"])
@@ -96,6 +108,19 @@ fn unique_temp_path(tag: &str, ext: &str) -> PathBuf {
         std::process::id(),
         nanos
     ))
+}
+
+fn has_heic_gainmap_marker(path: &Path) -> bool {
+    use std::io::Read;
+    let Ok(mut f) = fs::File::open(path) else {
+        return false;
+    };
+    let mut buf = vec![0u8; 256 * 1024];
+    let Ok(n) = f.read(&mut buf) else {
+        return false;
+    };
+    let slice = &buf[..n];
+    slice.windows(10).any(|w| w == b"hdrgainmap") || slice.windows(4).any(|w| w == b"tmap")
 }
 
 struct TempFile(PathBuf);

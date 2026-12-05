@@ -12,7 +12,9 @@ import uniffi.livmo_ffi.FfiException
 import uniffi.livmo_ffi.FfiTranscoder
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.FileInputStream
 import java.nio.ByteBuffer
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * Native Android implementation of [FfiTranscoder]:
@@ -24,19 +26,35 @@ import java.nio.ByteBuffer
  */
 class AndroidMediaTranscoder(private val cacheDir: File) : FfiTranscoder {
 
+    private val gainMapLossCount = AtomicInteger(0)
+
+    fun resetGainMapLossCount() {
+        gainMapLossCount.set(0)
+    }
+
+    fun consumeGainMapLossCount(): Int = gainMapLossCount.getAndSet(0)
+
     override fun heicToJpeg(heicPath: String): ByteArray {
         var bitmap: Bitmap? = null
         return try {
-            val source = ImageDecoder.createSource(File(heicPath))
+            val file = File(heicPath)
+            val source = ImageDecoder.createSource(file)
             bitmap = ImageDecoder.decodeBitmap(source) { decoder, _, _ ->
                 decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
             }
             val out = ByteArrayOutputStream()
             var compressed = bitmap.compress(Bitmap.CompressFormat.JPEG, 95, out)
-            if (!compressed && Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE && bitmap.hasGainmap()) {
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                if (compressed && hasHeicGainMapMarker(file)) {
+                    gainMapLossCount.incrementAndGet()
+                }
+            } else if (!compressed && bitmap.hasGainmap()) {
                 out.reset()
                 bitmap.gainmap = null
                 compressed = bitmap.compress(Bitmap.CompressFormat.JPEG, 95, out)
+                if (compressed) {
+                    gainMapLossCount.incrementAndGet()
+                }
             }
             if (!compressed) {
                 throw FfiException.Message("Failed to compress decoded HEIC bitmap to JPEG")
@@ -49,6 +67,18 @@ class AndroidMediaTranscoder(private val cacheDir: File) : FfiTranscoder {
         } finally {
             bitmap?.recycle()
         }
+    }
+
+    private fun hasHeicGainMapMarker(file: File): Boolean {
+        return runCatching {
+            val maxRead = minOf(file.length(), 256L * 1024L).toInt()
+            if (maxRead <= 0) return false
+            val buf = ByteArray(maxRead)
+            val read = FileInputStream(file).use { it.read(buf) }
+            if (read <= 0) return false
+            val header = String(buf, 0, read, Charsets.ISO_8859_1)
+            header.contains("hdrgainmap") || header.contains("tmap")
+        }.getOrDefault(false)
     }
 
     override fun transcodeAudioToAac(mp4Bytes: ByteArray): ByteArray {
