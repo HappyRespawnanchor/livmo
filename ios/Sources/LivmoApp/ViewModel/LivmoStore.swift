@@ -1123,8 +1123,8 @@ final class LivmoStore: ObservableObject {
                 }
                 let hdrLostCount = transcoder.consumeGainMapLossCount()
                 if hdrLostCount > 0 {
-                    summaryZh += "；\(hdrLostCount) 张 HEIC 在 iOS 18 以下系统转 JPEG 时无法保留 HDR GainMap"
-                    summaryEn += "; \(hdrLostCount) HEIC lost HDR GainMap (iOS 18+ required)"
+                    summaryZh += "；\(hdrLostCount) 张照片的 HDR 高动态光影效果因当前 iOS 版本低于 18，转换后已退回普通亮度"
+                    summaryEn += "; \(hdrLostCount) photo(s) fell back to standard brightness because HDR preservation requires iOS 18+"
                 }
                 setBanner(L10n.s(summaryZh, summaryEn), isError: failCount > 0)
 

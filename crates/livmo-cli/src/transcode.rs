@@ -22,11 +22,11 @@ impl MediaTranscoder for FfmpegTranscoder {
         if has_heic_gainmap_marker(heic_path) {
             match self.lang {
                 Lang::Zh => eprintln!(
-                    "警告: {} 包含 HDR GainMap，通过 ffmpeg 转为 JPEG 后将丢失 HDR 信息",
+                    "警告: {} 包含 HDR 高动态光影信息，通过 ffmpeg 转码后将退回普通亮度（SDR）",
                     heic_path.display()
                 ),
                 Lang::En => eprintln!(
-                    "warning: {} contains an HDR GainMap which is not preserved when transcoding HEIC->JPEG via ffmpeg",
+                    "warning: {} contains HDR brightness data, which falls back to standard brightness (SDR) when transcoded via ffmpeg",
                     heic_path.display()
                 ),
             }

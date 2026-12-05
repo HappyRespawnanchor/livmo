@@ -1040,14 +1040,14 @@ class LivmoViewModel(application: Application) : AndroidViewModel(application) {
                         append("转换完成：成功 $okCount 张")
                         if (skipCount > 0) append("，跳过同格式 $skipCount 张")
                         if (failCount > 0) append("，失败 $failCount 张")
-                        if (hdrLostCount > 0) append("；$hdrLostCount 张 HEIC 在 Android 14 以下系统转 JPEG 时无法保留 HDR GainMap")
+                        if (hdrLostCount > 0) append("；$hdrLostCount 张照片的 HDR 高动态光影效果因当前安卓版本低于 14，转换后已退回普通亮度")
                     }
                 } else {
                     buildString {
                         append("Finished: $okCount succeeded")
                         if (skipCount > 0) append(", $skipCount skipped")
                         if (failCount > 0) append(", $failCount failed")
-                        if (hdrLostCount > 0) append("; $hdrLostCount HEIC lost HDR GainMap (Android 14+ required)")
+                        if (hdrLostCount > 0) append("; $hdrLostCount photo(s) fell back to standard brightness because HDR preservation requires Android 14+")
                     }
                 }
                 _uiState.update {
