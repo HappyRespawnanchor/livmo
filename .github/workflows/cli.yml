@@ -327,12 +327,14 @@ jobs:
   build-cli-bsd:
     needs: test-and-lint
     continue-on-error: true
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
         include:
           - name: freebsd-x86_64
-            action: freebsd
+            action: cross
+            target: x86_64-unknown-freebsd
             artifact_name: livmo-cli-freebsd-x86_64
           - name: openbsd-x86_64
             action: openbsd
@@ -366,16 +368,6 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Build on FreeBSD VM
-        if: matrix.action == 'freebsd'
-        uses: vmactions/freebsd-vm@v1
-        with:
-          prepare: pkg install -y rust
-          run: |
-            cargo build --release -p livmo-cli
-            mkdir -p dist
-            cp target/release/livmo README.md README.zh-CN.md LICENSE dist/
-            tar -czf "${{ matrix.artifact_name }}.tar.gz" -C dist .
       - name: Build on OpenBSD VM
         if: matrix.action == 'openbsd'
         uses: vmactions/openbsd-vm@v1
