@@ -7,6 +7,7 @@ import android.media.MediaCodecInfo
 import android.media.MediaExtractor
 import android.media.MediaFormat
 import android.media.MediaMuxer
+import android.os.Build
 import uniffi.livmo_ffi.FfiException
 import uniffi.livmo_ffi.FfiTranscoder
 import java.io.ByteArrayOutputStream
@@ -15,29 +16,38 @@ import java.nio.ByteBuffer
 
 /**
  * Native Android implementation of [FfiTranscoder]:
- * - Decodes HEIC/HEIF still images via [ImageDecoder] and encodes JPEG (quality 95).
+ * - Decodes HEIC/HEIF still images via [ImageDecoder] and encodes JPEG (quality 95),
+ *   preserving Ultra HDR GainMap on Android 14+ (API 34+) via [Bitmap.getGainmap] /
+ *   [Bitmap.compress] with an SDR fallback if GainMap encoding fails.
  * - Copies video streams bit-exact while transcoding incompatible audio (e.g., Apple LPCM)
  *   to AAC via [MediaCodec] + [MediaMuxer].
  */
 class AndroidMediaTranscoder(private val cacheDir: File) : FfiTranscoder {
 
     override fun heicToJpeg(heicPath: String): ByteArray {
+        var bitmap: Bitmap? = null
         return try {
             val source = ImageDecoder.createSource(File(heicPath))
-            val bitmap = ImageDecoder.decodeBitmap(source) { decoder, _, _ ->
+            bitmap = ImageDecoder.decodeBitmap(source) { decoder, _, _ ->
                 decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
             }
             val out = ByteArrayOutputStream()
-            if (!bitmap.compress(Bitmap.CompressFormat.JPEG, 95, out)) {
-                bitmap.recycle()
+            var compressed = bitmap.compress(Bitmap.CompressFormat.JPEG, 95, out)
+            if (!compressed && Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE && bitmap.hasGainmap()) {
+                out.reset()
+                bitmap.gainmap = null
+                compressed = bitmap.compress(Bitmap.CompressFormat.JPEG, 95, out)
+            }
+            if (!compressed) {
                 throw FfiException.Message("Failed to compress decoded HEIC bitmap to JPEG")
             }
-            bitmap.recycle()
             out.toByteArray()
         } catch (e: FfiException) {
             throw e
         } catch (t: Throwable) {
             throw FfiException.Message("Android HEIC->JPEG failed: ${t.message}")
+        } finally {
+            bitmap?.recycle()
         }
     }
 
