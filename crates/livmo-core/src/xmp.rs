@@ -22,8 +22,15 @@ pub fn parse_motion_photo_xmp(xml: &str) -> Option<MotionPhotoXmp> {
             .unwrap_or(0);
 
         if let Some((len, mime)) = parse_container_directory_video(xml) {
+            let has_vivo = read_attr_or_elem(xml, "VCamera:VMotionPhotoVersion").is_some()
+                || xml.contains("http://ns.vivo.com/photos/1.0/camera/");
+            let version = if has_vivo {
+                MotionPhotoVersion::VivoLive
+            } else {
+                MotionPhotoVersion::V1
+            };
             return Some(MotionPhotoXmp {
-                version: MotionPhotoVersion::V1,
+                version,
                 video_length: len,
                 presentation_timestamp_us: pts,
                 video_mime: mime,
@@ -62,17 +69,94 @@ pub fn build_motion_photo_xmp(
     video_len: u64,
     presentation_timestamp_us: i64,
 ) -> String {
+    build_motion_photo_xmp_inner(image_mime, video_len, presentation_timestamp_us, false, None)
+}
+
+/// Build a Google Motion Photo v1 XMP packet, optionally preserving an Ultra HDR GainMap item.
+pub fn build_motion_photo_xmp_with_gainmap(
+    image_mime: &str,
+    video_len: u64,
+    presentation_timestamp_us: i64,
+    gainmap_len: Option<u64>,
+) -> String {
+    build_motion_photo_xmp_inner(
+        image_mime,
+        video_len,
+        presentation_timestamp_us,
+        false,
+        gainmap_len.filter(|&n| n > 0),
+    )
+}
+
+/// Build a vivo-compatible Motion Photo v1 XMP packet including `VCamera` attributes.
+pub fn build_vivo_motion_photo_xmp(
+    image_mime: &str,
+    video_len: u64,
+    presentation_timestamp_us: i64,
+) -> String {
+    build_motion_photo_xmp_inner(image_mime, video_len, presentation_timestamp_us, true, None)
+}
+
+/// Build a vivo-compatible Motion Photo v1 XMP packet, optionally preserving an Ultra HDR GainMap item.
+pub fn build_vivo_motion_photo_xmp_with_gainmap(
+    image_mime: &str,
+    video_len: u64,
+    presentation_timestamp_us: i64,
+    gainmap_len: Option<u64>,
+) -> String {
+    build_motion_photo_xmp_inner(
+        image_mime,
+        video_len,
+        presentation_timestamp_us,
+        true,
+        gainmap_len.filter(|&n| n > 0),
+    )
+}
+
+fn build_motion_photo_xmp_inner(
+    image_mime: &str,
+    video_len: u64,
+    presentation_timestamp_us: i64,
+    include_vivo: bool,
+    gainmap_len: Option<u64>,
+) -> String {
+    let hdrgm_ns = if gainmap_len.is_some() {
+        "\n    xmlns:hdrgm=\"http://ns.adobe.com/hdr-gain-map/1.0/\""
+    } else {
+        ""
+    };
+    let hdrgm_attr = if gainmap_len.is_some() {
+        "\n    hdrgm:Version=\"1.0\""
+    } else {
+        ""
+    };
+    let vivo_ns = if include_vivo {
+        "\n    xmlns:VCamera=\"http://ns.vivo.com/photos/1.0/camera/\""
+    } else {
+        ""
+    };
+    let vivo_attrs = if include_vivo {
+        "\n    VCamera:VMotionPhotoVersion=\"1\"\n    VCamera:VMotionPhotoSource=\"1\"\n    VCamera:VMediaKitVersion=\"1.0.0.7\""
+    } else {
+        ""
+    };
+    let gainmap_item = match gainmap_len {
+        Some(len) => format!(
+            "\n     <rdf:li rdf:parseType=\"Resource\">\n      <Container:Item\n        Item:Mime=\"image/jpeg\"\n        Item:Semantic=\"GainMap\"\n        Item:Length=\"{len}\"\n        Item:Padding=\"0\"/>\n     </rdf:li>"
+        ),
+        None => String::new(),
+    };
     format!(
         r#"<?xpacket begin="" id="W5M0MpCehiHzreSzNTczkc9d"?>
 <x:xmpmeta xmlns:x="adobe:ns:meta/" x:xmptk="livmo">
  <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
-  <rdf:Description rdf:about=""
+  <rdf:Description rdf:about=""{hdrgm_ns}
     xmlns:GCamera="http://ns.google.com/photos/1.0/camera/"
     xmlns:Container="http://ns.google.com/photos/1.0/container/"
-    xmlns:Item="http://ns.google.com/photos/1.0/container/item/"
+    xmlns:Item="http://ns.google.com/photos/1.0/container/item/"{vivo_ns}{hdrgm_attr}
     GCamera:MotionPhoto="1"
     GCamera:MotionPhotoVersion="1"
-    GCamera:MotionPhotoPresentationTimestampUs="{presentation_timestamp_us}">
+    GCamera:MotionPhotoPresentationTimestampUs="{presentation_timestamp_us}"{vivo_attrs}>
    <Container:Directory>
     <rdf:Seq>
      <rdf:li rdf:parseType="Resource">
@@ -81,12 +165,48 @@ pub fn build_motion_photo_xmp(
         Item:Semantic="Primary"
         Item:Length="0"
         Item:Padding="0"/>
-     </rdf:li>
+     </rdf:li>{gainmap_item}
      <rdf:li rdf:parseType="Resource">
       <Container:Item
         Item:Mime="video/mp4"
         Item:Semantic="MotionPhoto"
         Item:Length="{video_len}"
+        Item:Padding="0"/>
+     </rdf:li>
+    </rdf:Seq>
+   </Container:Directory>
+  </rdf:Description>
+ </rdf:RDF>
+</x:xmpmeta>
+<?xpacket end="w"?>"#
+    )
+}
+
+/// Build an Ultra HDR GainMap-only XMP packet (used when converting a Motion Photo with GainMap to Apple Live Photo or Huawei).
+pub fn build_gainmap_only_xmp(gainmap_len: u64) -> String {
+    format!(
+        r#"<?xpacket begin="" id="W5M0MpCehiHzreSzNTczkc9d"?>
+<x:xmpmeta xmlns:x="adobe:ns:meta/" x:xmptk="livmo">
+ <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+  <rdf:Description rdf:about=""
+    xmlns:hdrgm="http://ns.adobe.com/hdr-gain-map/1.0/"
+    xmlns:Container="http://ns.google.com/photos/1.0/container/"
+    xmlns:Item="http://ns.google.com/photos/1.0/container/item/"
+    hdrgm:Version="1.0">
+   <Container:Directory>
+    <rdf:Seq>
+     <rdf:li rdf:parseType="Resource">
+      <Container:Item
+        Item:Mime="image/jpeg"
+        Item:Semantic="Primary"
+        Item:Length="0"
+        Item:Padding="0"/>
+     </rdf:li>
+     <rdf:li rdf:parseType="Resource">
+      <Container:Item
+        Item:Mime="image/jpeg"
+        Item:Semantic="GainMap"
+        Item:Length="{gainmap_len}"
         Item:Padding="0"/>
      </rdf:li>
     </rdf:Seq>
@@ -107,7 +227,7 @@ pub fn strip_motion_photo_xmp(xml: &str) -> Option<String> {
     // Remove <Container:Directory>...</Container:Directory> block.
     cleaned = remove_element_block(&cleaned, "Container:Directory");
 
-    // Remove GCamera MotionPhoto / MicroVideo child elements if present.
+    // Remove GCamera / VCamera MotionPhoto / MicroVideo child elements if present.
     for tag in [
         "GCamera:MotionPhoto",
         "GCamera:MotionPhotoVersion",
@@ -116,13 +236,16 @@ pub fn strip_motion_photo_xmp(xml: &str) -> Option<String> {
         "GCamera:MicroVideoVersion",
         "GCamera:MicroVideoOffset",
         "GCamera:MicroVideoPresentationTimestampUs",
+        "VCamera:VMotionPhotoVersion",
+        "VCamera:VMotionPhotoSource",
+        "VCamera:VMediaKitVersion",
     ] {
         cleaned = remove_element_block(&cleaned, tag);
         cleaned = remove_attribute(&cleaned, tag);
     }
 
-    // Remove namespace declarations only used for Container / Item / GCamera if empty.
-    for ns in ["xmlns:Container", "xmlns:Item", "xmlns:GCamera"] {
+    // Remove namespace declarations only used for Container / Item / GCamera / VCamera if empty.
+    for ns in ["xmlns:Container", "xmlns:Item", "xmlns:GCamera", "xmlns:VCamera"] {
         if !cleaned.contains(&format!("{}:", ns.trim_start_matches("xmlns:"))) {
             cleaned = remove_attribute(&cleaned, ns);
         }

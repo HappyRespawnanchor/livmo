@@ -1333,6 +1333,18 @@ public func convertToHuaweiLive(imagePath: String, videoPath: String?, outputDir
     )
 })
 }
+public func convertToVivoLive(imagePath: String, videoPath: String?, outputDir: String, overwrite: Bool, mode: FfiConvertMode, transcoder: FfiTranscoder?)throws  -> FfiMotionPhotoOutput  {
+    return try  FfiConverterTypeFfiMotionPhotoOutput_lift(try rustCallWithError(FfiConverterTypeFfiError_lift) {
+    uniffi_livmo_ffi_fn_func_convert_to_vivo_live(
+        FfiConverterString.lower(imagePath),
+        FfiConverterOptionString.lower(videoPath),
+        FfiConverterString.lower(outputDir),
+        FfiConverterBool.lower(overwrite),
+        FfiConverterTypeFfiConvertMode_lower(mode),
+        FfiConverterOptionCallbackInterfaceFfiTranscoder.lower(transcoder),$0
+    )
+})
+}
 public func coreVersion() -> String  {
     return try!  FfiConverterString.lift(try! rustCall() {
     uniffi_livmo_ffi_fn_func_core_version($0
@@ -1376,6 +1388,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_livmo_ffi_checksum_func_convert_to_huawei_live() != 46862) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_livmo_ffi_checksum_func_convert_to_vivo_live() != 30066) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_livmo_ffi_checksum_func_core_version() != 61338) {

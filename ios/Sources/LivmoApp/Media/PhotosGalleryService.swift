@@ -193,52 +193,66 @@ enum PhotosGalleryService {
                 return
             }
 
-            let resources = PHAssetResource.assetResources(for: asset)
-            let photoRes = preferredPhotoResource(from: resources)
-            let displayName = photoRes?.originalFilename ?? "Photo.jpg"
-            let size = (photoRes?.value(forKey: "fileSize") as? NSNumber)?.uint64Value ?? 0
             let createTs = asset.creationDate?.timeIntervalSince1970 ?? modTs
 
-            // Apple Live Photos are indexed natively by Photos — zero file I/O needed!
+            // Apple Live Photos are indexed natively by Photos — zero PHAssetResource IPC or file I/O needed!
             if asset.mediaSubtypes.contains(.photoLive) {
-                let uti = photoRes?.uniformTypeIdentifier ?? asset.value(forKey: "uniformTypeIdentifier") as? String
-                let fmt = inferImageFormat(uti: uti, filename: displayName)
+                let rawName = (asset.value(forKey: "filename") as? String) ?? "LivePhoto.heic"
+                let uti = asset.value(forKey: "uniformTypeIdentifier") as? String
+                let fmt = inferImageFormat(uti: uti, filename: rawName)
                 index.entries[id] = CachedGalleryEntry(
                     localIdentifier: id,
                     modifiedTimestamp: modTs,
                     creationTimestamp: createTs,
-                    displayName: displayName,
+                    displayName: rawName,
                     kindName: "live",
                     imageFormat: fmt,
                     assetId: nil,
                     videoLength: nil,
                     presentationTimestampUs: nil,
-                    fileSize: size
+                    fileSize: 0
                 )
                 instantCount += 1
                 return
             }
 
-            // Skip screenshots / PNG / GIF when scanning for Motion Photos
-            let lowerName = displayName.lowercased()
-            let uti = (photoRes?.uniformTypeIdentifier ?? "").lowercased()
-            let isCandidateType = uti.contains("jpeg") || uti.contains("heic") || uti.contains("heif")
-                || lowerName.hasSuffix(".jpg") || lowerName.hasSuffix(".jpeg") || lowerName.hasSuffix(".heic") || lowerName.hasSuffix(".heif")
-
-            if !isCandidateType || (size > 0 && size < 16_384) {
+            // Skip screenshots and obvious non-JPEG/HEIC formats without touching PHAssetResource.
+            if asset.mediaSubtypes.contains(.photoScreenshot) {
                 index.entries[id] = CachedGalleryEntry(
                     localIdentifier: id,
                     modifiedTimestamp: modTs,
                     creationTimestamp: createTs,
-                    displayName: displayName,
+                    displayName: (asset.value(forKey: "filename") as? String) ?? "Screenshot.png",
                     kindName: "still",
                     imageFormat: nil,
                     assetId: nil,
                     videoLength: nil,
                     presentationTimestampUs: nil,
-                    fileSize: size
+                    fileSize: 0
                 )
                 return
+            }
+
+            if let rawName = (asset.value(forKey: "filename") as? String)?.lowercased() {
+                let isCandidateExt = rawName.hasSuffix(".jpg")
+                    || rawName.hasSuffix(".jpeg")
+                    || rawName.hasSuffix(".heic")
+                    || rawName.hasSuffix(".heif")
+                if !isCandidateExt {
+                    index.entries[id] = CachedGalleryEntry(
+                        localIdentifier: id,
+                        modifiedTimestamp: modTs,
+                        creationTimestamp: createTs,
+                        displayName: rawName,
+                        kindName: "still",
+                        imageFormat: nil,
+                        assetId: nil,
+                        videoLength: nil,
+                        presentationTimestampUs: nil,
+                        fileSize: 0
+                    )
+                    return
+                }
             }
 
             pendingMotionCheck.append(asset)
@@ -264,7 +278,7 @@ enum PhotosGalleryService {
         var dynamicCount = instantCount
         var checkpointCounter = 0
 
-        let chunkSize = 16
+        let chunkSize = 32
         for start in stride(from: 0, to: totalNew, by: chunkSize) {
             try Task.checkCancellation()
             let end = min(start + chunkSize, totalNew)
@@ -315,6 +329,43 @@ enum PhotosGalleryService {
         let modTs = asset.modificationDate?.timeIntervalSince1970 ?? asset.creationDate?.timeIntervalSince1970 ?? 0
         let createTs = asset.creationDate?.timeIntervalSince1970 ?? modTs
         let displayName = photoRes.originalFilename
+        let size = (photoRes.value(forKey: "fileSize") as? NSNumber)?.uint64Value ?? 0
+
+        let lowerName = displayName.lowercased()
+        let uti = photoRes.uniformTypeIdentifier.lowercased()
+        let isCandidateType = uti.contains("jpeg") || uti.contains("heic") || uti.contains("heif")
+            || lowerName.hasSuffix(".jpg") || lowerName.hasSuffix(".jpeg") || lowerName.hasSuffix(".heic") || lowerName.hasSuffix(".heif")
+        if !isCandidateType || (size > 0 && size < 16_384) {
+            return CachedGalleryEntry(
+                localIdentifier: asset.localIdentifier,
+                modifiedTimestamp: modTs,
+                creationTimestamp: createTs,
+                displayName: displayName,
+                kindName: "still",
+                imageFormat: nil,
+                assetId: nil,
+                videoLength: nil,
+                presentationTimestampUs: nil,
+                fileSize: size
+            )
+        }
+
+        // Fast streaming pre-screen (64 KB head + 256 B rolling tail in RAM, zero disk writes for plain still photos).
+        let mightBeMotion = await precheckMotionSignature(resource: photoRes)
+        if !mightBeMotion {
+            return CachedGalleryEntry(
+                localIdentifier: asset.localIdentifier,
+                modifiedTimestamp: modTs,
+                creationTimestamp: createTs,
+                displayName: displayName,
+                kindName: "still",
+                imageFormat: nil,
+                assetId: nil,
+                videoLength: nil,
+                presentationTimestampUs: nil,
+                fileSize: size
+            )
+        }
 
         let tempFile = FileManager.default.temporaryDirectory
             .appendingPathComponent("scan_\(UUID().uuidString)_\(sanitizeFilename(displayName, fallback: "img.jpg"))")
@@ -348,8 +399,129 @@ enum PhotosGalleryService {
                 assetId: nil,
                 videoLength: nil,
                 presentationTimestampUs: nil,
-                fileSize: 0
+                fileSize: size
             )
+        }
+    }
+
+    private static let headMarkers: [Data] = [
+        Data("MotionPhoto".utf8),
+        Data("MicroVideo".utf8),
+        Data("VCamera".utf8),
+        Data("OpCamera".utf8),
+        Data("mpvd".utf8),
+        Data("sefd".utf8),
+        Data("MotionPhoto_Data".utf8),
+    ]
+
+    private static let tailMarkers: [Data] = [
+        Data("LIVE_".utf8),
+        Data("SEFT".utf8),
+        Data("MotionPhoto_Data".utf8),
+        Data("vivoMediaExtInfo".utf8),
+    ]
+
+    private static let appleMakeMarkers: [Data] = [
+        Data("Apple\0".utf8),
+        Data("Apple iPhone".utf8),
+        Data("Apple iPad".utf8),
+        Data("Apple Inc.".utf8),
+    ]
+
+    private static func containsAny(_ data: Data, markers: [Data]) -> Bool {
+        for m in markers where data.range(of: m) != nil {
+            return true
+        }
+        return false
+    }
+
+    private static func precheckMotionSignature(resource: PHAssetResource) async -> Bool {
+        let headLimit = 65_536
+        let tailLimit = 256
+        let options = PHAssetResourceRequestOptions()
+        options.isNetworkAccessAllowed = false
+
+        return await withCheckedContinuation { continuation in
+            let lock = NSLock()
+            var head = Data()
+            head.reserveCapacity(headLimit)
+            var tail = Data()
+            tail.reserveCapacity(tailLimit * 2)
+            var finished = false
+            var requestId: PHAssetResourceDataRequestID = PHInvalidAssetResourceDataRequestID
+            let manager = PHAssetResourceManager.default()
+
+            func finish(_ result: Bool) {
+                lock.lock()
+                if finished {
+                    lock.unlock()
+                    return
+                }
+                finished = true
+                let req = requestId
+                lock.unlock()
+                if !result, req != PHInvalidAssetResourceDataRequestID {
+                    manager.cancelDataRequest(req)
+                }
+                continuation.resume(returning: result)
+            }
+
+            let id = manager.requestData(for: resource, options: options) { chunk in
+                lock.lock()
+                if finished {
+                    lock.unlock()
+                    return
+                }
+                if head.count < headLimit {
+                    let take = min(headLimit - head.count, chunk.count)
+                    head.append(chunk.prefix(take))
+                }
+                if chunk.count >= tailLimit {
+                    tail = Data(chunk.suffix(tailLimit))
+                } else {
+                    tail.append(chunk)
+                    if tail.count > tailLimit {
+                        tail.removeFirst(tail.count - tailLimit)
+                    }
+                }
+                let headFull = head.count >= headLimit
+                let currentHead = head
+                lock.unlock()
+
+                if containsAny(currentHead, markers: headMarkers) {
+                    finish(true)
+                    return
+                }
+                // Non-live Apple-shot photos never embed Android Motion Photo trailers; cancel early at 64 KB.
+                if headFull && containsAny(currentHead, markers: appleMakeMarkers) {
+                    finish(false)
+                }
+            } completionHandler: { error in
+                lock.lock()
+                if finished {
+                    lock.unlock()
+                    return
+                }
+                let currentHead = head
+                let currentTail = tail
+                lock.unlock()
+
+                if error != nil {
+                    finish(false)
+                    return
+                }
+                let matched = containsAny(currentHead, markers: headMarkers)
+                    || containsAny(currentTail, markers: tailMarkers)
+                finish(matched)
+            }
+
+            lock.lock()
+            requestId = id
+            let alreadyFinished = finished
+            lock.unlock()
+            if alreadyFinished && id != PHInvalidAssetResourceDataRequestID {
+                manager.cancelDataRequest(id)
+            }
         }
     }
 

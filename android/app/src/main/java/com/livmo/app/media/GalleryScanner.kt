@@ -16,6 +16,9 @@ import uniffi.livmo_ffi.FfiInspectReport
 import uniffi.livmo_ffi.FfiMediaKind
 import uniffi.livmo_ffi.inspectFile
 import java.io.File
+import java.io.FileInputStream
+import java.io.RandomAccessFile
+import java.nio.ByteBuffer
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
 
@@ -56,9 +59,29 @@ private data class MediaStoreImageRow(
 object GalleryScanner {
 
     private const val MIN_CANDIDATE_IMAGE_BYTES = 16_384L
-    private const val PARALLEL_WORKERS = 4
-    private const val PROGRESS_CHUNK_SIZE = 24
+    private const val PARALLEL_WORKERS = 6
+    private const val PROGRESS_CHUNK_SIZE = 48
     private const val CHECKPOINT_INTERVAL = 300
+    private const val PRECHECK_HEAD_BYTES = 65_536
+    private const val PRECHECK_TAIL_BYTES = 256
+
+    private val HEAD_SIGNATURES = listOf(
+        "MotionPhoto",
+        "MicroVideo",
+        "VCamera",
+        "OpCamera",
+        "Apple iOS",
+        "mpvd",
+        "sefd",
+        "MotionPhoto_Data",
+    ).map { it.toByteArray(Charsets.US_ASCII) }
+
+    private val TAIL_SIGNATURES = listOf(
+        "LIVE_",
+        "SEFT",
+        "MotionPhoto_Data",
+        "vivoMediaExtInfo",
+    ).map { it.toByteArray(Charsets.US_ASCII) }
 
     suspend fun scanIncremental(
         context: Context,
@@ -269,13 +292,20 @@ object GalleryScanner {
                                 MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
                                 row.mediaId
                             )
-                            val (readablePath, report) = inspectMediaSafely(
-                                context = context,
-                                uri = uri,
-                                dataPath = row.dataPath,
-                                displayName = row.displayName,
-                                tempCacheDir = tempCacheDir,
-                            )
+                            val (readablePath, report) = if (
+                                movStems.contains(row.stemKey) ||
+                                precheckDynamicSignature(context, uri, row.dataPath)
+                            ) {
+                                inspectMediaSafely(
+                                    context = context,
+                                    uri = uri,
+                                    dataPath = row.dataPath,
+                                    displayName = row.displayName,
+                                    tempCacheDir = tempCacheDir,
+                                )
+                            } else {
+                                row.dataPath?.takeIf { File(it).canRead() } to null
+                            }
                             val entry = if (report != null) {
                                 CachedImageEntry(
                                     mediaId = row.mediaId,
@@ -387,6 +417,86 @@ object GalleryScanner {
         }
         val stem = displayName.substringBeforeLast('.').lowercase()
         return "$dirKey::$stem"
+    }
+
+    private fun precheckDynamicSignature(
+        context: Context,
+        uri: Uri,
+        dataPath: String?,
+    ): Boolean {
+        if (!dataPath.isNullOrBlank()) {
+            val f = File(dataPath)
+            if (f.canRead()) {
+                return runCatching {
+                    RandomAccessFile(f, "r").use { raf ->
+                        val len = raf.length()
+                        val headLen = minOf(len, PRECHECK_HEAD_BYTES.toLong()).toInt()
+                        val head = ByteArray(headLen)
+                        raf.readFully(head)
+                        if (containsAnySignature(head, HEAD_SIGNATURES)) return@use true
+                        if (len > PRECHECK_HEAD_BYTES) {
+                            val tailLen = minOf(len, PRECHECK_TAIL_BYTES.toLong()).toInt()
+                            val tail = ByteArray(tailLen)
+                            raf.seek(len - tailLen)
+                            raf.readFully(tail)
+                            if (containsAnySignature(tail, TAIL_SIGNATURES)) return@use true
+                        }
+                        false
+                    }
+                }.getOrDefault(true)
+            }
+        }
+
+        return runCatching {
+            context.contentResolver.openFileDescriptor(uri, "r")?.use { pfd ->
+                FileInputStream(pfd.fileDescriptor).channel.use { ch ->
+                    val len = ch.size()
+                    val headLen = minOf(len, PRECHECK_HEAD_BYTES.toLong()).toInt()
+                    val headBuf = ByteBuffer.allocate(headLen)
+                    while (headBuf.hasRemaining()) {
+                        if (ch.read(headBuf) <= 0) break
+                    }
+                    val head = headBuf.array().copyOf(headBuf.position())
+                    if (containsAnySignature(head, HEAD_SIGNATURES)) return@use true
+                    if (len > PRECHECK_HEAD_BYTES) {
+                        val tailLen = minOf(len, PRECHECK_TAIL_BYTES.toLong()).toInt()
+                        ch.position(len - tailLen)
+                        val tailBuf = ByteBuffer.allocate(tailLen)
+                        while (tailBuf.hasRemaining()) {
+                            if (ch.read(tailBuf) <= 0) break
+                        }
+                        val tail = tailBuf.array().copyOf(tailBuf.position())
+                        if (containsAnySignature(tail, TAIL_SIGNATURES)) return@use true
+                    }
+                    false
+                }
+            } ?: true
+        }.getOrDefault(true)
+    }
+
+    private fun containsAnySignature(data: ByteArray, signatures: List<ByteArray>): Boolean {
+        for (sig in signatures) {
+            if (indexOfBytes(data, sig) >= 0) return true
+        }
+        return false
+    }
+
+    private fun indexOfBytes(haystack: ByteArray, needle: ByteArray): Int {
+        if (needle.isEmpty() || haystack.size < needle.size) return -1
+        val limit = haystack.size - needle.size
+        val first = needle[0]
+        var i = 0
+        while (i <= limit) {
+            if (haystack[i] == first) {
+                var j = 1
+                while (j < needle.size && haystack[i + j] == needle[j]) {
+                    j++
+                }
+                if (j == needle.size) return i
+            }
+            i++
+        }
+        return -1
     }
 
     private fun inspectMediaSafely(

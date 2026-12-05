@@ -304,6 +304,9 @@ private struct ImportQueueRow: View {
         if item.isHuaweiLive {
             return L10n.s("华为动态照片 · 可无损互转", "Huawei Dynamic Photo · Ready")
         }
+        if item.isVivoLive {
+            return L10n.s("vivo 动态照片 · 可无损互转", "vivo Live Photo · Ready")
+        }
         if item.isMotionPhoto {
             return L10n.s("谷歌动态照片 · 可无损互转", "Google Motion Photo · Ready")
         }

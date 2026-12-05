@@ -110,9 +110,15 @@ pub fn inspect_heic(data: &[u8]) -> Result<HeicInfo, LivmoError> {
     {
         let start = (data.len() as u64) - mp.video_length;
         if start >= container_end as u64 || data.get(start as usize + 4..start as usize + 8) == Some(b"ftyp") {
+            let mut version = mp.version;
+            if version == MotionPhotoVersion::V1
+                && crate::vivo::has_vivo_ext_info_box(&data[start as usize..])
+            {
+                version = MotionPhotoVersion::VivoLive;
+            }
             info.trailing_video_offset = Some(start);
             info.trailing_video_length = Some(mp.video_length);
-            info.motion_version = Some(mp.version);
+            info.motion_version = Some(version);
         }
     }
 

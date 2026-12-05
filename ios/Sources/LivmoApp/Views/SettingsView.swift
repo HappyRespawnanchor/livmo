@@ -49,6 +49,7 @@ struct SettingsView: View {
                             (TargetFormat.livePhoto, L10n.targetFormatLive),
                             (TargetFormat.motionPhoto, L10n.targetFormatMotion),
                             (TargetFormat.huaweiLive, L10n.targetFormatHuawei),
+                            (TargetFormat.vivoLive, L10n.targetFormatVivo),
                         ]
                     )
                 }

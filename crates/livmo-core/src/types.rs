@@ -31,6 +31,7 @@ pub enum MotionPhotoVersion {
     LegacyMicroVideo,
     SamsungMotionPhotoData,
     HuaweiLive,
+    VivoLive,
     TrailingMp4Fallback,
 }
 
@@ -41,6 +42,7 @@ impl MotionPhotoVersion {
             Self::LegacyMicroVideo => "legacy_micro_video",
             Self::SamsungMotionPhotoData => "samsung_motion_photo_data",
             Self::HuaweiLive => "huawei_live",
+            Self::VivoLive => "vivo_live",
             Self::TrailingMp4Fallback => "trailing_mp4_fallback",
         }
     }

@@ -46,6 +46,7 @@
 
     <string name="kind_motion">谷歌动态照片</string>
     <string name="kind_huawei_live">华为动态照片</string>
+    <string name="kind_vivo_live">vivo 动态照片</string>
     <string name="kind_live">苹果实况照片</string>
     <string name="kind_still">普通照片</string>
     <string name="kind_video">视频</string>
@@ -84,4 +85,5 @@
     <string name="target_format_live">苹果实况照片</string>
     <string name="target_format_motion">谷歌动态照片</string>
     <string name="target_format_huawei">华为动态照片</string>
+    <string name="target_format_vivo">vivo 动态照片</string>
 </resources>

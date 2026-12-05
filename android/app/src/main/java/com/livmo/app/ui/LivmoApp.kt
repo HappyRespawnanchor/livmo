@@ -1328,6 +1328,7 @@ private fun GalleryPhotoCard(
                     Text(
                         text = when {
                             item.isHuaweiLive -> stringResource(R.string.kind_huawei_live)
+                            item.isVivoLive -> stringResource(R.string.kind_vivo_live)
                             item.isMotionPhoto -> stringResource(R.string.kind_motion)
                             else -> stringResource(R.string.kind_live)
                         },
@@ -1833,6 +1834,7 @@ private fun CompactSettingsPill(
                     TargetFormat.LivePhoto to R.string.target_format_live,
                     TargetFormat.MotionPhoto to R.string.target_format_motion,
                     TargetFormat.HuaweiLive to R.string.target_format_huawei,
+                    TargetFormat.VivoLive to R.string.target_format_vivo,
                 )
                 options.forEach { (fmt, labelRes) ->
                     val selected = targetFormat == fmt
@@ -1980,6 +1982,7 @@ private fun SettingsScreen(
                                     TargetFormat.LivePhoto to R.string.target_format_live,
                                     TargetFormat.MotionPhoto to R.string.target_format_motion,
                                     TargetFormat.HuaweiLive to R.string.target_format_huawei,
+                                    TargetFormat.VivoLive to R.string.target_format_vivo,
                                 )
                                 options.forEach { (fmt, labelRes) ->
                                     FilterChip(
@@ -2757,6 +2760,7 @@ private fun formatSize(bytes: ULong): String {
 private fun friendlyKindLabel(item: MediaTaskItem, isZh: Boolean): String {
     return when {
         item.isHuaweiLive -> if (isZh) "华为动态照片" else "Huawei Dynamic"
+        item.isVivoLive -> if (isZh) "vivo 动态照片" else "vivo Live"
         item.isMotionPhoto -> if (isZh) "谷歌动态照片" else "Google Motion"
         item.isLivePhoto -> if (isZh) "苹果实况照片" else "Apple Live"
         item.report.kind == FfiMediaKind.LIVE_PHOTO_VIDEO || item.report.kind == FfiMediaKind.VIDEO ->
@@ -2770,6 +2774,7 @@ private fun kindSummary(item: MediaTaskItem): String {
     val isZh = LocalConfiguration.current.locales[0]?.language?.startsWith("zh") == true
     return when {
         item.isHuaweiLive -> if (isZh) "华为动态照片 · 可无损互转" else "Huawei Dynamic Photo · Ready"
+        item.isVivoLive -> if (isZh) "vivo 动态照片 · 可无损互转" else "vivo Live Photo · Ready"
         item.isMotionPhoto -> if (isZh) "谷歌动态照片 · 可无损互转" else "Google Motion Photo · Ready"
         item.isLivePhoto -> {
             val pairedName = item.pairedVideoPath?.let { File(it).name }

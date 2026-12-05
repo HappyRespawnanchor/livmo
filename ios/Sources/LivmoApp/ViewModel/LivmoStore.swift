@@ -41,6 +41,7 @@ enum TargetFormat: String, CaseIterable, Identifiable {
     case livePhoto
     case motionPhoto
     case huaweiLive
+    case vivoLive
     var id: String { rawValue }
 }
 
@@ -69,6 +70,10 @@ struct MediaTaskItem: Identifiable, Equatable {
 
     var isHuaweiLive: Bool {
         kind == .motionPhoto && motionVersion == "huawei_live"
+    }
+
+    var isVivoLive: Bool {
+        kind == .motionPhoto && motionVersion == "vivo_live"
     }
 
     var isLivePhoto: Bool {
@@ -914,6 +919,21 @@ final class LivmoStore: ObservableObject {
                             try await PhotosGalleryService.saveMotionPhotoToLibrary(imageURL: huaweiOut)
                         }
                         msg = L10n.s("已转为华为动态照片", "Converted to Huawei Dynamic Photo")
+                    case .vivoLive:
+                        let res = try convertToVivoLive(
+                            imagePath: resolvedInputURL.path,
+                            videoPath: resolvedVideoURL?.path,
+                            outputDir: outDir.path,
+                            overwrite: true,
+                            mode: mode,
+                            transcoder: tc
+                        )
+                        let vivoOut = URL(fileURLWithPath: res.outputPath)
+                        outs = [vivoOut]
+                        if saveToPhotos {
+                            try await PhotosGalleryService.saveMotionPhotoToLibrary(imageURL: vivoOut)
+                        }
+                        msg = L10n.s("已转为 vivo 动态照片", "Converted to vivo Live Photo")
                     case .auto:
                         fatalError("Unreachable")
                     }

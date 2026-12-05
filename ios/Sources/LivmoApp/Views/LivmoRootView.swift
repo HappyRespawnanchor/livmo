@@ -245,6 +245,7 @@ struct ActiveSettingsStrip: View {
                         targetChip(.livePhoto, label: L10n.targetFormatLive)
                         targetChip(.motionPhoto, label: L10n.targetFormatMotion)
                         targetChip(.huaweiLive, label: L10n.targetFormatHuawei)
+                        targetChip(.vivoLive, label: L10n.targetFormatVivo)
                     }
                 }
             }
@@ -389,6 +390,7 @@ struct InspectorPaneView: View {
 
     private func friendlyKindLabel(_ item: MediaTaskItem) -> String {
         if item.isHuaweiLive { return L10n.kindHuaweiLive }
+        if item.isVivoLive { return L10n.kindVivoLive }
         if item.isMotionPhoto { return L10n.kindMotion }
         if item.isLivePhoto { return L10n.kindLive }
         if item.kind == .livePhotoVideo || item.kind == .video { return L10n.kindVideo }

@@ -27,9 +27,12 @@ final class AppleMediaTranscoder: FfiTranscoder, @unchecked Sendable {
             throw FfiError.Message(message: "Failed to create JPEG encoder destination")
         }
 
-        let options: [CFString: Any] = [
+        var options: [CFString: Any] = [
             kCGImageDestinationLossyCompressionQuality: 0.95,
         ]
+        if #available(iOS 18.0, *) {
+            options[kCGImageDestinationPreserveGainMap] = true
+        }
         CGImageDestinationAddImageFromSource(destination, source, 0, options as CFDictionary)
         guard CGImageDestinationFinalize(destination) else {
             throw FfiError.Message(message: "ImageIO failed to encode JPEG from HEIC")

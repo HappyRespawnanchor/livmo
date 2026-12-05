@@ -2,9 +2,9 @@ use std::path::Path;
 
 use livmo_core::{
     ConvertMode, ConvertOptions, ImageFormat, LivmoError, MediaKind, MediaTranscoder,
-    MotionPhotoVersion, find_live_photo_video_pair, inspect_path,
+    MotionPhotoOutput, MotionPhotoVersion, find_live_photo_video_pair, inspect_path,
     live_to_motion_with_transcoder, motion_to_live_with_transcoder,
-    to_huawei_live_with_transcoder,
+    to_huawei_live_with_transcoder, to_vivo_live_with_transcoder,
 };
 
 uniffi::setup_scaffolding!();
@@ -167,14 +167,20 @@ pub fn convert_motion_to_live(
     })
 }
 
-#[uniffi::export]
-pub fn convert_live_to_motion(
+fn convert_motion_target(
     image_path: String,
     video_path: Option<String>,
     output_dir: String,
     overwrite: bool,
     mode: FfiConvertMode,
     transcoder: Option<Box<dyn FfiTranscoder>>,
+    converter: fn(
+        &Path,
+        Option<&Path>,
+        &Path,
+        &ConvertOptions,
+        Option<&dyn MediaTranscoder>,
+    ) -> Result<MotionPhotoOutput, LivmoError>,
 ) -> Result<FfiMotionPhotoOutput, FfiError> {
     let opts = ConvertOptions {
         overwrite,
@@ -183,7 +189,7 @@ pub fn convert_live_to_motion(
     };
     let adapter = transcoder.map(TranscoderAdapter);
     let tc_ref = adapter.as_ref().map(|a| a as &dyn MediaTranscoder);
-    let out = live_to_motion_with_transcoder(
+    let out = converter(
         Path::new(&image_path),
         video_path.as_deref().map(Path::new),
         Path::new(&output_dir),
@@ -198,6 +204,26 @@ pub fn convert_live_to_motion(
 }
 
 #[uniffi::export]
+pub fn convert_live_to_motion(
+    image_path: String,
+    video_path: Option<String>,
+    output_dir: String,
+    overwrite: bool,
+    mode: FfiConvertMode,
+    transcoder: Option<Box<dyn FfiTranscoder>>,
+) -> Result<FfiMotionPhotoOutput, FfiError> {
+    convert_motion_target(
+        image_path,
+        video_path,
+        output_dir,
+        overwrite,
+        mode,
+        transcoder,
+        live_to_motion_with_transcoder,
+    )
+}
+
+#[uniffi::export]
 pub fn convert_to_huawei_live(
     image_path: String,
     video_path: Option<String>,
@@ -206,25 +232,35 @@ pub fn convert_to_huawei_live(
     mode: FfiConvertMode,
     transcoder: Option<Box<dyn FfiTranscoder>>,
 ) -> Result<FfiMotionPhotoOutput, FfiError> {
-    let opts = ConvertOptions {
+    convert_motion_target(
+        image_path,
+        video_path,
+        output_dir,
         overwrite,
-        asset_id: None,
-        mode: mode.into(),
-    };
-    let adapter = transcoder.map(TranscoderAdapter);
-    let tc_ref = adapter.as_ref().map(|a| a as &dyn MediaTranscoder);
-    let out = to_huawei_live_with_transcoder(
-        Path::new(&image_path),
-        video_path.as_deref().map(Path::new),
-        Path::new(&output_dir),
-        &opts,
-        tc_ref,
-    )?;
-    Ok(FfiMotionPhotoOutput {
-        output_path: out.output_path.display().to_string(),
-        video_size: out.video_size,
-        presentation_timestamp_us: out.presentation_timestamp_us,
-    })
+        mode,
+        transcoder,
+        to_huawei_live_with_transcoder,
+    )
+}
+
+#[uniffi::export]
+pub fn convert_to_vivo_live(
+    image_path: String,
+    video_path: Option<String>,
+    output_dir: String,
+    overwrite: bool,
+    mode: FfiConvertMode,
+    transcoder: Option<Box<dyn FfiTranscoder>>,
+) -> Result<FfiMotionPhotoOutput, FfiError> {
+    convert_motion_target(
+        image_path,
+        video_path,
+        output_dir,
+        overwrite,
+        mode,
+        transcoder,
+        to_vivo_live_with_transcoder,
+    )
 }
 
 #[cfg(test)]

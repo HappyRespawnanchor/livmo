@@ -380,7 +380,7 @@ private struct GalleryPhotoTile: View {
                     }
                     .clipped()
 
-                Text(item.isHuaweiLive ? L10n.kindHuaweiLive : (item.isMotionPhoto ? L10n.kindMotion : L10n.kindLive))
+                Text(item.isHuaweiLive ? L10n.kindHuaweiLive : (item.isVivoLive ? L10n.kindVivoLive : (item.isMotionPhoto ? L10n.kindMotion : L10n.kindLive)))
                     .font(.caption2.weight(.semibold))
                     .padding(.horizontal, 7)
                     .padding(.vertical, 3)

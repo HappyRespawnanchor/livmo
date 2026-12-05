@@ -363,6 +363,27 @@ fn cli_three_format_conversion_and_unix_locale() {
         Some(MotionPhotoVersion::HuaweiLive)
     );
 
+    // 5b. Live pair -> `-t vivo` -> `VivoLive`
+    let vivo_dir = dir.join("to_vivo");
+    let out = Command::new(bin)
+        .env("LC_ALL", "C")
+        .args([
+            live_jpg.to_str().unwrap(),
+            "--video",
+            live_mov.to_str().unwrap(),
+            "-t",
+            "vivo",
+            "-o",
+            vivo_dir.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(
+        inspect_path(&vivo_dir.join("sample.jpg")).unwrap().motion_version,
+        Some(MotionPhotoVersion::VivoLive)
+    );
+
     // 6. Strict Unix locale precedence (POSIX/GNU): LC_ALL=C overrides LANGUAGE; LC_MESSAGES works; non-standard LIVMO_LANG is ignored
     #[cfg(unix)]
     {

@@ -46,6 +46,7 @@
 
     <string name="kind_motion">Google Motion</string>
     <string name="kind_huawei_live">Huawei Dynamic</string>
+    <string name="kind_vivo_live">vivo Live</string>
     <string name="kind_live">Apple Live</string>
     <string name="kind_still">Still Photo</string>
     <string name="kind_video">Video</string>
@@ -84,4 +85,5 @@
     <string name="target_format_live">Apple Live</string>
     <string name="target_format_motion">Google Motion</string>
     <string name="target_format_huawei">Huawei Dynamic</string>
+    <string name="target_format_vivo">vivo Live</string>
 </resources>

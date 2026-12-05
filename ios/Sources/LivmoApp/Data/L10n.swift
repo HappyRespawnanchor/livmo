@@ -96,6 +96,7 @@ enum L10n {
 
     static var kindMotion: String { s("谷歌动态照片", "Google Motion") }
     static var kindHuaweiLive: String { s("华为动态照片", "Huawei Dynamic") }
+    static var kindVivoLive: String { s("vivo 动态照片", "vivo Live") }
     static var kindLive: String { s("苹果实况照片", "Apple Live") }
     static var kindStill: String { s("普通照片", "Still Photo") }
     static var kindVideo: String { s("视频", "Video") }
@@ -107,6 +108,7 @@ enum L10n {
     static var targetFormatLive: String { s("苹果实况照片", "Apple Live") }
     static var targetFormatMotion: String { s("谷歌动态照片", "Google Motion") }
     static var targetFormatHuawei: String { s("华为动态照片", "Huawei Dynamic") }
+    static var targetFormatVivo: String { s("vivo 动态照片", "vivo Live") }
     static var compatMode: String { s("兼容模式", "Compatibility Mode") }
     static var compatSubtitle: String {
         s("自动转换苹果 HEIC/LPCM 与安卓播放兼容格式（视频流无损直拷）", "Adapt HEIC & LPCM audio via ImageIO/AVFoundation (video copied bit-exact)")

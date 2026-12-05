@@ -19,6 +19,7 @@ enum class TargetFormat {
     LivePhoto,
     MotionPhoto,
     HuaweiLive,
+    VivoLive,
 }
 
 object AppPreferences {

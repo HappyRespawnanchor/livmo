@@ -33,6 +33,7 @@ import uniffi.livmo_ffi.FfiMediaKind
 import uniffi.livmo_ffi.convertLiveToMotion
 import uniffi.livmo_ffi.convertMotionToLive
 import uniffi.livmo_ffi.convertToHuaweiLive
+import uniffi.livmo_ffi.convertToVivoLive
 import uniffi.livmo_ffi.findLivePhotoPair
 import uniffi.livmo_ffi.inspectFile
 import java.io.File
@@ -82,6 +83,9 @@ data class MediaTaskItem(
 
     val isHuaweiLive: Boolean
         get() = report.kind == FfiMediaKind.MOTION_PHOTO && report.motionVersion == "huawei_live"
+
+    val isVivoLive: Boolean
+        get() = report.kind == FfiMediaKind.MOTION_PHOTO && report.motionVersion == "vivo_live"
 
     val isLivePhoto: Boolean
         get() = (report.kind == FfiMediaKind.LIVE_PHOTO_IMAGE || report.kind == FfiMediaKind.STILL_IMAGE) &&
@@ -872,6 +876,21 @@ class LivmoViewModel(application: Application) : AndroidViewModel(application) {
                                     savedUris += GalleryStorage.saveImageToGallery(ctx, File(res.outputPath))
                                 }
                                 infoMsg = if (isZh) "已转为华为动态照片" else "Converted to Huawei Dynamic Photo"
+                            }
+                            TargetFormat.VivoLive -> {
+                                val res = convertToVivoLive(
+                                    imagePath = resolvedInputPath,
+                                    videoPath = resolvedVideoPath,
+                                    outputDir = outDir.absolutePath,
+                                    overwrite = true,
+                                    mode = mode,
+                                    transcoder = tc,
+                                )
+                                outputPaths += res.outputPath
+                                if (saveGallery) {
+                                    savedUris += GalleryStorage.saveImageToGallery(ctx, File(res.outputPath))
+                                }
+                                infoMsg = if (isZh) "已转为 vivo 动态照片" else "Converted to vivo Live Photo"
                             }
                             TargetFormat.Auto -> error("Unreachable")
                         }

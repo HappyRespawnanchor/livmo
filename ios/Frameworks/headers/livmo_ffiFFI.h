@@ -294,6 +294,11 @@ RustBuffer uniffi_livmo_ffi_fn_func_convert_motion_to_live(RustBuffer input_path
 RustBuffer uniffi_livmo_ffi_fn_func_convert_to_huawei_live(RustBuffer image_path, RustBuffer video_path, RustBuffer output_dir, int8_t overwrite, RustBuffer mode, RustBuffer transcoder, RustCallStatus *_Nonnull out_status
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_LIVMO_FFI_FN_FUNC_CONVERT_TO_VIVO_LIVE
+#define UNIFFI_FFIDEF_UNIFFI_LIVMO_FFI_FN_FUNC_CONVERT_TO_VIVO_LIVE
+RustBuffer uniffi_livmo_ffi_fn_func_convert_to_vivo_live(RustBuffer image_path, RustBuffer video_path, RustBuffer output_dir, int8_t overwrite, RustBuffer mode, RustBuffer transcoder, RustCallStatus *_Nonnull out_status
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_LIVMO_FFI_FN_FUNC_CORE_VERSION
 #define UNIFFI_FFIDEF_UNIFFI_LIVMO_FFI_FN_FUNC_CORE_VERSION
 RustBuffer uniffi_livmo_ffi_fn_func_core_version(RustCallStatus *_Nonnull out_status
@@ -605,6 +610,12 @@ uint16_t uniffi_livmo_ffi_checksum_func_convert_motion_to_live(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_LIVMO_FFI_CHECKSUM_FUNC_CONVERT_TO_HUAWEI_LIVE
 #define UNIFFI_FFIDEF_UNIFFI_LIVMO_FFI_CHECKSUM_FUNC_CONVERT_TO_HUAWEI_LIVE
 uint16_t uniffi_livmo_ffi_checksum_func_convert_to_huawei_live(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_LIVMO_FFI_CHECKSUM_FUNC_CONVERT_TO_VIVO_LIVE
+#define UNIFFI_FFIDEF_UNIFFI_LIVMO_FFI_CHECKSUM_FUNC_CONVERT_TO_VIVO_LIVE
+uint16_t uniffi_livmo_ffi_checksum_func_convert_to_vivo_live(void
     
 );
 #endif

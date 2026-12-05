@@ -922,3 +922,166 @@ fn huawei_live_three_way_lossless_roundtrip() {
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn vivo_live_four_way_lossless_roundtrip() {
+    let dir = temp_dir("vivo_4way");
+    let mp4 = build_minimal_mp4();
+    let orig_pts_us: i64 = 837_201;
+    let xmp = build_motion_photo_xmp("image/jpeg", mp4.len() as u64, orig_pts_us);
+    let mut google_jpg = build_minimal_jpeg(None, Some(&xmp));
+    google_jpg.extend_from_slice(&mp4);
+
+    let google_path = dir.join("PXL_vivo.jpg");
+    fs::write(&google_path, &google_jpg).unwrap();
+
+    // 1. Google Motion Photo -> VivoLive
+    let vivo_out = livmo_core::to_vivo_live(
+        &google_path,
+        None,
+        &dir.join("vivo1"),
+        &ConvertOptions::default(),
+    )
+    .unwrap();
+    let vivo_report = inspect_path(&vivo_out.output_path).unwrap();
+    assert_eq!(vivo_report.kind, MediaKind::MotionPhoto);
+    assert_eq!(vivo_report.motion_version, Some(MotionPhotoVersion::VivoLive));
+    assert_eq!(vivo_report.video_length, Some(vivo_out.video_size));
+    assert_eq!(vivo_report.presentation_timestamp_us, Some(orig_pts_us));
+
+    let vivo_bytes = fs::read(&vivo_out.output_path).unwrap();
+    let vivo_jpeg = livmo_core::jpeg::parse_jpeg(&vivo_bytes).unwrap();
+    let vivo_xmp = vivo_jpeg.find_xmp().unwrap();
+    assert!(vivo_xmp.contains("VCamera:VMotionPhotoVersion=\"1\""));
+    assert!(vivo_xmp.contains("VCamera:VMediaKitVersion=\"1.0.0.7\""));
+    assert!(vivo_xmp.contains("http://ns.vivo.com/photos/1.0/camera/"));
+    let v_off = vivo_report.video_offset.unwrap() as usize;
+    let v_len = vivo_report.video_length.unwrap() as usize;
+    assert!(livmo_core::vivo::has_vivo_ext_info_box(&vivo_bytes[v_off..v_off + v_len]));
+
+    // 2. VivoLive -> Apple Live Photo (strips VCamera XMP & vivoMediaExtInfo)
+    let live_out = motion_to_live(&vivo_out.output_path, &dir.join("live"), &ConvertOptions::default()).unwrap();
+    let live_img = inspect_path(&live_out.image_path).unwrap();
+    let live_mov = inspect_path(&live_out.video_path).unwrap();
+    assert_eq!(live_img.kind, MediaKind::LivePhotoImage);
+    assert_eq!(live_mov.kind, MediaKind::LivePhotoVideo);
+    let live_img_bytes = fs::read(&live_out.image_path).unwrap();
+    let live_parsed = livmo_core::jpeg::parse_jpeg(&live_img_bytes).unwrap();
+    assert!(live_parsed.find_xmp().is_none_or(|x| !x.contains("VCamera:")));
+
+    // 3. Apple Live Photo -> VivoLive
+    let vivo_out2 = livmo_core::to_vivo_live(
+        &live_out.image_path,
+        Some(&live_out.video_path),
+        &dir.join("vivo2"),
+        &ConvertOptions::default(),
+    )
+    .unwrap();
+    let vivo_report2 = inspect_path(&vivo_out2.output_path).unwrap();
+    assert_eq!(vivo_report2.kind, MediaKind::MotionPhoto);
+    assert_eq!(vivo_report2.motion_version, Some(MotionPhotoVersion::VivoLive));
+    assert_eq!(vivo_report2.video_length, Some(vivo_out2.video_size));
+
+    // 4. VivoLive -> Google Motion Photo v1 (clean V1 without VCamera/vivoMediaExtInfo)
+    let google_out2 = live_to_motion(
+        &vivo_out.output_path,
+        None,
+        &dir.join("google2"),
+        &ConvertOptions::default(),
+    )
+    .unwrap();
+    let google_report2 = inspect_path(&google_out2.output_path).unwrap();
+    assert_eq!(google_report2.kind, MediaKind::MotionPhoto);
+    assert_eq!(google_report2.motion_version, Some(MotionPhotoVersion::V1));
+    assert_eq!(google_report2.video_length, Some(google_out2.video_size));
+    assert_eq!(google_report2.presentation_timestamp_us, Some(orig_pts_us));
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn ultra_hdr_gainmap_and_mpf_preserved_across_all_formats() {
+    let dir = temp_dir("gainmap_roundtrip");
+    let mp4 = build_minimal_mp4();
+    let gainmap = build_minimal_jpeg(None, None);
+
+    // Build an Ultra HDR + MPF + MotionPhoto JPEG
+    let xmp = livmo_core::xmp::build_motion_photo_xmp_with_gainmap(
+        "image/jpeg",
+        mp4.len() as u64,
+        123_456,
+        Some(gainmap.len() as u64),
+    );
+    let mut primary = livmo_core::jpeg::parse_jpeg(&build_minimal_jpeg(None, Some(&xmp))).unwrap();
+    // Inject minimal big-endian MPF APP2 segment with 2 entries (tag 0xB002)
+    let mut mpf = Vec::new();
+    mpf.extend_from_slice(b"MPF\0MM\x00*\x00\x00\x00\x08"); // TIFF header (8B)
+    mpf.extend_from_slice(&1u16.to_be_bytes()); // IFD count = 1
+    // Tag 0xB002, type 7 (UNDEFINED), count 32, offset = 8 + 2 + 12 + 4 = 26
+    mpf.extend_from_slice(&0xB002u16.to_be_bytes());
+    mpf.extend_from_slice(&7u16.to_be_bytes());
+    mpf.extend_from_slice(&32u32.to_be_bytes());
+    mpf.extend_from_slice(&26u32.to_be_bytes());
+    mpf.extend_from_slice(&0u32.to_be_bytes()); // next IFD = 0
+    mpf.extend_from_slice(&[0u8; 32]); // 2 x 16B entries
+    primary.segments.push(livmo_core::jpeg::JpegSegment {
+        marker: 0xE2,
+        payload: mpf,
+    });
+    primary.patch_mpf_offsets(gainmap.len());
+    let mut combined_trailing = gainmap.clone();
+    combined_trailing.extend_from_slice(&mp4);
+    let src_bytes = primary.serialize(&combined_trailing);
+    let src_path = dir.join("HDR_SRC.jpg");
+    fs::write(&src_path, &src_bytes).unwrap();
+
+    // 1. Google Motion (with GainMap) -> VivoLive
+    let vivo_out = livmo_core::to_vivo_live(&src_path, None, &dir.join("vivo"), &ConvertOptions::default()).unwrap();
+    let vivo_bytes = fs::read(&vivo_out.output_path).unwrap();
+    let vivo_parsed = livmo_core::jpeg::parse_jpeg(&vivo_bytes).unwrap();
+    let vivo_xmp = vivo_parsed.find_xmp().unwrap();
+    assert!(vivo_xmp.contains("hdrgm:Version=\"1.0\""));
+    assert!(vivo_xmp.contains("Item:Semantic=\"GainMap\""));
+    let vivo_rep = inspect_path(&vivo_out.output_path).unwrap();
+    assert_eq!(vivo_rep.motion_version, Some(MotionPhotoVersion::VivoLive));
+    let gm_extracted = livmo_core::jpeg::extract_gainmap_jpeg(
+        &vivo_bytes,
+        &vivo_parsed,
+        Some(vivo_rep.video_offset.unwrap() as usize),
+    )
+    .unwrap();
+    assert_eq!(gm_extracted, gainmap);
+
+    // 2. VivoLive (with GainMap) -> Apple Live Photo -> Google Motion
+    let live_out = motion_to_live(&vivo_out.output_path, &dir.join("live"), &ConvertOptions::default()).unwrap();
+    let live_bytes = fs::read(&live_out.image_path).unwrap();
+    let live_parsed = livmo_core::jpeg::parse_jpeg(&live_bytes).unwrap();
+    assert!(live_parsed.find_xmp().unwrap().contains("Item:Semantic=\"GainMap\""));
+    assert_eq!(
+        livmo_core::jpeg::extract_gainmap_jpeg(&live_bytes, &live_parsed, None).unwrap(),
+        gainmap
+    );
+
+    let google_out = live_to_motion(
+        &live_out.image_path,
+        Some(&live_out.video_path),
+        &dir.join("google"),
+        &ConvertOptions::default(),
+    )
+    .unwrap();
+    let google_bytes = fs::read(&google_out.output_path).unwrap();
+    let google_parsed = livmo_core::jpeg::parse_jpeg(&google_bytes).unwrap();
+    let google_rep = inspect_path(&google_out.output_path).unwrap();
+    assert_eq!(google_rep.motion_version, Some(MotionPhotoVersion::V1));
+    assert_eq!(
+        livmo_core::jpeg::extract_gainmap_jpeg(
+            &google_bytes,
+            &google_parsed,
+            Some(google_rep.video_offset.unwrap() as usize),
+        )
+        .unwrap(),
+        gainmap
+    );
+
+    let _ = fs::remove_dir_all(&dir);
+}

@@ -14,12 +14,12 @@ use transcode::FfmpegTranscoder;
 use livmo_core::{
     ConvertMode, ConvertOptions, InspectReport, MediaKind, MotionPhotoVersion,
     find_live_photo_video_pair, inspect_path, live_to_motion_with_transcoder,
-    motion_to_live_with_transcoder, to_huawei_live_with_transcoder,
+    motion_to_live_with_transcoder, to_huawei_live_with_transcoder, to_vivo_live_with_transcoder,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
 enum TargetFormat {
-    /// Auto-flip: Motion/Huawei -> Live Photo, Live Photo -> Motion Photo
+    /// Auto-flip: Motion/Huawei/Vivo -> Live Photo, Live Photo -> Motion Photo
     Auto,
     /// Apple Live Photo (.jpg/.heic + .mov pair)
     #[value(alias = "apple", alias = "live-photo")]
@@ -30,6 +30,9 @@ enum TargetFormat {
     /// Huawei / HarmonyOS Live Photo (.jpg)
     #[value(alias = "harmony", alias = "harmonyos", alias = "huawei-live")]
     Huawei,
+    /// vivo / iQOO OriginOS Live Photo (.jpg)
+    #[value(alias = "iqoo", alias = "originos", alias = "vivo-live")]
+    Vivo,
 }
 
 #[derive(Parser)]
@@ -37,12 +40,13 @@ enum TargetFormat {
     name = "livmo",
     version,
     disable_version_flag = true,
-    about = "Lossless 3-way converter between Google Motion Photo, Apple Live Photo, and Huawei Live Photo",
+    about = "Lossless 4-way converter between Google Motion Photo, Apple Live Photo, Huawei Live Photo, and vivo Live Photo",
     args_conflicts_with_subcommands = true,
     arg_required_else_help = true,
     after_help = "\
 Examples:
   livmo ./photos -t huawei -o ./out     Convert all live/motion photos to Huawei Live Photo
+  livmo ./photos -t vivo -o ./out       Convert all live/motion photos to vivo Live Photo
   livmo ./photos -t motion -o ./out     Convert all to Google Motion Photo (.jpg)
   livmo ./photos -t live -o ./out       Convert all to Apple Live Photo (.jpg + .mov)
   livmo ./photos -o ./out -c            Auto-flip in compat mode (HEIC->JPG, LPCM->AAC)
@@ -56,7 +60,7 @@ struct Cli {
     /// Input files or directories (shorthand for `livmo convert <INPUTS>...`)
     inputs: Vec<PathBuf>,
 
-    /// Target format: auto, live, motion, huawei
+    /// Target format: auto, live, motion, huawei, vivo
     #[arg(short = 't', long = "to", value_enum, default_value_t = TargetFormat::Auto)]
     to: TargetFormat,
 
@@ -171,14 +175,38 @@ enum Commands {
         compat: bool,
     },
 
-    /// Auto-detect or convert any input format to a target format (`live`, `motion`, `huawei`) in parallel
+    /// Convert Apple Live Photo pair(s) or Motion Photo(s) to vivo/iQOO OriginOS Live Photo (.jpg)
+    #[command(aliases = ["vivo", "iqoo", "tovivo"])]
+    ToVivo {
+        /// Input Live Photo or Motion Photo files or directories
+        #[arg(required = true)]
+        inputs: Vec<PathBuf>,
+
+        /// Explicit paired .mov video path (single-file conversion)
+        #[arg(long)]
+        video: Option<PathBuf>,
+
+        /// Output directory (defaults to each input file's directory)
+        #[arg(short, long)]
+        output: Option<PathBuf>,
+
+        /// Overwrite existing output files
+        #[arg(short = 'y', long = "overwrite")]
+        overwrite: bool,
+
+        /// Compatibility mode: transcode HEIC->JPEG & LPCM->AAC via ffmpeg when needed (video copied bit-exact)
+        #[arg(short = 'c', long = "compat")]
+        compat: bool,
+    },
+
+    /// Auto-detect or convert any input format to a target format (`live`, `motion`, `huawei`, `vivo`) in parallel
     #[command(aliases = ["conv", "c"])]
     Convert {
         /// Input files or directories
         #[arg(required = true)]
         inputs: Vec<PathBuf>,
 
-        /// Target format: auto, live, motion, huawei
+        /// Target format: auto, live, motion, huawei, vivo
         #[arg(short = 't', long = "to", value_enum, default_value_t = TargetFormat::Auto)]
         to: TargetFormat,
 
@@ -359,6 +387,27 @@ fn run(cli: Cli, lang: Lang) -> Result<bool, String> {
             lang,
         ),
 
+        Some(Commands::ToVivo {
+            inputs,
+            video,
+            output,
+            overwrite,
+            compat,
+        }) => run_convert(
+            ConvertRequest {
+                inputs,
+                target: TargetFormat::Vivo,
+                video,
+                asset_id: None,
+                output,
+                overwrite,
+                compat,
+                quiet,
+                label: "to-vivo",
+            },
+            lang,
+        ),
+
         Some(Commands::Convert {
             inputs,
             to,
@@ -418,6 +467,11 @@ enum ConvertJob {
         video: Option<PathBuf>,
         from_tag: &'static str,
     },
+    ToVivo {
+        image: PathBuf,
+        video: Option<PathBuf>,
+        from_tag: &'static str,
+    },
     Skip {
         input: PathBuf,
         format_name: &'static str,
@@ -427,6 +481,11 @@ enum ConvertJob {
 fn is_huawei_report(report: &InspectReport) -> bool {
     report.kind == MediaKind::MotionPhoto
         && report.motion_version == Some(MotionPhotoVersion::HuaweiLive)
+}
+
+fn is_vivo_report(report: &InspectReport) -> bool {
+    report.kind == MediaKind::MotionPhoto
+        && report.motion_version == Some(MotionPhotoVersion::VivoLive)
 }
 
 fn run_convert(req: ConvertRequest, lang: Lang) -> Result<bool, String> {
@@ -455,6 +514,11 @@ fn run_convert(req: ConvertRequest, lang: Lang) -> Result<bool, String> {
                 image: input,
                 video: Some(video_path),
                 from_tag: "live->huawei",
+            }),
+            TargetFormat::Vivo => jobs.push(ConvertJob::ToVivo {
+                image: input,
+                video: Some(video_path),
+                from_tag: "live->vivo",
             }),
             TargetFormat::Live => jobs.push(ConvertJob::Skip {
                 input,
@@ -487,6 +551,11 @@ fn run_convert(req: ConvertRequest, lang: Lang) -> Result<bool, String> {
                 video: None,
                 from_tag: "to-huawei",
             }),
+            TargetFormat::Vivo => jobs.push(ConvertJob::ToVivo {
+                image: input,
+                video: None,
+                from_tag: "to-vivo",
+            }),
             TargetFormat::Auto => unreachable!(),
         }
     } else {
@@ -499,7 +568,8 @@ fn run_convert(req: ConvertRequest, lang: Lang) -> Result<bool, String> {
 
         for report in &inspected {
             let is_huawei = is_huawei_report(report);
-            let is_motion = report.kind == MediaKind::MotionPhoto && !is_huawei;
+            let is_vivo = is_vivo_report(report);
+            let is_motion = report.kind == MediaKind::MotionPhoto && !is_huawei && !is_vivo;
             let live_pair = if matches!(report.kind, MediaKind::LivePhotoImage | MediaKind::StillImage) {
                 find_live_photo_video_pair(&report.path)
             } else {
@@ -535,11 +605,11 @@ fn run_convert(req: ConvertRequest, lang: Lang) -> Result<bool, String> {
                             video: Some(mov),
                             from_tag: "live->motion",
                         });
-                    } else if is_huawei {
+                    } else if is_huawei || is_vivo {
                         jobs.push(ConvertJob::ToMotion {
                             image: report.path.clone(),
                             video: None,
-                            from_tag: "huawei->motion",
+                            from_tag: if is_huawei { "huawei->motion" } else { "vivo->motion" },
                         });
                     } else if is_motion {
                         jobs.push(ConvertJob::Skip {
@@ -555,16 +625,36 @@ fn run_convert(req: ConvertRequest, lang: Lang) -> Result<bool, String> {
                             video: Some(mov),
                             from_tag: "live->huawei",
                         });
-                    } else if is_motion {
+                    } else if is_motion || is_vivo {
                         jobs.push(ConvertJob::ToHuawei {
                             image: report.path.clone(),
                             video: None,
-                            from_tag: "motion->huawei",
+                            from_tag: if is_vivo { "vivo->huawei" } else { "motion->huawei" },
                         });
                     } else if is_huawei {
                         jobs.push(ConvertJob::Skip {
                             input: report.path.clone(),
                             format_name: "huawei_live",
+                        });
+                    }
+                }
+                TargetFormat::Vivo => {
+                    if let Some(mov) = live_pair {
+                        jobs.push(ConvertJob::ToVivo {
+                            image: report.path.clone(),
+                            video: Some(mov),
+                            from_tag: "live->vivo",
+                        });
+                    } else if is_motion || is_huawei {
+                        jobs.push(ConvertJob::ToVivo {
+                            image: report.path.clone(),
+                            video: None,
+                            from_tag: if is_huawei { "huawei->vivo" } else { "motion->vivo" },
+                        });
+                    } else if is_vivo {
+                        jobs.push(ConvertJob::Skip {
+                            input: report.path.clone(),
+                            format_name: "vivo_live",
                         });
                     }
                 }
@@ -657,6 +747,33 @@ fn run_convert(req: ConvertRequest, lang: Lang) -> Result<bool, String> {
                     };
                     JobOutcome::Converted(format!(
                         "[{from_tag}] {src} -> {} (huawei_live, video={} bytes)",
+                        o.output_path.display(),
+                        o.video_size
+                    ))
+                })
+                .map_err(|e| e.to_string());
+                (image.clone(), res)
+            }
+            ConvertJob::ToVivo {
+                image,
+                video,
+                from_tag,
+            } => {
+                let out_dir = resolve_output_dir(image, req.output.as_deref());
+                let res = to_vivo_live_with_transcoder(
+                    image,
+                    video.as_deref(),
+                    &out_dir,
+                    &opts,
+                    tc_opt,
+                )
+                .map(|o| {
+                    let src = match video {
+                        Some(v) => format!("{} + {}", image.display(), v.display()),
+                        None => format!("{}", image.display()),
+                    };
+                    JobOutcome::Converted(format!(
+                        "[{from_tag}] {src} -> {} (vivo_live, video={} bytes)",
                         o.output_path.display(),
                         o.video_size
                     ))

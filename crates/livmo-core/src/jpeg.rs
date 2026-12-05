@@ -234,4 +234,111 @@ impl ParsedJpeg {
         out.extend_from_slice(trailing);
         out
     }
+
+    /// Total byte length of the primary JPEG (`SOI + segments + scan_data`) before any trailing GainMap/MP4.
+    pub fn primary_len(&self) -> usize {
+        let segs_len: usize = self.segments.iter().map(|s| 4 + s.payload.len()).sum();
+        2 + segs_len + self.scan_data.len()
+    }
+
+    /// Patch `MPF` (`APP2` `MPF\0`) entry sizes and GainMap offset so Ultra HDR readers locate the GainMap accurately
+    /// after EXIF/XMP segments have been updated.
+    pub fn patch_mpf_offsets(&mut self, gainmap_len: usize) {
+        if gainmap_len == 0 {
+            return;
+        }
+        let primary_len = self.primary_len();
+        let mut offset_from_soi = 2usize;
+        for seg in &mut self.segments {
+            let seg_total = 4 + seg.payload.len();
+            if seg.marker == 0xE2 && seg.payload.starts_with(b"MPF\0") && seg.payload.len() >= 12 {
+                let mpf_tiff_base = offset_from_soi + 4 + 4; // FF E2 + len(2) + "MPF\0"(4)
+                let tiff = &mut seg.payload[4..];
+                let big_endian = match &tiff[..2] {
+                    b"MM" => true,
+                    b"II" => false,
+                    _ => return,
+                };
+                let read_u16 = |b: &[u8], off: usize| -> Option<u16> {
+                    let s = b.get(off..off + 2)?;
+                    Some(if big_endian {
+                        u16::from_be_bytes([s[0], s[1]])
+                    } else {
+                        u16::from_le_bytes([s[0], s[1]])
+                    })
+                };
+                let read_u32 = |b: &[u8], off: usize| -> Option<u32> {
+                    let s = b.get(off..off + 4)?;
+                    Some(if big_endian {
+                        u32::from_be_bytes([s[0], s[1], s[2], s[3]])
+                    } else {
+                        u32::from_le_bytes([s[0], s[1], s[2], s[3]])
+                    })
+                };
+                let write_u32 = |b: &mut [u8], off: usize, v: u32| {
+                    if let Some(s) = b.get_mut(off..off + 4) {
+                        let bytes = if big_endian {
+                            v.to_be_bytes()
+                        } else {
+                            v.to_le_bytes()
+                        };
+                        s.copy_from_slice(&bytes);
+                    }
+                };
+
+                let Some(ifd_off) = read_u32(tiff, 4).map(|v| v as usize) else {
+                    return;
+                };
+                let Some(count) = read_u16(tiff, ifd_off).map(|v| v as usize) else {
+                    return;
+                };
+                for i in 0..count {
+                    let entry_off = ifd_off + 2 + i * 12;
+                    let Some(tag) = read_u16(tiff, entry_off) else {
+                        break;
+                    };
+                    if tag == 0xB002 {
+                        let Some(byte_count) = read_u32(tiff, entry_off + 4).map(|v| v as usize) else {
+                            break;
+                        };
+                        let Some(arr_off) = read_u32(tiff, entry_off + 8).map(|v| v as usize) else {
+                            break;
+                        };
+                        if byte_count >= 32 && arr_off + 32 <= tiff.len() {
+                            // Entry 0: Primary image
+                            write_u32(tiff, arr_off + 4, primary_len as u32);
+                            write_u32(tiff, arr_off + 8, 0);
+                            // Entry 1: GainMap image (offset is relative to `mpf_tiff_base`)
+                            write_u32(tiff, arr_off + 16 + 4, gainmap_len as u32);
+                            let rel_off = primary_len.saturating_sub(mpf_tiff_base) as u32;
+                            write_u32(tiff, arr_off + 16 + 8, rel_off);
+                        }
+                        break;
+                    }
+                }
+                return;
+            }
+            offset_from_soi += seg_total;
+        }
+    }
+}
+
+/// Extract an embedded Ultra HDR GainMap JPEG located between the primary JPEG EOI and `video_start` (or EOF).
+pub fn extract_gainmap_jpeg(
+    data: &[u8],
+    parsed: &ParsedJpeg,
+    video_start: Option<usize>,
+) -> Option<Vec<u8>> {
+    let primary_eoi_end = data.len().checked_sub(parsed.trailing_data.len())?;
+    let region_end = video_start.unwrap_or(data.len()).min(data.len());
+    if region_end <= primary_eoi_end + 4 {
+        return None;
+    }
+    let candidate = &data[primary_eoi_end..region_end];
+    if !candidate.starts_with(&[0xFF, 0xD8]) {
+        return None;
+    }
+    // Parse the GainMap JPEG cleanly so any zero-padding between GainMap EOI and MP4 `ftyp` is stripped.
+    let gm_parsed = parse_jpeg(candidate).ok()?;
+    Some(gm_parsed.serialize(&[]))
 }

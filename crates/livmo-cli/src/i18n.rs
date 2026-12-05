@@ -133,7 +133,7 @@ pub fn localize_command(cmd: Command, lang: Lang) -> Command {
             .help("显示帮助信息（使用 '--help' 查看更详细说明）")
     };
 
-    cmd.about("Google Motion Photo、Apple Live Photo 与华为/鸿蒙动态照片无损三格式互转工具")
+    cmd.about("Google Motion Photo、Apple Live Photo、华为动态照片与 vivo 动态照片无损四格式互转工具")
         .override_usage("livmo [选项] [路径]...\n       livmo <子命令>")
         .help_template(ROOT_HELP_TEMPLATE_ZH)
         .disable_help_flag(true)
@@ -146,7 +146,7 @@ pub fn localize_command(cmd: Command, lang: Lang) -> Command {
         })
         .mut_arg("to", |a| {
             a.value_name("格式")
-                .help("目标格式: auto（自动互转）、live（苹果实况）、motion（谷歌动态）、huawei（华为动态）")
+                .help("目标格式: auto（自动互转）、live（苹果实况）、motion（谷歌动态）、huawei（华为动态）、vivo（vivo 动态）")
         })
         .mut_arg("video", |a| {
             a.value_name("MOV")
@@ -247,8 +247,30 @@ pub fn localize_command(cmd: Command, lang: Lang) -> Command {
                     a.help("兼容模式：仅在需要时将 HEIC 转码为 JPEG、LPCM 转码为 AAC（视频流无损直拷）")
                 })
         })
+        .mut_subcommand("to-vivo", |sub| {
+            sub.about("将 Apple Live Photo 或其他动态照片转换为 vivo / iQOO 动态照片（.jpg）")
+                .override_usage("livmo to-vivo [选项] <路径>...")
+                .help_template(SUB_HELP_TEMPLATE_ZH)
+                .disable_help_flag(true)
+                .arg(help_arg())
+                .mut_arg("inputs", |a| {
+                    a.value_name("路径").help("输入 Live Photo 或 Motion Photo 文件/目录")
+                })
+                .mut_arg("video", |a| {
+                    a.value_name("MOV")
+                        .help("显式指定配对的 .mov 视频路径（仅单文件转换）")
+                })
+                .mut_arg("output", |a| {
+                    a.value_name("目录")
+                        .help("输出目录（默认输出到各输入文件所在目录）")
+                })
+                .mut_arg("overwrite", |a| a.help("覆盖已存在的输出文件"))
+                .mut_arg("compat", |a| {
+                    a.help("兼容模式：仅在需要时将 HEIC 转码为 JPEG、LPCM 转码为 AAC（视频流无损直拷）")
+                })
+        })
         .mut_subcommand("convert", |sub| {
-            sub.about("自动识别或按目标格式（live / motion / huawei）并行转换")
+            sub.about("自动识别或按目标格式（live / motion / huawei / vivo）并行转换")
                 .override_usage("livmo convert [选项] <路径>...")
                 .help_template(SUB_HELP_TEMPLATE_ZH)
                 .disable_help_flag(true)
@@ -256,7 +278,7 @@ pub fn localize_command(cmd: Command, lang: Lang) -> Command {
                 .mut_arg("inputs", |a| a.value_name("路径").help("输入文件或目录"))
                 .mut_arg("to", |a| {
                     a.value_name("格式")
-                        .help("目标格式: auto（自动互转）、live（苹果实况）、motion（谷歌动态）、huawei（华为动态）")
+                        .help("目标格式: auto（自动互转）、live（苹果实况）、motion（谷歌动态）、huawei（华为动态）、vivo（vivo 动态）")
                 })
                 .mut_arg("video", |a| {
                     a.value_name("MOV")
