@@ -288,8 +288,13 @@ pub fn live_to_motion_with_transcoder(
     opts: &ConvertOptions,
     transcoder: Option<&dyn MediaTranscoder>,
 ) -> Result<MotionPhotoOutput, LivmoError> {
-    let (mut jpeg, gainmap, raw_video, pts_us, has_lpcm_audio) =
-        extract_still_and_video(image_path, video_path, opts, transcoder)?;
+    let ExtractedMedia {
+        mut jpeg,
+        gainmap,
+        raw_video,
+        pts_us,
+        has_lpcm_audio,
+    } = extract_still_and_video(image_path, video_path, opts, transcoder)?;
 
     let mut mp4_bytes = mov_to_motion_mp4(&raw_video)?;
     if opts.mode == ConvertMode::Compat
@@ -337,8 +342,13 @@ pub fn to_huawei_live_with_transcoder(
     opts: &ConvertOptions,
     transcoder: Option<&dyn MediaTranscoder>,
 ) -> Result<MotionPhotoOutput, LivmoError> {
-    let (mut jpeg, gainmap, raw_video, pts_us, has_lpcm_audio) =
-        extract_still_and_video(image_path, video_path, opts, transcoder)?;
+    let ExtractedMedia {
+        mut jpeg,
+        gainmap,
+        raw_video,
+        pts_us,
+        has_lpcm_audio,
+    } = extract_still_and_video(image_path, video_path, opts, transcoder)?;
 
     let mut mp4_bytes = mov_to_huawei_mp4(&raw_video, pts_us)?;
     if opts.mode == ConvertMode::Compat
@@ -395,8 +405,13 @@ pub fn to_vivo_live_with_transcoder(
     opts: &ConvertOptions,
     transcoder: Option<&dyn MediaTranscoder>,
 ) -> Result<MotionPhotoOutput, LivmoError> {
-    let (mut jpeg, gainmap, raw_video, pts_us, has_lpcm_audio) =
-        extract_still_and_video(image_path, video_path, opts, transcoder)?;
+    let ExtractedMedia {
+        mut jpeg,
+        gainmap,
+        raw_video,
+        pts_us,
+        has_lpcm_audio,
+    } = extract_still_and_video(image_path, video_path, opts, transcoder)?;
 
     let mut mp4_bytes = mov_to_motion_mp4(&raw_video)?;
     if opts.mode == ConvertMode::Compat
@@ -464,6 +479,14 @@ fn finalize_motion_photo_output(
     })
 }
 
+struct ExtractedMedia {
+    jpeg: ParsedJpeg,
+    gainmap: Option<Vec<u8>>,
+    raw_video: Vec<u8>,
+    pts_us: i64,
+    has_lpcm_audio: bool,
+}
+
 /// Extract a clean still JPEG, optional Ultra HDR GainMap JPEG, raw embedded/paired video bytes,
 /// cover timestamp (us), and LPCM flag from either an embedded Motion Photo or an Apple Live Photo pair.
 fn extract_still_and_video(
@@ -471,7 +494,7 @@ fn extract_still_and_video(
     video_path: Option<&Path>,
     opts: &ConvertOptions,
     transcoder: Option<&dyn MediaTranscoder>,
-) -> Result<(ParsedJpeg, Option<Vec<u8>>, Vec<u8>, i64, bool), LivmoError> {
+) -> Result<ExtractedMedia, LivmoError> {
     let img_data = fs::read(image_path)?;
 
     // 1. Single-file embedded Motion Photo / HuaweiLive input (when no explicit paired video is passed)
@@ -486,7 +509,13 @@ fn extract_still_and_video(
                 let has_lpcm = inspect_mov(mp4_slice)
                     .map(|m| m.has_lpcm_audio)
                     .unwrap_or(false);
-                return Ok((parsed, gainmap, mp4_slice.to_vec(), pts_us, has_lpcm));
+                return Ok(ExtractedMedia {
+                    jpeg: parsed,
+                    gainmap,
+                    raw_video: mp4_slice.to_vec(),
+                    pts_us,
+                    has_lpcm_audio: has_lpcm,
+                });
             }
         } else if is_heic(&img_data) {
             let heic = inspect_heic(&img_data)?;
@@ -506,7 +535,13 @@ fn extract_still_and_video(
                         .presentation_timestamp_us
                         .or_else(|| heic.motion_xmp.map(|m| m.presentation_timestamp_us))
                         .unwrap_or(0);
-                    return Ok((jpeg, gainmap, mp4_slice.to_vec(), pts_us, has_lpcm));
+                    return Ok(ExtractedMedia {
+                        jpeg,
+                        gainmap,
+                        raw_video: mp4_slice.to_vec(),
+                        pts_us,
+                        has_lpcm_audio: has_lpcm,
+                    });
                 }
             }
         }
@@ -547,7 +582,13 @@ fn extract_still_and_video(
     }
 
     let pts_us = mov_meta.still_image_time_us.unwrap_or(0);
-    Ok((jpeg, gainmap, mov_data, pts_us, mov_meta.has_lpcm_audio))
+    Ok(ExtractedMedia {
+        jpeg,
+        gainmap,
+        raw_video: mov_data,
+        pts_us,
+        has_lpcm_audio: mov_meta.has_lpcm_audio,
+    })
 }
 
 fn transcode_heic_still_to_jpeg(

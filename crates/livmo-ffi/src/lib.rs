@@ -167,6 +167,14 @@ pub fn convert_motion_to_live(
     })
 }
 
+type MotionConverter = fn(
+    &Path,
+    Option<&Path>,
+    &Path,
+    &ConvertOptions,
+    Option<&dyn MediaTranscoder>,
+) -> Result<MotionPhotoOutput, LivmoError>;
+
 fn convert_motion_target(
     image_path: String,
     video_path: Option<String>,
@@ -174,13 +182,7 @@ fn convert_motion_target(
     overwrite: bool,
     mode: FfiConvertMode,
     transcoder: Option<Box<dyn FfiTranscoder>>,
-    converter: fn(
-        &Path,
-        Option<&Path>,
-        &Path,
-        &ConvertOptions,
-        Option<&dyn MediaTranscoder>,
-    ) -> Result<MotionPhotoOutput, LivmoError>,
+    converter: MotionConverter,
 ) -> Result<FfiMotionPhotoOutput, FfiError> {
     let opts = ConvertOptions {
         overwrite,
