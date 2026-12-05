@@ -1,4 +1,5 @@
 import AVFoundation
+import CoreMedia
 import Foundation
 import ImageIO
 #if canImport(LivmoFFI)
@@ -6,9 +7,11 @@ import LivmoFFI
 #endif
 import UniformTypeIdentifiers
 
-/// Native Apple transcoder for livmo-core selective compatibility mode:
-/// - HEIC/HEIF -> JPEG via ImageIO (preserves orientation & metadata, quality 0.95)
-/// - Incompatible MP4 audio (e.g. LPCM) -> AAC via AVFoundation while copying video bit-exact.
+/// Native Apple transcoder and PhotoKit compatibility helpers:
+/// - HEIC/HEIF -> JPEG via ImageIO (preserves orientation, EXIF, and Ultra HDR GainMap on iOS 18+)
+/// - Incompatible MP4 audio (e.g. LPCM / AMR / Opus) -> AAC via AVFoundation while copying video bit-exact
+/// - Native ImageIO `{MakerApple}` verification/injection + native `AVAssetWriter(.mov)` remux fallback
+///   to prevent `PHPhotosErrorDomain` error 3302 across iOS 15–26.
 final class AppleMediaTranscoder: FfiTranscoder, @unchecked Sendable {
 
     func heicToJpeg(heicPath: String) throws -> Data {
@@ -51,20 +54,138 @@ final class AppleMediaTranscoder: FfiTranscoder, @unchecked Sendable {
         }
 
         try mp4Bytes.write(to: inURL, options: .atomic)
-        try remuxVideoBitExactWithAacAudio(inputURL: inURL, outputURL: outURL)
+        try Self.remuxContainer(
+            inputURL: inURL,
+            outputURL: outURL,
+            fileType: .mp4,
+            liveAssetId: nil,
+            stillImageTimeUs: nil
+        )
         return try Data(contentsOf: outURL)
     }
 
-    private func remuxVideoBitExactWithAacAudio(inputURL: URL, outputURL: URL) throws {
+    /// Check whether ImageIO natively recognizes `{MakerApple}[17] == assetId` on `sourceURL`;
+    /// if not (or if `preferHeic` is requested for iOS 15+ PhotoKit fallback), re-emit via ImageIO
+    /// with canonical `kCGImagePropertyMakerAppleDictionary` metadata.
+    static func ensureLivePhotoStillImage(
+        sourceURL: URL,
+        workingDir: URL,
+        stem: String,
+        assetId: String,
+        preferHeic: Bool
+    ) throws -> URL {
+        guard let source = CGImageSourceCreateWithURL(sourceURL as CFURL, nil) else {
+            throw NSError(
+                domain: "LivmoPhotos",
+                code: 3302,
+                userInfo: [NSLocalizedDescriptionKey: "Unable to read converted Live Photo image"]
+            )
+        }
+
+        let existingProps = (CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [String: Any]) ?? [:]
+        if !preferHeic,
+           let makerApple = existingProps[kCGImagePropertyMakerAppleDictionary as String] as? [String: Any],
+           let foundId = makerApple["17"] as? String,
+           foundId.caseInsensitiveCompare(assetId) == .orderedSame
+        {
+            let ext = sourceURL.pathExtension.isEmpty ? "JPG" : sourceURL.pathExtension.uppercased()
+            let stagedURL = workingDir.appendingPathComponent("\(stem).\(ext)")
+            if stagedURL != sourceURL {
+                try? FileManager.default.removeItem(at: stagedURL)
+                try FileManager.default.copyItem(at: sourceURL, to: stagedURL)
+            }
+            return stagedURL
+        }
+
+        var props = existingProps
+        var makerApple = (props[kCGImagePropertyMakerAppleDictionary as String] as? [String: Any]) ?? [:]
+        makerApple["17"] = assetId
+        props[kCGImagePropertyMakerAppleDictionary as String] = makerApple
+
+        if let orient = props[kCGImagePropertyOrientation as String] as? Int, !(1...8).contains(orient) {
+            props[kCGImagePropertyOrientation as String] = 1
+        }
+        if var tiff = props[kCGImagePropertyTIFFDictionary as String] as? [String: Any],
+           let tiffOrient = tiff[kCGImagePropertyTIFFOrientation as String] as? Int,
+           !(1...8).contains(tiffOrient)
+        {
+            tiff[kCGImagePropertyTIFFOrientation as String] = 1
+            props[kCGImagePropertyTIFFDictionary as String] = tiff
+        }
+
+        props[kCGImageDestinationLossyCompressionQuality as String] = 0.95
+        if #available(iOS 18.0, *) {
+            props[kCGImageDestinationPreserveGainMap as String] = true
+        }
+
+        let supportedDestTypes = (CGImageDestinationCopyTypeIdentifiers() as? [String]) ?? []
+        let useHeic = preferHeic && supportedDestTypes.contains(UTType.heic.identifier)
+        let targetUTI = (useHeic ? UTType.heic.identifier : UTType.jpeg.identifier) as CFString
+        let targetExt = useHeic ? "HEIC" : "JPG"
+        let outURL = workingDir.appendingPathComponent("\(stem).\(targetExt)")
+        try? FileManager.default.removeItem(at: outURL)
+
+        guard let destination = CGImageDestinationCreateWithURL(outURL as CFURL, targetUTI, 1, nil) else {
+            throw NSError(
+                domain: "LivmoPhotos",
+                code: 3302,
+                userInfo: [NSLocalizedDescriptionKey: "Failed to initialize ImageIO Live Photo encoder"]
+            )
+        }
+        CGImageDestinationAddImageFromSource(destination, source, 0, props as CFDictionary)
+        guard CGImageDestinationFinalize(destination) else {
+            throw NSError(
+                domain: "LivmoPhotos",
+                code: 3302,
+                userInfo: [NSLocalizedDescriptionKey: "Failed to finalize Live Photo image metadata"]
+            )
+        }
+        return outURL
+    }
+
+    /// Remux a video container into a canonical Apple Live Photo QuickTime `.mov` via `AVAssetWriter`
+    /// while copying H.264/HEVC video samples bit-exact (`outputSettings: nil`).
+    static func remuxLivePhotoMovNatively(
+        inputURL: URL,
+        outputURL: URL,
+        assetId: String,
+        stillImageTimeUs: Int64
+    ) throws {
+        try? FileManager.default.removeItem(at: outputURL)
+        try remuxContainer(
+            inputURL: inputURL,
+            outputURL: outputURL,
+            fileType: .mov,
+            liveAssetId: assetId,
+            stillImageTimeUs: stillImageTimeUs
+        )
+    }
+
+    private static func remuxContainer(
+        inputURL: URL,
+        outputURL: URL,
+        fileType: AVFileType,
+        liveAssetId: String?,
+        stillImageTimeUs: Int64?
+    ) throws {
         let asset = AVURLAsset(url: inputURL)
 
         let (videoTracks, audioTracks) = try loadTracksSynchronously(asset: asset)
         guard let videoTrack = videoTracks.first else {
-            throw FfiError.Message(message: "No video track found in container")
+            throw FfiError.Message(message: "No playable video track found in container")
         }
 
         let reader = try AVAssetReader(asset: asset)
-        let writer = try AVAssetWriter(outputURL: outputURL, fileType: .mp4)
+        let writer = try AVAssetWriter(outputURL: outputURL, fileType: fileType)
+
+        if let liveAssetId {
+            let idItem = AVMutableMetadataItem()
+            idItem.keySpace = .quickTimeMetadata
+            idItem.key = "com.apple.quicktime.content.identifier" as (NSCopying & NSObjectProtocol)
+            idItem.dataType = kCMMetadataBaseDataType_UTF8 as String
+            idItem.value = liveAssetId as (NSCopying & NSObjectProtocol)
+            writer.metadata = [idItem]
+        }
 
         // Video pass-through: nil outputSettings guarantees bit-exact copy of H.264/HEVC samples.
         let videoOutput = AVAssetReaderTrackOutput(track: videoTrack, outputSettings: nil)
@@ -77,7 +198,7 @@ final class AppleMediaTranscoder: FfiTranscoder, @unchecked Sendable {
         let videoHint = try loadFormatDescriptionSynchronously(track: videoTrack)
         let videoInput = AVAssetWriterInput(mediaType: .video, outputSettings: nil, sourceFormatHint: videoHint)
         videoInput.expectsMediaDataInRealTime = false
-        videoInput.transform = try loadPreferredTransformSynchronously(track: videoTrack)
+        videoInput.transform = (try? loadPreferredTransformSynchronously(track: videoTrack)) ?? .identity
         guard writer.canAdd(videoInput) else {
             throw FfiError.Message(message: "Cannot attach video writer input")
         }
@@ -115,6 +236,34 @@ final class AppleMediaTranscoder: FfiTranscoder, @unchecked Sendable {
             }
         }
 
+        var stillMetaAdaptor: AVAssetWriterInputMetadataAdaptor?
+        var stillMetaInput: AVAssetWriterInput?
+        if liveAssetId != nil {
+            let spec: [String: Any] = [
+                kCMMetadataFormatDescriptionMetadataSpecificationKey_Identifier as String:
+                    "mdta/com.apple.quicktime.still-image-time",
+                kCMMetadataFormatDescriptionMetadataSpecificationKey_DataType as String:
+                    kCMMetadataBaseDataType_SInt8 as String,
+            ]
+            var descOut: CMFormatDescription?
+            let status = CMMetadataFormatDescriptionCreateWithMetadataSpecifications(
+                allocator: kCFAllocatorDefault,
+                metadataType: kCMMetadataFormatType_Boxed,
+                metadataSpecifications: [spec] as CFArray,
+                formatDescriptionOut: &descOut
+            )
+            if status == noErr, let metaDesc = descOut {
+                let mIn = AVAssetWriterInput(mediaType: .metadata, outputSettings: nil, sourceFormatHint: metaDesc)
+                mIn.expectsMediaDataInRealTime = false
+                if writer.canAdd(mIn) {
+                    let adaptor = AVAssetWriterInputMetadataAdaptor(assetWriterInput: mIn)
+                    writer.add(mIn)
+                    stillMetaInput = mIn
+                    stillMetaAdaptor = adaptor
+                }
+            }
+        }
+
         guard writer.startWriting() else {
             throw FfiError.Message(message: writer.error?.localizedDescription ?? "Failed to start AVAssetWriter")
         }
@@ -124,6 +273,19 @@ final class AppleMediaTranscoder: FfiTranscoder, @unchecked Sendable {
         }
 
         writer.startSession(atSourceTime: .zero)
+
+        if let adaptor = stillMetaAdaptor, let mIn = stillMetaInput {
+            let item = AVMutableMetadataItem()
+            item.keySpace = .quickTimeMetadata
+            item.key = "com.apple.quicktime.still-image-time" as (NSCopying & NSObjectProtocol)
+            item.dataType = kCMMetadataBaseDataType_SInt8 as String
+            item.value = NSNumber(value: Int8(0))
+            let pts = CMTime(value: max(0, stillImageTimeUs ?? 0), timescale: 1_000_000)
+            let dur = CMTime(value: 1, timescale: 30)
+            let group = AVTimedMetadataGroup(items: [item], timeRange: CMTimeRange(start: pts, duration: dur))
+            _ = adaptor.append(group)
+            mIn.markAsFinished()
+        }
 
         let pumpGroup = DispatchGroup()
         pumpGroup.enter()
@@ -190,13 +352,13 @@ final class AppleMediaTranscoder: FfiTranscoder, @unchecked Sendable {
         }
     }
 
-    private func loadTracksSynchronously(asset: AVAsset) throws -> ([AVAssetTrack], [AVAssetTrack]) {
+    private static func loadTracksSynchronously(asset: AVAsset) throws -> ([AVAssetTrack], [AVAssetTrack]) {
         let sem = DispatchSemaphore(value: 0)
         var result: Result<([AVAssetTrack], [AVAssetTrack]), Error>?
         Task.detached(priority: .userInitiated) {
             do {
                 let v = try await asset.loadTracks(withMediaType: .video)
-                let a = try await asset.loadTracks(withMediaType: .audio)
+                let a = (try? await asset.loadTracks(withMediaType: .audio)) ?? []
                 result = .success((v, a))
             } catch {
                 result = .failure(error)
@@ -207,7 +369,7 @@ final class AppleMediaTranscoder: FfiTranscoder, @unchecked Sendable {
         return try result!.get()
     }
 
-    private func loadFormatDescriptionSynchronously(track: AVAssetTrack) throws -> CMFormatDescription? {
+    private static func loadFormatDescriptionSynchronously(track: AVAssetTrack) throws -> CMFormatDescription? {
         let sem = DispatchSemaphore(value: 0)
         var result: Result<[CMFormatDescription], Error>?
         Task.detached {
@@ -223,7 +385,7 @@ final class AppleMediaTranscoder: FfiTranscoder, @unchecked Sendable {
         return try result!.get().first
     }
 
-    private func loadPreferredTransformSynchronously(track: AVAssetTrack) throws -> CGAffineTransform {
+    private static func loadPreferredTransformSynchronously(track: AVAssetTrack) throws -> CGAffineTransform {
         let sem = DispatchSemaphore(value: 0)
         var result: Result<CGAffineTransform, Error>?
         Task.detached {
@@ -239,7 +401,7 @@ final class AppleMediaTranscoder: FfiTranscoder, @unchecked Sendable {
         return try result!.get()
     }
 
-    private func resolveAudioParams(track: AVAssetTrack) -> (Double, Int) {
+    private static func resolveAudioParams(track: AVAssetTrack) -> (Double, Int) {
         guard let desc = try? loadFormatDescriptionSynchronously(track: track),
               let asbd = CMAudioFormatDescriptionGetStreamBasicDescription(desc)?.pointee
         else {

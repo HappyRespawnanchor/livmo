@@ -55,8 +55,10 @@ enum class AppTab {
 
 enum class GalleryFilter {
     All,
-    MotionOnly,
     LiveOnly,
+    GoogleMotion,
+    HuaweiLive,
+    VivoLive,
 }
 
 data class MediaTaskItem(
@@ -87,13 +89,24 @@ data class MediaTaskItem(
     val isVivoLive: Boolean
         get() = report.kind == FfiMediaKind.MOTION_PHOTO && report.motionVersion == "vivo_live"
 
+    val isGoogleMotion: Boolean
+        get() = report.kind == FfiMediaKind.MOTION_PHOTO && !isHuaweiLive && !isVivoLive
+
     val isLivePhoto: Boolean
         get() = (report.kind == FfiMediaKind.LIVE_PHOTO_IMAGE || report.kind == FfiMediaKind.STILL_IMAGE) &&
             (pairedVideoPath != null || pairedVideoUri != null)
+
+    fun alreadyMatchesTarget(target: TargetFormat): Boolean = when (target) {
+        TargetFormat.Auto -> false
+        TargetFormat.LivePhoto -> isLivePhoto && !isMotionPhoto
+        TargetFormat.MotionPhoto -> isGoogleMotion && report.imageFormat == "jpeg"
+        TargetFormat.HuaweiLive -> isHuaweiLive
+        TargetFormat.VivoLive -> isVivoLive
+    }
 }
 
 data class LivmoUiState(
-    val activeTab: AppTab = AppTab.Import,
+    val activeTab: AppTab = AppTab.Gallery,
     val hasGalleryPermission: Boolean = false,
     val isPartialGalleryPermission: Boolean = false,
     val permissionDeniedOnce: Boolean = false,
@@ -103,6 +116,7 @@ data class LivmoUiState(
     val galleryFilter: GalleryFilter = GalleryFilter.All,
     val galleryItems: List<MediaTaskItem> = emptyList(),
     val importItems: List<MediaTaskItem> = emptyList(),
+    val recentGalleryOutputs: List<String> = emptyList(),
     val selectedItemId: String? = null,
     val compatMode: Boolean = true,
     val autoSaveToGallery: Boolean = true,
@@ -116,13 +130,16 @@ data class LivmoUiState(
     val convertDone: Int = 0,
     val convertTotal: Int = 0,
     val statusBanner: String? = null,
+    val statusBannerIsError: Boolean = false,
 ) {
     val currentList: List<MediaTaskItem>
         get() = when (activeTab) {
             AppTab.Gallery -> when (galleryFilter) {
                 GalleryFilter.All -> galleryItems
-                GalleryFilter.MotionOnly -> galleryItems.filter { it.isMotionPhoto }
                 GalleryFilter.LiveOnly -> galleryItems.filter { it.isLivePhoto }
+                GalleryFilter.GoogleMotion -> galleryItems.filter { it.isGoogleMotion }
+                GalleryFilter.HuaweiLive -> galleryItems.filter { it.isHuaweiLive }
+                GalleryFilter.VivoLive -> galleryItems.filter { it.isVivoLive }
             }
             AppTab.Import -> importItems
         }
@@ -188,7 +205,11 @@ class LivmoViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun setTab(tab: AppTab) {
-        _uiState.update { it.copy(activeTab = tab, statusBanner = null) }
+        _uiState.update { it.copy(activeTab = tab, statusBanner = null, statusBannerIsError = false) }
+    }
+
+    fun dismissStatusBanner() {
+        _uiState.update { it.copy(statusBanner = null, statusBannerIsError = false) }
     }
 
     fun handleSharedUris(uris: List<Uri>) {
@@ -245,20 +266,28 @@ class LivmoViewModel(application: Application) : AndroidViewModel(application) {
 
     fun toggleSelectAllCurrentGallery() {
         _uiState.update { state ->
-            val visibleIds = state.currentList
-                .filter { it.isConvertible && it.status != TaskStatus.Done }
-                .map { it.id }
-                .toSet()
-            if (visibleIds.isEmpty()) return@update state
+            val visible = state.currentList.filter { it.isConvertible }
+            if (visible.isEmpty()) return@update state
+            val preferred = visible.filter { !it.alreadyMatchesTarget(state.targetFormat) }
+            val pool = preferred.ifEmpty { visible }
+            val poolIds = pool.map { it.id }.toSet()
             val allSelected = state.galleryItems
-                .filter { it.id in visibleIds }
+                .filter { it.id in poolIds }
                 .all { it.selected }
-            val targetSelected = !allSelected
-            state.copy(
-                galleryItems = state.galleryItems.map { item ->
-                    if (item.id in visibleIds) item.copy(selected = targetSelected) else item
-                }
-            )
+            if (allSelected) {
+                val visibleIds = visible.map { it.id }.toSet()
+                state.copy(
+                    galleryItems = state.galleryItems.map { item ->
+                        if (item.id in visibleIds) item.copy(selected = false) else item
+                    }
+                )
+            } else {
+                state.copy(
+                    galleryItems = state.galleryItems.map { item ->
+                        if (item.id in poolIds) item.copy(selected = true) else item
+                    }
+                )
+            }
         }
     }
 
@@ -510,13 +539,25 @@ class LivmoViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun clearCompleted() {
+    fun removeCompletedImports() {
         _uiState.update { state ->
-            val remaining = state.importItems.filter { it.status != TaskStatus.Done }
+            val remaining = state.importItems.filter { it.status != TaskStatus.Done && it.status != TaskStatus.Skipped }
             state.copy(
                 importItems = remaining,
                 selectedItemId = remaining.firstOrNull()?.id,
                 statusBanner = null,
+                statusBannerIsError = false,
+            )
+        }
+    }
+
+    fun clearAllImports() {
+        _uiState.update { state ->
+            state.copy(
+                importItems = emptyList(),
+                selectedItemId = null,
+                statusBanner = null,
+                statusBannerIsError = false,
             )
         }
     }
@@ -730,7 +771,7 @@ class LivmoViewModel(application: Application) : AndroidViewModel(application) {
 
     fun convertSelectedGalleryItems() {
         val state = _uiState.value
-        val targets = state.galleryItems.filter { it.selected && it.isConvertible && it.status != TaskStatus.Done }
+        val targets = state.galleryItems.filter { it.selected && it.isConvertible }
         runBatchConvert(targets, isGallery = true)
     }
 
@@ -776,6 +817,8 @@ class LivmoViewModel(application: Application) : AndroidViewModel(application) {
         val tc = if (state.compatMode) transcoder else null
         val saveGallery = state.autoSaveToGallery
 
+        val selectedTargetFormat = state.targetFormat
+
         conversionJob = viewModelScope.launch(Dispatchers.IO) {
             _uiState.update {
                 it.copy(
@@ -783,21 +826,50 @@ class LivmoViewModel(application: Application) : AndroidViewModel(application) {
                     convertDone = 0,
                     convertTotal = targets.size,
                     statusBanner = null,
+                    statusBannerIsError = false,
+                    recentGalleryOutputs = if (isGallery) emptyList() else it.recentGalleryOutputs,
                 )
             }
-            val outDir = File(workRoot, "out_${System.currentTimeMillis()}").apply { mkdirs() }
-            val convertTempDir = File(workRoot, "convert_tmp_${System.currentTimeMillis()}").apply { mkdirs() }
+            val batchTs = System.currentTimeMillis()
+            val outRootDir = File(workRoot, "out_$batchTs").apply { mkdirs() }
+            val convertTempDir = File(workRoot, "convert_tmp_$batchTs").apply { mkdirs() }
             var okCount = 0
+            var skipCount = 0
             var failCount = 0
             var cancelled = false
+            val batchGalleryOuts = mutableListOf<String>()
 
             try {
-                for (item in targets) {
+                for ((index, item) in targets.withIndex()) {
                     if (!isActive) {
                         cancelled = true
                         break
                     }
+                    val resolvedTarget = when (selectedTargetFormat) {
+                        TargetFormat.Auto -> if (item.report.kind == FfiMediaKind.MOTION_PHOTO) {
+                            TargetFormat.LivePhoto
+                        } else {
+                            TargetFormat.MotionPhoto
+                        }
+                        else -> selectedTargetFormat
+                    }
+
+                    if (item.alreadyMatchesTarget(resolvedTarget)) {
+                        skipCount++
+                        val skipMsg = if (isZh) "已是目标格式，已跳过" else "Already target format; skipped"
+                        updateItem(item.id, isGallery) {
+                            it.copy(
+                                status = if (isGallery) TaskStatus.Ready else TaskStatus.Skipped,
+                                selected = false,
+                                message = skipMsg,
+                            )
+                        }
+                        _uiState.update { it.copy(convertDone = okCount + skipCount + failCount) }
+                        continue
+                    }
+
                     updateItem(item.id, isGallery) { it.copy(status = TaskStatus.Converting, message = null) }
+                    val itemOutDir = File(outRootDir, "$index").apply { mkdirs() }
                     try {
                         val outputPaths = mutableListOf<String>()
                         val savedUris = mutableListOf<Uri>()
@@ -810,16 +882,6 @@ class LivmoViewModel(application: Application) : AndroidViewModel(application) {
                             GalleryStorage.importUriToCache(ctx, uri, convertTempDir).absolutePath
                         }
 
-                        val targetFormat = _uiState.value.targetFormat
-                        val resolvedTarget = when (targetFormat) {
-                            TargetFormat.Auto -> if (item.report.kind == FfiMediaKind.MOTION_PHOTO) {
-                                TargetFormat.LivePhoto
-                            } else {
-                                TargetFormat.MotionPhoto
-                            }
-                            else -> targetFormat
-                        }
-
                         val resolvedVideoPath = when {
                             item.pairedVideoPath != null && File(item.pairedVideoPath).canRead() -> item.pairedVideoPath
                             item.pairedVideoUri != null ->
@@ -829,12 +891,9 @@ class LivmoViewModel(application: Application) : AndroidViewModel(application) {
 
                         when (resolvedTarget) {
                             TargetFormat.LivePhoto -> {
-                                if (item.report.kind != FfiMediaKind.MOTION_PHOTO) {
-                                    error(if (isZh) "当前文件已是苹果实况照片" else "Already an Apple Live Photo")
-                                }
                                 val res = convertMotionToLive(
                                     inputPath = resolvedInputPath,
-                                    outputDir = outDir.absolutePath,
+                                    outputDir = itemOutDir.absolutePath,
                                     overwrite = true,
                                     assetId = null,
                                     mode = mode,
@@ -851,7 +910,7 @@ class LivmoViewModel(application: Application) : AndroidViewModel(application) {
                                 val res = convertLiveToMotion(
                                     imagePath = resolvedInputPath,
                                     videoPath = resolvedVideoPath,
-                                    outputDir = outDir.absolutePath,
+                                    outputDir = itemOutDir.absolutePath,
                                     overwrite = true,
                                     mode = mode,
                                     transcoder = tc,
@@ -866,7 +925,7 @@ class LivmoViewModel(application: Application) : AndroidViewModel(application) {
                                 val res = convertToHuaweiLive(
                                     imagePath = resolvedInputPath,
                                     videoPath = resolvedVideoPath,
-                                    outputDir = outDir.absolutePath,
+                                    outputDir = itemOutDir.absolutePath,
                                     overwrite = true,
                                     mode = mode,
                                     transcoder = tc,
@@ -881,7 +940,7 @@ class LivmoViewModel(application: Application) : AndroidViewModel(application) {
                                 val res = convertToVivoLive(
                                     imagePath = resolvedInputPath,
                                     videoPath = resolvedVideoPath,
-                                    outputDir = outDir.absolutePath,
+                                    outputDir = itemOutDir.absolutePath,
                                     overwrite = true,
                                     mode = mode,
                                     transcoder = tc,
@@ -896,6 +955,9 @@ class LivmoViewModel(application: Application) : AndroidViewModel(application) {
                         }
 
                         okCount++
+                        if (isGallery) {
+                            batchGalleryOuts += outputPaths
+                        }
                         updateItem(item.id, isGallery) {
                             it.copy(
                                 status = TaskStatus.Done,
@@ -918,7 +980,7 @@ class LivmoViewModel(application: Application) : AndroidViewModel(application) {
                             )
                         }
                     } finally {
-                        _uiState.update { it.copy(convertDone = okCount + failCount) }
+                        _uiState.update { it.copy(convertDone = okCount + skipCount + failCount) }
                     }
                 }
             } finally {
@@ -928,9 +990,17 @@ class LivmoViewModel(application: Application) : AndroidViewModel(application) {
 
             if (!cancelled) {
                 val banner = if (isZh) {
-                    "转换完成：成功 $okCount 张，失败 $failCount 张"
+                    buildString {
+                        append("转换完成：成功 $okCount 张")
+                        if (skipCount > 0) append("，跳过同格式 $skipCount 张")
+                        if (failCount > 0) append("，失败 $failCount 张")
+                    }
                 } else {
-                    "Finished: $okCount succeeded, $failCount failed"
+                    buildString {
+                        append("Finished: $okCount succeeded")
+                        if (skipCount > 0) append(", $skipCount skipped")
+                        if (failCount > 0) append(", $failCount failed")
+                    }
                 }
                 _uiState.update {
                     it.copy(
@@ -938,6 +1008,8 @@ class LivmoViewModel(application: Application) : AndroidViewModel(application) {
                         convertDone = 0,
                         convertTotal = 0,
                         statusBanner = banner,
+                        statusBannerIsError = failCount > 0,
+                        recentGalleryOutputs = if (isGallery) batchGalleryOuts else it.recentGalleryOutputs,
                     )
                 }
                 if (saveGallery && okCount > 0 && _uiState.value.hasGalleryPermission) {

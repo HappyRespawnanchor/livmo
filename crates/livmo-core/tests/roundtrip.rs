@@ -1085,3 +1085,220 @@ fn ultra_hdr_gainmap_and_mpf_preserved_across_all_formats() {
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+
+#[test]
+fn hev1_empty_audio_mp4a_wave_and_orientation_zero_normalized_for_ios() {
+    let dir = temp_dir("ios_3302_and_huawei_hev1");
+
+    // Build an HEVC sample containing in-band VPS (32), SPS (33), PPS (34) + IDR (19) NALUs
+    let vps_nal = [0x40u8, 0x01, 0x0C, 0x01]; // (32 << 1) = 0x40
+    let sps_nal = [0x42u8, 0x01, 0x01, 0x01, 0x60]; // (33 << 1) = 0x42
+    let pps_nal = [0x44u8, 0x01, 0xC1]; // (34 << 1) = 0x44
+    let idr_nal = [0x26u8, 0x01, 0xAA, 0xBB]; // (19 << 1) = 0x26
+    let mut video_sample = Vec::new();
+    for nal in [&vps_nal[..], &sps_nal[..], &pps_nal[..], &idr_nal[..]] {
+        video_sample.extend_from_slice(&(nal.len() as u32).to_be_bytes());
+        video_sample.extend_from_slice(nal);
+    }
+    let audio_sample = b"AAC_RAW_FRAME_DATA";
+
+    let mut ftyp_p = b"isom".to_vec();
+    ftyp_p.extend_from_slice(&512u32.to_be_bytes());
+    ftyp_p.extend_from_slice(b"isommp42");
+    let ftyp = make_box(*b"ftyp", &ftyp_p);
+
+    let mut mdat_p = video_sample.clone();
+    mdat_p.extend_from_slice(audio_sample);
+    let mdat = make_box(*b"mdat", &mdat_p);
+    let vid_off = (ftyp.len() + 8) as u32;
+    let aud_off = vid_off + video_sample.len() as u32;
+
+    let mut mvhd_p = vec![0u8; 100];
+    mvhd_p[12..16].copy_from_slice(&1000u32.to_be_bytes());
+    mvhd_p[16..20].copy_from_slice(&1000u32.to_be_bytes());
+    mvhd_p[96..100].copy_from_slice(&4u32.to_be_bytes());
+    let mvhd = make_box(*b"mvhd", &mvhd_p);
+
+    // Track 1: Huawei-style `hev1` video with `numOfArrays = 0` in `hvcC`
+    let mut hvcc = vec![0u8; 23];
+    hvcc[0] = 1;
+    hvcc[21] = 0x03; // 4-byte NALU lengths
+    hvcc[22] = 0x00; // numOfArrays = 0 (in-band parameter sets!)
+    let mut hev1_payload = vec![0u8; 78];
+    hev1_payload[6..8].copy_from_slice(&1u16.to_be_bytes());
+    hev1_payload.extend_from_slice(&make_box(*b"hvcC", &hvcc));
+    let hev1_entry = make_box(*b"hev1", &hev1_payload);
+    let mut v_stsd_p = 1u32.to_be_bytes().to_vec();
+    v_stsd_p.extend_from_slice(&hev1_entry);
+    let v_stsd = make_full_box(*b"stsd", 0, 0, &v_stsd_p);
+    let v_stts = make_full_box(*b"stts", 0, 0, &[0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 3, 0xE8]);
+    let v_stsc = make_full_box(*b"stsc", 0, 0, &[0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1]);
+    let mut v_stsz_p = (video_sample.len() as u32).to_be_bytes().to_vec();
+    v_stsz_p.extend_from_slice(&1u32.to_be_bytes());
+    let v_stsz = make_full_box(*b"stsz", 0, 0, &v_stsz_p);
+    let mut v_stco_p = 1u32.to_be_bytes().to_vec();
+    v_stco_p.extend_from_slice(&vid_off.to_be_bytes());
+    let v_stco = make_full_box(*b"stco", 0, 0, &v_stco_p);
+    let mut tkhd1 = vec![0u8; 80];
+    tkhd1[8..12].copy_from_slice(&1u32.to_be_bytes());
+    tkhd1[16..20].copy_from_slice(&1000u32.to_be_bytes());
+    let mut mdhd1 = vec![0u8; 20];
+    mdhd1[8..12].copy_from_slice(&1000u32.to_be_bytes());
+    mdhd1[12..16].copy_from_slice(&1000u32.to_be_bytes());
+    let mut hdlr_v = vec![0u8; 21];
+    hdlr_v[4..8].copy_from_slice(b"vide");
+    let vide_trak = make_box(
+        *b"trak",
+        &[
+            make_full_box(*b"tkhd", 0, 0x07, &tkhd1),
+            make_box(
+                *b"mdia",
+                &[
+                    make_full_box(*b"mdhd", 0, 0, &mdhd1),
+                    make_full_box(*b"hdlr", 0, 0, &hdlr_v),
+                    make_box(
+                        *b"minf",
+                        &[
+                            make_full_box(*b"vmhd", 0, 1, &[0u8; 8]),
+                            make_box(*b"stbl", &[v_stsd, v_stts, v_stsc, v_stsz, v_stco].concat()),
+                        ]
+                        .concat(),
+                    ),
+                ]
+                .concat(),
+            ),
+        ]
+        .concat(),
+    );
+
+    // Track 2: Xiaomi-style malformed 0-sample `soun` track with empty 8-byte `stbl`
+    let mut tkhd2 = vec![0u8; 80];
+    tkhd2[8..12].copy_from_slice(&2u32.to_be_bytes());
+    let mut hdlr_s = vec![0u8; 21];
+    hdlr_s[4..8].copy_from_slice(b"soun");
+    let broken_soun_trak = make_box(
+        *b"trak",
+        &[
+            make_full_box(*b"tkhd", 0, 0x07, &tkhd2),
+            make_box(
+                *b"mdia",
+                &[
+                    make_full_box(*b"mdhd", 0, 0, &mdhd1),
+                    make_full_box(*b"hdlr", 0, 0, &hdlr_s),
+                    make_box(
+                        *b"minf",
+                        &[
+                            make_full_box(*b"smhd", 0, 0, &[0u8; 4]),
+                            make_box(*b"stbl", &[]),
+                        ]
+                        .concat(),
+                    ),
+                ]
+                .concat(),
+            ),
+        ]
+        .concat(),
+    );
+
+    // Track 3: Valid ISO `mp4a` v0 audio track with `esds`
+    let esds = make_full_box(*b"esds", 0, 0, &[0x03, 0x80, 0x80, 0x80, 0x04, 0x40, 0x15, 0x00, 0x00]);
+    let mut mp4a_v0 = vec![0u8; 28];
+    mp4a_v0[6..8].copy_from_slice(&1u16.to_be_bytes());
+    mp4a_v0[16..18].copy_from_slice(&2u16.to_be_bytes()); // stereo
+    mp4a_v0[18..20].copy_from_slice(&16u16.to_be_bytes());
+    mp4a_v0[24..28].copy_from_slice(&(48000u32 << 16).to_be_bytes());
+    mp4a_v0.extend_from_slice(&esds);
+    let mut a_stsd_p = 1u32.to_be_bytes().to_vec();
+    a_stsd_p.extend_from_slice(&make_box(*b"mp4a", &mp4a_v0));
+    let a_stsd = make_full_box(*b"stsd", 0, 0, &a_stsd_p);
+    let a_stts = make_full_box(*b"stts", 0, 0, &[0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0x08, 0x00]); // 2048
+    let a_stsc = make_full_box(*b"stsc", 0, 0, &[0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1]);
+    let mut a_stsz_p = (audio_sample.len() as u32).to_be_bytes().to_vec();
+    a_stsz_p.extend_from_slice(&1u32.to_be_bytes());
+    let a_stsz = make_full_box(*b"stsz", 0, 0, &a_stsz_p);
+    let mut a_stco_p = 1u32.to_be_bytes().to_vec();
+    a_stco_p.extend_from_slice(&aud_off.to_be_bytes());
+    let a_stco = make_full_box(*b"stco", 0, 0, &a_stco_p);
+    let mut tkhd3 = vec![0u8; 80];
+    tkhd3[8..12].copy_from_slice(&3u32.to_be_bytes());
+    tkhd3[16..20].copy_from_slice(&1000u32.to_be_bytes());
+    let valid_soun_trak = make_box(
+        *b"trak",
+        &[
+            make_full_box(*b"tkhd", 0, 0x07, &tkhd3),
+            make_box(
+                *b"mdia",
+                &[
+                    make_full_box(*b"mdhd", 0, 0, &mdhd1),
+                    make_full_box(*b"hdlr", 0, 0, &hdlr_s),
+                    make_box(
+                        *b"minf",
+                        &[
+                            make_full_box(*b"smhd", 0, 0, &[0u8; 4]),
+                            make_box(*b"stbl", &[a_stsd, a_stts, a_stsc, a_stsz, a_stco].concat()),
+                        ]
+                        .concat(),
+                    ),
+                ]
+                .concat(),
+            ),
+        ]
+        .concat(),
+    );
+
+    let moov = make_box(*b"moov", &[mvhd, vide_trak, broken_soun_trak, valid_soun_trak].concat());
+    let raw_mp4 = [ftyp, mdat, moov].concat();
+
+    // Build EXIF with malformed Orientation = 0 (LONG), as seen on Xiaomi 17
+    let mut bad_exif = b"Exif\0\0MM\0*\x00\x00\x00\x08\x00\x01".to_vec();
+    bad_exif.extend_from_slice(&0x0112u16.to_be_bytes()); // Orientation
+    bad_exif.extend_from_slice(&4u16.to_be_bytes()); // LONG
+    bad_exif.extend_from_slice(&1u32.to_be_bytes());
+    bad_exif.extend_from_slice(&0u32.to_be_bytes()); // invalid value 0
+    bad_exif.extend_from_slice(&0u32.to_be_bytes()); // next IFD
+
+    let mut huawei_jpg = build_minimal_jpeg(Some(&bad_exif), None);
+    let hw_trailer = livmo_core::huawei::build_huawei_live_trailer(raw_mp4.len(), 350_000);
+    huawei_jpg.extend_from_slice(&raw_mp4);
+    huawei_jpg.extend_from_slice(&hw_trailer);
+
+    let hw_path = dir.join("HUAWEI_HEV1.jpg");
+    fs::write(&hw_path, &huawei_jpg).unwrap();
+
+    // 1. `extract_motion_video` normalizes Huawei `hev1` -> `hvc1` and strips broken audio track
+    let preview_mp4 = dir.join("preview.mp4");
+    livmo_core::extract_motion_video(&hw_path, &preview_mp4).unwrap();
+    let preview_bytes = fs::read(&preview_mp4).unwrap();
+    assert!(preview_bytes.windows(4).any(|w| w == b"hvc1"));
+    assert!(!preview_bytes.windows(4).any(|w| w == b"hev1"));
+
+    // 2. `motion_to_live` produces QuickTime `.mov` with `hvc1`, populated `hvcC`, `wave/esds`,
+    //    only 3 tracks (vide + valid soun + mebx; broken soun dropped), and sanitized EXIF Orientation=1
+    let live = motion_to_live(&hw_path, &dir.join("live"), &ConvertOptions::default()).unwrap();
+    let mov_bytes = fs::read(&live.video_path).unwrap();
+    assert!(mov_bytes.windows(4).any(|w| w == b"hvc1"));
+    assert!(!mov_bytes.windows(4).any(|w| w == b"hev1"));
+    assert!(mov_bytes.windows(4).any(|w| w == b"wave"));
+    assert!(mov_bytes.windows(4).any(|w| w == b"frma"));
+
+    let top = iter_boxes(&mov_bytes).unwrap();
+    let moov_box = top.iter().find(|b| &b.box_type == b"moov").unwrap();
+    let moov_kids = iter_boxes(moov_box.payload(&mov_bytes)).unwrap();
+    let trak_count = moov_kids.iter().filter(|b| &b.box_type == b"trak").count();
+    assert_eq!(trak_count, 3);
+
+    // Check EXIF Orientation in output JPEG was repaired to SHORT = 1
+    let live_jpg = fs::read(&live.image_path).unwrap();
+    let parsed_live_jpg = parse_jpeg(&live_jpg).unwrap();
+    let exif_out = parsed_live_jpg.find_exif().unwrap();
+    assert_eq!(read_apple_content_identifier(exif_out).as_deref(), Some(live.asset_id.as_str()));
+    assert_eq!(&exif_out[16..28], &[0x01, 0x12, 0x00, 0x03, 0x00, 0x00, 0x00, 0x01, 0x00, 0x01, 0x00, 0x00]);
+
+    // 3. Converting that QuickTime `.mov` back to ISO MP4 downgrades `mp4a` v1 `wave` back to clean ISO `mp4a` v0
+    let back_mp4 = mov_to_motion_mp4(&mov_bytes).unwrap();
+    assert!(!back_mp4.windows(4).any(|w| w == b"wave"));
+    assert!(back_mp4.windows(4).any(|w| w == b"esds"));
+
+    let _ = fs::remove_dir_all(&dir);
+}

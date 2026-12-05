@@ -21,10 +21,10 @@ struct LivmoRootView: View {
                             get: { store.activeTab },
                             set: { if let v = $0 { store.activeTab = v } }
                         )) {
-                            Label(L10n.tabImport, systemImage: "square.and.arrow.down")
-                                .tag(AppTab.import)
                             Label(L10n.tabGallery, systemImage: "photo.on.rectangle.angled")
                                 .tag(AppTab.gallery)
+                            Label(L10n.tabImport, systemImage: "square.and.arrow.down")
+                                .tag(AppTab.import)
                         }
                         .navigationTitle(L10n.appName)
                     } detail: {
@@ -34,14 +34,14 @@ struct LivmoRootView: View {
                     NavigationView {
                         List {
                             Button {
-                                store.activeTab = .import
-                            } label: {
-                                Label(L10n.tabImport, systemImage: "square.and.arrow.down")
-                            }
-                            Button {
                                 store.activeTab = .gallery
                             } label: {
                                 Label(L10n.tabGallery, systemImage: "photo.on.rectangle.angled")
+                            }
+                            Button {
+                                store.activeTab = .import
+                            } label: {
+                                Label(L10n.tabImport, systemImage: "square.and.arrow.down")
                             }
                         }
                         .navigationTitle(L10n.appName)
@@ -51,17 +51,17 @@ struct LivmoRootView: View {
                 }
             } else {
                 TabView(selection: $store.activeTab) {
-                    tabDetailStack(tab: .import, isRegularWidth: false)
-                        .tabItem {
-                            Label(L10n.tabImport, systemImage: "square.and.arrow.down")
-                        }
-                        .tag(AppTab.import)
-
                     tabDetailStack(tab: .gallery, isRegularWidth: false)
                         .tabItem {
                             Label(L10n.tabGallery, systemImage: "photo.on.rectangle.angled")
                         }
                         .tag(AppTab.gallery)
+
+                    tabDetailStack(tab: .import, isRegularWidth: false)
+                        .tabItem {
+                            Label(L10n.tabImport, systemImage: "square.and.arrow.down")
+                        }
+                        .tag(AppTab.import)
                 }
             }
         }
@@ -96,13 +96,11 @@ struct LivmoRootView: View {
             if tab == .import {
                 ImportTabView(
                     isRegularWidth: isRegularWidth,
-                    onOpenSettings: openSettings,
                     onInspectMobile: { showMobileInspector = true }
                 )
             } else {
                 GalleryTabView(
                     isRegularWidth: isRegularWidth,
-                    onOpenSettings: openSettings,
                     onInspectMobile: { showMobileInspector = true }
                 )
             }
@@ -112,8 +110,6 @@ struct LivmoRootView: View {
         .modifier(
             RootToolbarModifier(
                 isRegularWidth: isRegularWidth,
-                showClearDone: tab == .import && store.importItems.contains(where: { $0.status == .done }),
-                onClearDone: { store.clearCompletedImports() },
                 onOpenSettings: openSettings
             )
         )
@@ -128,8 +124,6 @@ struct LivmoRootView: View {
 
 private struct RootToolbarModifier: ViewModifier {
     let isRegularWidth: Bool
-    let showClearDone: Bool
-    let onClearDone: () -> Void
     let onOpenSettings: () -> Void
 
     private var brandBadge: some View {
@@ -137,8 +131,6 @@ private struct RootToolbarModifier: ViewModifier {
             if !isRegularWidth {
                 Image(systemName: "photo.circle.fill")
                     .foregroundStyle(Color.livmoAccent)
-            }
-            if !isRegularWidth {
                 Text(L10n.appName)
                     .font(.headline)
             }
@@ -146,15 +138,10 @@ private struct RootToolbarModifier: ViewModifier {
     }
 
     private var trailingContent: some View {
-        HStack(spacing: 8) {
-            if showClearDone {
-                Button(L10n.clearDone, action: onClearDone)
-            }
-            Button(action: onOpenSettings) {
-                Image(systemName: "gearshape")
-            }
-            .accessibilityLabel(L10n.settingsTitle)
+        Button(action: onOpenSettings) {
+            Image(systemName: "gearshape")
         }
+        .accessibilityLabel(L10n.settingsTitle)
     }
 
     func body(content: Content) -> some View {
@@ -189,101 +176,202 @@ private struct RootToolbarModifier: ViewModifier {
     }
 }
 
-struct ActiveSettingsStrip: View {
+struct StatusBannerBar: View {
     @EnvironmentObject private var store: LivmoStore
-    let onTap: () -> Void
 
     var body: some View {
-        VStack(spacing: 8) {
-            VStack(alignment: .leading, spacing: 8) {
-                HStack(spacing: 8) {
-                    Button {
-                        store.compatMode.toggle()
-                    } label: {
-                        Text(store.compatMode ? L10n.activeModeCompat : L10n.activeModeLossless)
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(store.compatMode ? .white : .primary)
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 5)
-                            .background(
-                                store.compatMode ? Color.livmoAccent : Color(.tertiarySystemFill),
-                                in: Capsule()
-                            )
-                    }
-                    .buttonStyle(.plain)
-
-                    Button {
-                        store.autoSaveToGallery.toggle()
-                    } label: {
-                        Text(store.autoSaveToGallery ? L10n.activeSaveOn : L10n.activeSaveOff)
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(store.autoSaveToGallery ? Color.livmoAccent : .secondary)
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 5)
-                            .background(
-                                store.autoSaveToGallery ? Color.livmoAccent.opacity(0.16) : Color(.tertiarySystemFill),
-                                in: Capsule()
-                            )
-                    }
-                    .buttonStyle(.plain)
-
-                    Spacer()
-
-                    Button(action: onTap) {
-                        Image(systemName: "slider.horizontal.3")
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(Color.livmoAccent)
-                            .padding(6)
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel(L10n.settingsTitle)
+        if let banner = store.statusBanner {
+            let isErr = store.statusBannerIsError
+            HStack(spacing: 8) {
+                Image(systemName: isErr ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
+                    .foregroundStyle(isErr ? Color.orange : Color.livmoAccent)
+                Text(banner)
+                    .font(.footnote.weight(.medium))
+                    .foregroundStyle(.primary)
+                    .lineLimit(2)
+                Spacer(minLength: 4)
+                Button {
+                    store.dismissStatusBanner()
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.caption.weight(.bold))
+                        .foregroundStyle(.secondary)
+                        .padding(4)
                 }
-
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 6) {
-                        targetChip(.auto, label: L10n.targetFormatAuto)
-                        targetChip(.livePhoto, label: L10n.targetFormatLive)
-                        targetChip(.motionPhoto, label: L10n.targetFormatMotion)
-                        targetChip(.huaweiLive, label: L10n.targetFormatHuawei)
-                        targetChip(.vivoLive, label: L10n.targetFormatVivo)
-                    }
-                }
+                .buttonStyle(.plain)
             }
             .padding(.horizontal, 12)
-            .padding(.vertical, 10)
-            .livmoGlassSurface(cornerRadius: 14, interactive: true)
-
-            if let banner = store.statusBanner {
-                HStack {
-                    Image(systemName: "checkmark.circle.fill")
-                        .foregroundStyle(Color.livmoAccent)
-                    Text(banner)
-                        .font(.footnote.weight(.medium))
-                    Spacer()
-                }
-                .padding(.horizontal, 14)
-                .padding(.vertical, 9)
-                .background(Color.livmoAccent.opacity(0.12), in: RoundedRectangle(cornerRadius: 12))
-            }
+            .padding(.vertical, 8)
+            .background(
+                (isErr ? Color.orange : Color.livmoAccent).opacity(0.14),
+                in: RoundedRectangle(cornerRadius: 12)
+            )
         }
     }
+}
 
-    private func targetChip(_ fmt: TargetFormat, label: String) -> some View {
-        let selected = store.targetFormat == fmt
-        return Button {
-            store.targetFormat = fmt
-        } label: {
-            Text(label)
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(selected ? .white : .secondary)
-                .padding(.horizontal, 10)
-                .padding(.vertical, 5)
-                .background(
-                    selected ? Color.livmoAccent : Color(.tertiarySystemFill),
-                    in: Capsule()
-                )
+struct LivmoConversionDock: View {
+    @EnvironmentObject private var store: LivmoStore
+    let convertibleCount: Int
+    let targetItems: [MediaTaskItem]
+    let shareableURLs: [URL]
+    let showIdleHint: Bool
+    let onConvert: () -> Void
+    let onCancel: () -> Void
+
+    @State private var showLegacyShareAll = false
+
+    private var resolvedTargetLabel: String {
+        store.resolvedConvertLabel(for: targetItems)
+    }
+
+    var body: some View {
+        VStack(spacing: 10) {
+            // Output Configuration Row: explicit dropdown menu so it can NEVER be mistaken for a filter bar
+            HStack(spacing: 8) {
+                Menu {
+                    ForEach(TargetFormat.allCases) { fmt in
+                        Button {
+                            store.targetFormat = fmt
+                        } label: {
+                            if store.targetFormat == fmt {
+                                Label(fmt.shortLabel, systemImage: "checkmark")
+                            } else {
+                                Text(fmt.shortLabel)
+                            }
+                        }
+                    }
+                } label: {
+                    HStack(spacing: 5) {
+                        Text(L10n.outputLabel)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        Text(store.targetFormat.shortLabel)
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(Color.livmoAccent)
+                            .lineLimit(1)
+                        Image(systemName: "chevron.up.chevron.down")
+                            .font(.system(size: 10, weight: .bold))
+                            .foregroundStyle(Color.livmoAccent)
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6)
+                    .background(Color.livmoAccent.opacity(0.14), in: Capsule())
+                }
+
+                Spacer(minLength: 2)
+
+                Button {
+                    store.compatMode.toggle()
+                } label: {
+                    Text(store.compatMode ? L10n.activeModeCompat : L10n.activeModeLossless)
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(store.compatMode ? Color.livmoAccent : .secondary)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 5)
+                        .background(
+                            store.compatMode ? Color.livmoAccent.opacity(0.14) : Color(.tertiarySystemFill),
+                            in: Capsule()
+                        )
+                }
+                .buttonStyle(.plain)
+
+                Button {
+                    store.autoSaveToGallery.toggle()
+                } label: {
+                    Text(store.autoSaveToGallery ? L10n.activeSaveOn : L10n.activeSaveOff)
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(store.autoSaveToGallery ? Color.livmoAccent : .secondary)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 5)
+                        .background(
+                            store.autoSaveToGallery ? Color.livmoAccent.opacity(0.14) : Color(.tertiarySystemFill),
+                            in: Capsule()
+                        )
+                }
+                .buttonStyle(.plain)
+            }
+
+            if store.isProcessing {
+                VStack(spacing: 8) {
+                    ProgressView(value: Double(store.convertDone), total: Double(max(store.convertTotal, 1)))
+                        .tint(Color.livmoAccent)
+                    HStack(spacing: 10) {
+                        Text("\(L10n.convertNow) \(store.convertDone) / \(max(store.convertTotal, 1))")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        Button(role: .cancel, action: onCancel) {
+                            Label(L10n.cancel, systemImage: "xmark.circle")
+                                .font(.subheadline.weight(.medium))
+                                .padding(.vertical, 5)
+                                .padding(.horizontal, 10)
+                        }
+                        .livmoGlassButtonStyle()
+                    }
+                }
+            } else if convertibleCount > 0 || !shareableURLs.isEmpty {
+                HStack(spacing: 10) {
+                    if convertibleCount > 0 {
+                        Button(action: onConvert) {
+                            HStack(spacing: 6) {
+                                Image(systemName: "arrow.triangle.2.circlepath")
+                                    .font(.subheadline.weight(.bold))
+                                Text(L10n.convertButtonTitle(targetLabel: resolvedTargetLabel, count: convertibleCount))
+                                    .font(.subheadline.weight(.semibold))
+                                    .lineLimit(1)
+                            }
+                            .foregroundStyle(.white)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 8)
+                        }
+                        .livmoGlassButtonStyle(prominent: true)
+                    }
+
+                    if !shareableURLs.isEmpty {
+                        shareAllButton
+                    }
+                }
+            } else if showIdleHint {
+                Text(L10n.selectHintForConvert)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .center)
+                    .padding(.bottom, 2)
+            }
         }
-        .buttonStyle(.plain)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 10)
+        .livmoGlassSurface(cornerRadius: 16, interactive: true)
+    }
+
+    @ViewBuilder
+    private var shareAllButton: some View {
+        let title = "\(L10n.shareAllOutputs) (\(shareableURLs.count))"
+        if #available(iOS 16.0, *) {
+            ShareLink(items: shareableURLs) {
+                Label(title, systemImage: "square.and.arrow.up")
+                    .font(.subheadline.weight(.semibold))
+                    .frame(maxWidth: convertibleCount == 0 ? .infinity : nil)
+                    .padding(.vertical, 8)
+                    .padding(.horizontal, 12)
+            }
+            .livmoGlassButtonStyle()
+        } else {
+            Button {
+                showLegacyShareAll = true
+            } label: {
+                Label(title, systemImage: "square.and.arrow.up")
+                    .font(.subheadline.weight(.semibold))
+                    .frame(maxWidth: convertibleCount == 0 ? .infinity : nil)
+                    .padding(.vertical, 8)
+                    .padding(.horizontal, 12)
+            }
+            .livmoGlassButtonStyle()
+            .sheet(isPresented: $showLegacyShareAll) {
+                LegacyShareSheet(items: shareableURLs)
+            }
+        }
     }
 }
 
@@ -316,8 +404,10 @@ struct InspectorPaneView: View {
 
                     Divider()
 
-                    MetaRowView(label: L10n.s("文件大小", "File Size"), value: formatByteCount(item.fileSize))
-                    if let videoLen = item.videoLength {
+                    if item.fileSize > 0 {
+                        MetaRowView(label: L10n.s("文件大小", "File Size"), value: formatByteCount(item.fileSize))
+                    }
+                    if let videoLen = item.videoLength, videoLen > 0 {
                         MetaRowView(label: L10n.s("内嵌视频大小", "Embedded Video"), value: formatByteCount(videoLen))
                     }
                     if let pts = item.presentationTimestampUs {
@@ -327,7 +417,11 @@ struct InspectorPaneView: View {
                         MetaRowView(label: L10n.s("配对视频", "Paired Video"), value: paired.lastPathComponent)
                     }
                     if let msg = item.message {
-                        MetaRowView(label: L10n.s("状态说明", "Status"), value: msg)
+                        MetaRowView(
+                            label: L10n.s("状态说明", "Status"),
+                            value: msg,
+                            isError: item.status == .failed
+                        )
                     }
 
                     if item.status == .failed, let onRetry {
@@ -406,7 +500,7 @@ struct InspectorSheetView: View {
     var body: some View {
         LivmoNavigationContainer {
             InspectorPaneView(item: item, onRetry: onRetry)
-                .navigationTitle(L10n.s("文件详情", "Details"))
+                .navigationTitle(L10n.s("预览与详情", "Preview & Details"))
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
                     ToolbarItem(placement: .navigationBarTrailing) {
@@ -444,82 +538,6 @@ struct LegacyShareSheet: UIViewControllerRepresentable {
     func updateUIViewController(_ uiViewController: UIActivityViewController, context: Context) {}
 }
 
-struct LivmoBatchActionBar: View {
-    let convertibleCount: Int
-    let isProcessing: Bool
-    let convertDone: Int
-    let convertTotal: Int
-    let shareableURLs: [URL]
-    let onConvert: () -> Void
-    let onCancel: () -> Void
-
-    @State private var showLegacyShareAll = false
-
-    var body: some View {
-        if isProcessing {
-            VStack(spacing: 8) {
-                ProgressView(value: Double(convertDone), total: Double(max(convertTotal, 1)))
-                    .tint(Color.livmoAccent)
-                HStack(spacing: 10) {
-                    Text("\(L10n.convertNow) \(convertDone) / \(max(convertTotal, 1))")
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(.secondary)
-                    Spacer()
-                    Button(role: .cancel, action: onCancel) {
-                        Label(L10n.cancel, systemImage: "xmark.circle")
-                            .font(.subheadline.weight(.medium))
-                            .padding(.vertical, 6)
-                            .padding(.horizontal, 12)
-                    }
-                    .livmoGlassButtonStyle()
-                }
-            }
-            .padding(12)
-            .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16))
-        } else {
-            HStack(spacing: 10) {
-                if convertibleCount > 0 {
-                    Button(action: onConvert) {
-                        HStack(spacing: 8) {
-                            Image(systemName: "play.fill")
-                            Text("\(L10n.convertNow) (\(convertibleCount))")
-                                .font(.body.weight(.semibold))
-                        }
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 10)
-                    }
-                    .livmoGlassButtonStyle(prominent: true)
-                }
-
-                if !shareableURLs.isEmpty {
-                    if #available(iOS 16.0, *) {
-                        ShareLink(items: shareableURLs) {
-                            Label(L10n.shareAllOutputs, systemImage: "square.and.arrow.up")
-                                .font(.body.weight(.semibold))
-                                .padding(.vertical, 10)
-                                .padding(.horizontal, 14)
-                        }
-                        .livmoGlassButtonStyle()
-                    } else {
-                        Button {
-                            showLegacyShareAll = true
-                        } label: {
-                            Label(L10n.shareAllOutputs, systemImage: "square.and.arrow.up")
-                                .font(.body.weight(.semibold))
-                                .padding(.vertical, 10)
-                                .padding(.horizontal, 14)
-                        }
-                        .livmoGlassButtonStyle()
-                        .sheet(isPresented: $showLegacyShareAll) {
-                            LegacyShareSheet(items: shareableURLs)
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
 private final class LoopingPlayerContainerView: UIView {
     override class var layerClass: AnyClass { AVPlayerLayer.self }
 
@@ -529,7 +547,7 @@ private final class LoopingPlayerContainerView: UIView {
 }
 
 private struct LoopingVideoSurface: UIViewRepresentable {
-    let player: AVQueuePlayer
+    let player: AVPlayer
 
     func makeUIView(context: Context) -> LoopingPlayerContainerView {
         let view = LoopingPlayerContainerView()
@@ -550,8 +568,8 @@ private struct LoopingVideoSurface: UIViewRepresentable {
 struct DynamicPreviewPlayerCard: View {
     let item: MediaTaskItem
 
-    @State private var player: AVQueuePlayer?
-    @State private var looper: AVPlayerLooper?
+    @State private var player: AVPlayer?
+    @State private var endObserver: NSObjectProtocol?
     @State private var tempPreviewDir: URL?
     @State private var isLoading = false
     @State private var errorMessage: String?
@@ -560,7 +578,7 @@ struct DynamicPreviewPlayerCard: View {
         VStack(alignment: .leading, spacing: 8) {
             if let player {
                 LoopingVideoSurface(player: player)
-                    .frame(height: 220)
+                    .frame(height: 240)
                     .background(Color.black)
                     .clipShape(RoundedRectangle(cornerRadius: 16))
                     .allowsHitTesting(false)
@@ -616,8 +634,10 @@ struct DynamicPreviewPlayerCard: View {
 
     private func cleanupPlayer() {
         player?.pause()
-        looper?.disableLooping()
-        looper = nil
+        if let obs = endObserver {
+            NotificationCenter.default.removeObserver(obs)
+            endObserver = nil
+        }
         player = nil
         errorMessage = nil
         if let dir = tempPreviewDir {
@@ -633,21 +653,39 @@ struct DynamicPreviewPlayerCard: View {
         let targetItem = item
 
         Task {
+            let dir = FileManager.default.temporaryDirectory
+                .appendingPathComponent("livmo_preview_\(UUID().uuidString)", isDirectory: true)
             do {
-                let dir = FileManager.default.temporaryDirectory
-                    .appendingPathComponent("livmo_preview_\(UUID().uuidString)", isDirectory: true)
                 let playableURL = try await Self.resolvePlayableVideoURL(for: targetItem, workingDir: dir)
+                let asset = AVURLAsset(url: playableURL)
+                let playable = (try? await asset.load(.isPlayable)) ?? true
+                if !playable {
+                    throw NSError(
+                        domain: "LivmoPreview",
+                        code: 4,
+                        userInfo: [NSLocalizedDescriptionKey: L10n.s("当前设备解码器不支持该内嵌视频流", "Embedded video codec is not playable on this device")]
+                    )
+                }
+
                 await MainActor.run {
                     tempPreviewDir = dir
-                    let templateItem = AVPlayerItem(url: playableURL)
-                    let queuePlayer = AVQueuePlayer()
-                    let playerLooper = AVPlayerLooper(player: queuePlayer, templateItem: templateItem)
-                    player = queuePlayer
-                    looper = playerLooper
+                    let playerItem = AVPlayerItem(asset: asset)
+                    let avPlayer = AVPlayer(playerItem: playerItem)
+                    avPlayer.actionAtItemEnd = .none
+                    endObserver = NotificationCenter.default.addObserver(
+                        forName: .AVPlayerItemDidPlayToEndTime,
+                        object: playerItem,
+                        queue: .main
+                    ) { _ in
+                        avPlayer.seek(to: .zero)
+                        avPlayer.play()
+                    }
+                    player = avPlayer
                     isLoading = false
-                    queuePlayer.play()
+                    avPlayer.play()
                 }
             } catch {
+                try? FileManager.default.removeItem(at: dir)
                 await MainActor.run {
                     isLoading = false
                     errorMessage = error.localizedDescription
@@ -676,35 +714,16 @@ struct DynamicPreviewPlayerCard: View {
             if let exportedPaired {
                 return exportedPaired
             }
-            if let videoLen = item.videoLength, videoLen > 0 {
-                let dest = workingDir.appendingPathComponent("preview.mp4")
-                let videoOff = item.videoOffset
-                return try await Task.detached(priority: .userInitiated) {
-                    try extractEmbeddedVideo(
-                        from: exportedPrimary,
-                        videoOffset: videoOff,
-                        videoLength: videoLen,
-                        into: dest
-                    )
-                }.value
-            }
-            throw NSError(
-                domain: "LivmoPreview",
-                code: 2,
-                userInfo: [NSLocalizedDescriptionKey: L10n.s("无法提取预览视频流", "Unable to extract preview video stream")]
-            )
+            let dest = workingDir.appendingPathComponent("preview.mp4")
+            return try await Task.detached(priority: .userInitiated) {
+                try extractNormalizedPreviewVideo(from: exportedPrimary, into: dest)
+            }.value
         }
 
-        if let videoLen = item.videoLength, videoLen > 0, let primary = item.inputURL {
+        if let primary = item.inputURL, FileManager.default.fileExists(atPath: primary.path) {
             let dest = workingDir.appendingPathComponent("preview.mp4")
-            let videoOff = item.videoOffset
             return try await Task.detached(priority: .userInitiated) {
-                try extractEmbeddedVideo(
-                    from: primary,
-                    videoOffset: videoOff,
-                    videoLength: videoLen,
-                    into: dest
-                )
+                try extractNormalizedPreviewVideo(from: primary, into: dest)
             }.value
         }
 
@@ -715,46 +734,16 @@ struct DynamicPreviewPlayerCard: View {
         )
     }
 
-    nonisolated private static func extractEmbeddedVideo(
+    nonisolated private static func extractNormalizedPreviewVideo(
         from sourceURL: URL,
-        videoOffset: UInt64?,
-        videoLength: UInt64,
         into destURL: URL
     ) throws -> URL {
-        let attrs = try FileManager.default.attributesOfItem(atPath: sourceURL.path)
-        guard let totalSize = (attrs[.size] as? NSNumber)?.uint64Value,
-              videoLength > 0, totalSize > videoLength
-        else {
-            throw NSError(domain: "LivmoPreview", code: 1, userInfo: [NSLocalizedDescriptionKey: "Invalid embedded video offset"])
-        }
-
-        var resolvedOffset = videoOffset
         #if canImport(LivmoFFI)
-        if resolvedOffset == nil {
-            resolvedOffset = try? inspectFile(path: sourceURL.path).videoOffset
-        }
-        #endif
-        let offset = resolvedOffset ?? (totalSize - videoLength)
-        guard offset + videoLength <= totalSize else {
-            throw NSError(domain: "LivmoPreview", code: 1, userInfo: [NSLocalizedDescriptionKey: "Invalid embedded video offset"])
-        }
-
-        let handle = try FileHandle(forReadingFrom: sourceURL)
-        defer { try? handle.close() }
-        try handle.seek(toOffset: offset)
-        FileManager.default.createFile(atPath: destURL.path, contents: nil)
-        let outHandle = try FileHandle(forWritingTo: destURL)
-        defer { try? outHandle.close() }
-        let chunkSize: UInt64 = 262_144
-        var remaining = videoLength
-        while remaining > 0 {
-            let toRead = Int(min(chunkSize, remaining))
-            let chunk = handle.readData(ofLength: toRead)
-            if chunk.isEmpty { break }
-            outHandle.write(chunk)
-            remaining -= UInt64(chunk.count)
-        }
+        _ = try extractMotionVideo(inputPath: sourceURL.path, outputPath: destURL.path)
         return destURL
+        #else
+        throw NSError(domain: "LivmoPreview", code: 1, userInfo: [NSLocalizedDescriptionKey: "LivmoFFI unavailable"])
+        #endif
     }
 }
 
@@ -773,6 +762,8 @@ private struct TagBadge: View {
 private struct MetaRowView: View {
     let label: String
     let value: String
+    var isError: Bool = false
+
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
             Text(label)
@@ -780,6 +771,7 @@ private struct MetaRowView: View {
                 .foregroundStyle(.secondary)
             Text(value)
                 .font(.subheadline.weight(.medium))
+                .foregroundStyle(isError ? Color.red : Color.primary)
         }
     }
 }

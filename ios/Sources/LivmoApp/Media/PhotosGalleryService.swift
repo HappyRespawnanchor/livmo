@@ -16,6 +16,7 @@ struct ScannedGalleryAsset: Identifiable, Hashable {
     let motionVersion: String?
     let fileSize: UInt64
     let assetId: String?
+    let videoOffset: UInt64?
     let videoLength: UInt64?
     let presentationTimestampUs: Int64?
 }
@@ -29,13 +30,15 @@ struct CachedGalleryEntry: Codable {
     let imageFormat: String?
     var motionVersion: String? = nil
     let assetId: String?
+    var videoOffset: UInt64? = nil
     let videoLength: UInt64?
     let presentationTimestampUs: Int64?
     let fileSize: UInt64
 }
 
 struct GalleryIndexFile: Codable {
-    var version: Int = 1
+    static let currentVersion = 2
+    var version: Int = currentVersion
     var entries: [String: CachedGalleryEntry] = [:]
 }
 
@@ -47,7 +50,12 @@ final class GalleryIndexStore: @unchecked Sendable {
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
             ?? FileManager.default.temporaryDirectory
         try? FileManager.default.createDirectory(at: base, withIntermediateDirectories: true)
-        return base.appendingPathComponent("gallery_index_v1.json")
+        // Clean up legacy v1 cache file if present
+        let legacyURL = base.appendingPathComponent("gallery_index_v1.json")
+        if FileManager.default.fileExists(atPath: legacyURL.path) {
+            try? FileManager.default.removeItem(at: legacyURL)
+        }
+        return base.appendingPathComponent("gallery_index_v2.json")
     }()
 
     var cacheFileSizeBytes: Int64 {
@@ -62,7 +70,7 @@ final class GalleryIndexStore: @unchecked Sendable {
         defer { lock.unlock() }
         guard let data = try? Data(contentsOf: fileURL),
               let decoded = try? JSONDecoder().decode(GalleryIndexFile.self, from: data),
-              decoded.version == 1
+              decoded.version == GalleryIndexFile.currentVersion
         else {
             return GalleryIndexFile()
         }
@@ -85,25 +93,101 @@ final class GalleryIndexStore: @unchecked Sendable {
 
 enum PhotosGalleryService {
 
-    static func saveLivePhotoToLibrary(imageURL: URL, videoURL: URL) async throws {
+    static func saveLivePhotoToLibrary(
+        imageURL: URL,
+        videoURL: URL,
+        assetId: String? = nil,
+        stillImageTimeUs: Int64 = 0
+    ) async throws {
+        let resolvedAssetId: String = {
+            if let assetId, !assetId.isEmpty { return assetId }
+            #if canImport(LivmoFFI)
+            if let inspected = try? inspectFile(path: imageURL.path).assetId, !inspected.isEmpty {
+                return inspected
+            }
+            #endif
+            return UUID().uuidString.uppercased()
+        }()
+
+        let stageDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("livmo_save_\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: stageDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: stageDir) }
+
+        let stem = "IMG_\(String(UUID().uuidString.replacingOccurrences(of: "-", with: "").prefix(8)))"
+
+        // 1) Fast lossless / ImageIO-verified attempt
+        do {
+            let stagedPhoto = try await Task.detached(priority: .userInitiated) {
+                try AppleMediaTranscoder.ensureLivePhotoStillImage(
+                    sourceURL: imageURL,
+                    workingDir: stageDir,
+                    stem: stem,
+                    assetId: resolvedAssetId,
+                    preferHeic: false
+                )
+            }.value
+            let stagedVideo = stageDir.appendingPathComponent("\(stem).MOV")
+            try? FileManager.default.removeItem(at: stagedVideo)
+            try FileManager.default.copyItem(at: videoURL, to: stagedVideo)
+            try await performLivePhotoCreation(photoURL: stagedPhoto, videoURL: stagedVideo)
+            return
+        } catch {
+            // 2) Fallback for strict iOS 15–18 PhotoKit validation (error 3302):
+            //    re-emit image as HEIC with `{MakerApple}[17]` + bit-exact native `AVAssetWriter(.mov)`.
+            let fallbackStem = "\(stem)_H"
+            let fallbackPhoto = try await Task.detached(priority: .userInitiated) {
+                try AppleMediaTranscoder.ensureLivePhotoStillImage(
+                    sourceURL: imageURL,
+                    workingDir: stageDir,
+                    stem: fallbackStem,
+                    assetId: resolvedAssetId,
+                    preferHeic: true
+                )
+            }.value
+            let fallbackVideo = stageDir.appendingPathComponent("\(fallbackStem).MOV")
+            try await Task.detached(priority: .userInitiated) {
+                try AppleMediaTranscoder.remuxLivePhotoMovNatively(
+                    inputURL: videoURL,
+                    outputURL: fallbackVideo,
+                    assetId: resolvedAssetId,
+                    stillImageTimeUs: stillImageTimeUs
+                )
+            }.value
+            try await performLivePhotoCreation(photoURL: fallbackPhoto, videoURL: fallbackVideo)
+        }
+    }
+
+    private static func performLivePhotoCreation(photoURL: URL, videoURL: URL) async throws {
         try await PHPhotoLibrary.shared().performChanges {
             let request = PHAssetCreationRequest.forAsset()
             let photoOptions = PHAssetResourceCreationOptions()
-            photoOptions.shouldMoveFile = false
-            request.addResource(with: .photo, fileURL: imageURL, options: photoOptions)
+            photoOptions.originalFilename = photoURL.lastPathComponent
+            photoOptions.shouldMoveFile = true
+            request.addResource(with: .photo, fileURL: photoURL, options: photoOptions)
 
             let videoOptions = PHAssetResourceCreationOptions()
-            videoOptions.shouldMoveFile = false
+            videoOptions.originalFilename = videoURL.lastPathComponent
+            videoOptions.shouldMoveFile = true
             request.addResource(with: .pairedVideo, fileURL: videoURL, options: videoOptions)
         }
     }
 
     static func saveMotionPhotoToLibrary(imageURL: URL) async throws {
+        let stageDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("livmo_save_m_\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: stageDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: stageDir) }
+
+        let stagedURL = stageDir.appendingPathComponent(imageURL.lastPathComponent)
+        try FileManager.default.copyItem(at: imageURL, to: stagedURL)
+
         try await PHPhotoLibrary.shared().performChanges {
             let request = PHAssetCreationRequest.forAsset()
             let options = PHAssetResourceCreationOptions()
-            options.shouldMoveFile = false
-            request.addResource(with: .photo, fileURL: imageURL, options: options)
+            options.originalFilename = stagedURL.lastPathComponent
+            options.shouldMoveFile = true
+            request.addResource(with: .photo, fileURL: stagedURL, options: options)
         }
     }
 
@@ -113,32 +197,36 @@ enum PhotosGalleryService {
             throw NSError(
                 domain: "LivmoPhotos",
                 code: 404,
-                userInfo: [NSLocalizedDescriptionKey: "Photo asset not found in library"]
+                userInfo: [NSLocalizedDescriptionKey: L10n.s("未在系统相册中找到该照片", "Photo asset not found in library")]
             )
         }
 
         let resources = PHAssetResource.assetResources(for: asset)
-        return try await exportResources(resources, workingDir: workingDir)
+        return try await exportResources(resources, workingDir: workingDir, allowNetwork: true)
     }
 
     static func exportLivePhotoFiles(_ livePhoto: PHLivePhoto, workingDir: URL) async throws -> (URL, URL?) {
         let resources = PHAssetResource.assetResources(for: livePhoto)
-        return try await exportResources(resources, workingDir: workingDir)
+        return try await exportResources(resources, workingDir: workingDir, allowNetwork: true)
     }
 
-    private static func exportResources(_ resources: [PHAssetResource], workingDir: URL) async throws -> (URL, URL?) {
+    private static func exportResources(
+        _ resources: [PHAssetResource],
+        workingDir: URL,
+        allowNetwork: Bool
+    ) async throws -> (URL, URL?) {
         guard let photoResource = preferredPhotoResource(from: resources) else {
             throw NSError(
                 domain: "LivmoPhotos",
                 code: 404,
-                userInfo: [NSLocalizedDescriptionKey: "No image resource on asset"]
+                userInfo: [NSLocalizedDescriptionKey: L10n.s("未能读取照片原始资源", "No image resource on asset")]
             )
         }
 
         let rawPhotoName = sanitizeFilename(photoResource.originalFilename, fallback: "photo.jpg")
         let photoURL = uniqueURL(in: workingDir, filename: rawPhotoName)
         try? FileManager.default.removeItem(at: photoURL)
-        try await writeAssetResource(photoResource, to: photoURL)
+        try await writeAssetResource(photoResource, to: photoURL, allowNetwork: allowNetwork)
 
         var videoURL: URL?
         if let videoResource = resources.first(where: { $0.type == .fullSizePairedVideo })
@@ -149,7 +237,7 @@ enum PhotosGalleryService {
             let vidName = "\(stem).\(ext.isEmpty ? "mov" : ext)"
             let dest = workingDir.appendingPathComponent(vidName)
             try? FileManager.default.removeItem(at: dest)
-            try await writeAssetResource(videoResource, to: dest)
+            try await writeAssetResource(videoResource, to: dest, allowNetwork: allowNetwork)
             videoURL = dest
         }
 
@@ -208,6 +296,7 @@ enum PhotosGalleryService {
                     kindName: "live",
                     imageFormat: fmt,
                     assetId: nil,
+                    videoOffset: nil,
                     videoLength: nil,
                     presentationTimestampUs: nil,
                     fileSize: 0
@@ -226,6 +315,7 @@ enum PhotosGalleryService {
                     kindName: "still",
                     imageFormat: nil,
                     assetId: nil,
+                    videoOffset: nil,
                     videoLength: nil,
                     presentationTimestampUs: nil,
                     fileSize: 0
@@ -247,6 +337,7 @@ enum PhotosGalleryService {
                         kindName: "still",
                         imageFormat: nil,
                         assetId: nil,
+                        videoOffset: nil,
                         videoLength: nil,
                         presentationTimestampUs: nil,
                         fileSize: 0
@@ -277,8 +368,11 @@ enum PhotosGalleryService {
         var inspectedNew = 0
         var dynamicCount = instantCount
         var checkpointCounter = 0
+        var lastProgressEmit = CFAbsoluteTimeGetCurrent()
+        var lastPartialEmit = lastProgressEmit
+        var pendingPartialUpdate = false
 
-        let chunkSize = 32
+        let chunkSize = 24
         for start in stride(from: 0, to: totalNew, by: chunkSize) {
             try Task.checkCancellation()
             let end = min(start + chunkSize, totalNew)
@@ -297,23 +391,30 @@ enum PhotosGalleryService {
                 return out
             }
 
-            var foundNewDynamic = false
             for entry in batchResults {
                 index.entries[entry.localIdentifier] = entry
                 if entry.kindName == "motion" {
                     dynamicCount += 1
-                    foundNewDynamic = true
+                    pendingPartialUpdate = true
                 }
             }
 
             inspectedNew += chunk.count
             checkpointCounter += chunk.count
-            onProgress(inspectedNew, totalNew, dynamicCount)
 
-            if foundNewDynamic || start == 0 {
+            let now = CFAbsoluteTimeGetCurrent()
+            if now - lastProgressEmit >= 0.25 || inspectedNew == totalNew {
+                lastProgressEmit = now
+                onProgress(inspectedNew, totalNew, dynamicCount)
+            }
+
+            if pendingPartialUpdate && (now - lastPartialEmit >= 0.45 || inspectedNew == totalNew) {
+                lastPartialEmit = now
+                pendingPartialUpdate = false
                 onPartialResults(buildDynamicList(from: index))
             }
-            if checkpointCounter >= 200 {
+
+            if checkpointCounter >= 240 {
                 checkpointCounter = 0
                 GalleryIndexStore.shared.save(index)
             }
@@ -333,9 +434,9 @@ enum PhotosGalleryService {
 
         let lowerName = displayName.lowercased()
         let uti = photoRes.uniformTypeIdentifier.lowercased()
-        let isCandidateType = uti.contains("jpeg") || uti.contains("heic") || uti.contains("heif")
-            || lowerName.hasSuffix(".jpg") || lowerName.hasSuffix(".jpeg") || lowerName.hasSuffix(".heic") || lowerName.hasSuffix(".heif")
-        if !isCandidateType || (size > 0 && size < 16_384) {
+        let isHeic = uti.contains("heic") || uti.contains("heif") || lowerName.hasSuffix(".heic") || lowerName.hasSuffix(".heif")
+        let isJpeg = uti.contains("jpeg") || lowerName.hasSuffix(".jpg") || lowerName.hasSuffix(".jpeg")
+        if (!isHeic && !isJpeg) || (size > 0 && size < 16_384) {
             return CachedGalleryEntry(
                 localIdentifier: asset.localIdentifier,
                 modifiedTimestamp: modTs,
@@ -344,14 +445,15 @@ enum PhotosGalleryService {
                 kindName: "still",
                 imageFormat: nil,
                 assetId: nil,
+                videoOffset: nil,
                 videoLength: nil,
                 presentationTimestampUs: nil,
                 fileSize: size
             )
         }
 
-        // Fast streaming pre-screen (64 KB head + 256 B rolling tail in RAM, zero disk writes for plain still photos).
-        let mightBeMotion = await precheckMotionSignature(resource: photoRes)
+        // Fast streaming pre-screen (128 KB head + 256 B rolling tail in RAM, zero disk writes for plain still photos).
+        let mightBeMotion = await precheckMotionSignature(resource: photoRes, isHeic: isHeic)
         if !mightBeMotion {
             return CachedGalleryEntry(
                 localIdentifier: asset.localIdentifier,
@@ -361,6 +463,7 @@ enum PhotosGalleryService {
                 kindName: "still",
                 imageFormat: nil,
                 assetId: nil,
+                videoOffset: nil,
                 videoLength: nil,
                 presentationTimestampUs: nil,
                 fileSize: size
@@ -372,7 +475,7 @@ enum PhotosGalleryService {
         defer { try? FileManager.default.removeItem(at: tempFile) }
 
         do {
-            try await writeAssetResource(photoRes, to: tempFile)
+            try await writeAssetResource(photoRes, to: tempFile, allowNetwork: false)
             let report = try inspectFile(path: tempFile.path)
             let kindName = report.kind == .motionPhoto ? "motion" : "still"
             return CachedGalleryEntry(
@@ -384,6 +487,7 @@ enum PhotosGalleryService {
                 imageFormat: report.imageFormat,
                 motionVersion: report.motionVersion,
                 assetId: report.assetId,
+                videoOffset: report.videoOffset,
                 videoLength: report.videoLength,
                 presentationTimestampUs: report.presentationTimestampUs,
                 fileSize: report.fileSize
@@ -397,6 +501,7 @@ enum PhotosGalleryService {
                 kindName: "still",
                 imageFormat: nil,
                 assetId: nil,
+                videoOffset: nil,
                 videoLength: nil,
                 presentationTimestampUs: nil,
                 fileSize: size
@@ -435,8 +540,8 @@ enum PhotosGalleryService {
         return false
     }
 
-    private static func precheckMotionSignature(resource: PHAssetResource) async -> Bool {
-        let headLimit = 65_536
+    private static func precheckMotionSignature(resource: PHAssetResource, isHeic: Bool) async -> Bool {
+        let headLimit = 131_072
         let tailLimit = 256
         let options = PHAssetResourceRequestOptions()
         options.isNetworkAccessAllowed = false
@@ -492,8 +597,9 @@ enum PhotosGalleryService {
                     finish(true)
                     return
                 }
-                // Non-live Apple-shot photos never embed Android Motion Photo trailers; cancel early at 64 KB.
-                if headFull && containsAny(currentHead, markers: appleMakeMarkers) {
+                // Non-live Apple-shot HEIC photos never carry Android Motion Photo / Huawei `LIVE_` trailers.
+                // (Only apply to HEIC so Livmo-exported Huawei `.jpg` files converted from iPhone photos still reach the `LIVE_` tail check.)
+                if isHeic && headFull && containsAny(currentHead, markers: appleMakeMarkers) {
                     finish(false)
                 }
             } completionHandler: { error in
@@ -545,6 +651,7 @@ enum PhotosGalleryService {
                     motionVersion: entry.motionVersion,
                     fileSize: entry.fileSize,
                     assetId: entry.assetId,
+                    videoOffset: entry.videoOffset,
                     videoLength: entry.videoLength,
                     presentationTimestampUs: entry.presentationTimestampUs
                 )
@@ -557,11 +664,24 @@ enum PhotosGalleryService {
             ?? resources.first(where: { $0.type == .alternatePhoto })
     }
 
-    private static func writeAssetResource(_ resource: PHAssetResource, to url: URL) async throws {
+    private static func writeAssetResource(
+        _ resource: PHAssetResource,
+        to url: URL,
+        allowNetwork: Bool
+    ) async throws {
         let options = PHAssetResourceRequestOptions()
-        options.isNetworkAccessAllowed = false
+        options.isNetworkAccessAllowed = allowNetwork
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+            let lock = NSLock()
+            var resumed = false
             PHAssetResourceManager.default().writeData(for: resource, toFile: url, options: options) { error in
+                lock.lock()
+                if resumed {
+                    lock.unlock()
+                    return
+                }
+                resumed = true
+                lock.unlock()
                 if let error {
                     continuation.resume(throwing: error)
                 } else {

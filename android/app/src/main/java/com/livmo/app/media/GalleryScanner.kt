@@ -62,7 +62,7 @@ object GalleryScanner {
     private const val PARALLEL_WORKERS = 6
     private const val PROGRESS_CHUNK_SIZE = 48
     private const val CHECKPOINT_INTERVAL = 300
-    private const val PRECHECK_HEAD_BYTES = 65_536
+    private const val PRECHECK_HEAD_BYTES = 131_072
     private const val PRECHECK_TAIL_BYTES = 256
 
     private val HEAD_SIGNATURES = listOf(
@@ -434,14 +434,14 @@ object GalleryScanner {
                         val head = ByteArray(headLen)
                         raf.readFully(head)
                         if (containsAnySignature(head, HEAD_SIGNATURES)) return@use true
-                        if (len > PRECHECK_HEAD_BYTES) {
-                            val tailLen = minOf(len, PRECHECK_TAIL_BYTES.toLong()).toInt()
-                            val tail = ByteArray(tailLen)
-                            raf.seek(len - tailLen)
-                            raf.readFully(tail)
-                            if (containsAnySignature(tail, TAIL_SIGNATURES)) return@use true
+                        if (len <= PRECHECK_HEAD_BYTES) {
+                            return@use containsAnySignature(head, TAIL_SIGNATURES)
                         }
-                        false
+                        val tailLen = minOf(len, PRECHECK_TAIL_BYTES.toLong()).toInt()
+                        val tail = ByteArray(tailLen)
+                        raf.seek(len - tailLen)
+                        raf.readFully(tail)
+                        containsAnySignature(tail, TAIL_SIGNATURES)
                     }
                 }.getOrDefault(true)
             }
@@ -458,17 +458,17 @@ object GalleryScanner {
                     }
                     val head = headBuf.array().copyOf(headBuf.position())
                     if (containsAnySignature(head, HEAD_SIGNATURES)) return@use true
-                    if (len > PRECHECK_HEAD_BYTES) {
-                        val tailLen = minOf(len, PRECHECK_TAIL_BYTES.toLong()).toInt()
-                        ch.position(len - tailLen)
-                        val tailBuf = ByteBuffer.allocate(tailLen)
-                        while (tailBuf.hasRemaining()) {
-                            if (ch.read(tailBuf) <= 0) break
-                        }
-                        val tail = tailBuf.array().copyOf(tailBuf.position())
-                        if (containsAnySignature(tail, TAIL_SIGNATURES)) return@use true
+                    if (len <= PRECHECK_HEAD_BYTES) {
+                        return@use containsAnySignature(head, TAIL_SIGNATURES)
                     }
-                    false
+                    val tailLen = minOf(len, PRECHECK_TAIL_BYTES.toLong()).toInt()
+                    ch.position(len - tailLen)
+                    val tailBuf = ByteBuffer.allocate(tailLen)
+                    while (tailBuf.hasRemaining()) {
+                        if (ch.read(tailBuf) <= 0) break
+                    }
+                    val tail = tailBuf.array().copyOf(tailBuf.position())
+                    containsAnySignature(tail, TAIL_SIGNATURES)
                 }
             } ?: true
         }.getOrDefault(true)

@@ -57,7 +57,12 @@ struct ConvertToLivePhotoIntent: AppIntent {
             let vidURL = URL(fileURLWithPath: res.videoPath)
 
             if saveToPhotos {
-                try await PhotosGalleryService.saveLivePhotoToLibrary(imageURL: imgURL, videoURL: vidURL)
+                try await PhotosGalleryService.saveLivePhotoToLibrary(
+                    imageURL: imgURL,
+                    videoURL: vidURL,
+                    assetId: res.assetId,
+                    stillImageTimeUs: report.presentationTimestampUs ?? 0
+                )
             }
 
             outputs.append(IntentFile(fileURL: imgURL, filename: imgURL.lastPathComponent, type: .jpeg))

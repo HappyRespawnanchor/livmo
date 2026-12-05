@@ -11,7 +11,10 @@ use crate::heic::{
 use crate::huawei::{build_huawei_live_trailer, parse_huawei_live_trailer};
 use crate::isobmff::iter_top_level_boxes_allowing_trailer;
 use crate::jpeg::{ParsedJpeg, extract_gainmap_jpeg, parse_jpeg};
-use crate::mov::{inspect_mov, mov_to_huawei_mp4, mov_to_motion_mp4, mp4_to_live_mov};
+use crate::mov::{
+    has_non_live_photo_audio, inspect_mov, mov_to_huawei_mp4, mov_to_motion_mp4, mp4_to_live_mov,
+    strip_audio_tracks,
+};
 use crate::types::{
     ConvertMode, ConvertOptions, ImageFormat, InspectReport, LivePhotoOutput, MediaKind,
     MediaTranscoder, MotionPhotoOutput, MotionPhotoVersion,
@@ -149,6 +152,58 @@ pub fn inspect_path(path: &Path) -> Result<InspectReport, LivmoError> {
     })
 }
 
+/// Extract and normalize the embedded MP4 video stream from any Motion Photo (`.jpg` or `.heic`)
+/// into a clean, standalone, universally playable `.mp4` file (normalizing `hev1` -> `hvc1`,
+/// stripping vendor trailers, metadata tracks, and 0-sample dummy tracks).
+pub fn extract_motion_video(input: &Path, output_mp4: &Path) -> Result<u64, LivmoError> {
+    let data = fs::read(input)?;
+    let raw_slice: &[u8] = if data.starts_with(&[0xFF, 0xD8]) {
+        let jpeg = parse_jpeg(&data)?;
+        let (v_start, v_len, _, _) = locate_motion_video(&data, &jpeg)
+            .ok_or_else(|| LivmoError::MissingVideo(input.to_path_buf()))?;
+        &data[v_start..v_start + v_len]
+    } else if is_heic(&data) {
+        let heic = inspect_heic(&data)?;
+        let (Some(v_off), Some(v_len)) = (heic.trailing_video_offset, heic.trailing_video_length)
+        else {
+            return Err(LivmoError::MissingVideo(input.to_path_buf()));
+        };
+        let start = v_off as usize;
+        let len = v_len as usize;
+        if start + len > data.len() {
+            return Err(LivmoError::MissingVideo(input.to_path_buf()));
+        }
+        &data[start..start + len]
+    } else {
+        return Err(LivmoError::MissingVideo(input.to_path_buf()));
+    };
+
+    let clean_mp4 = mov_to_motion_mp4(raw_slice)?;
+    if let Some(parent) = output_mp4.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    fs::write(output_mp4, &clean_mp4)?;
+    Ok(clean_mp4.len() as u64)
+}
+
+fn prepare_mp4_for_live_mov<'a>(
+    mp4_slice: &'a [u8],
+    mode: ConvertMode,
+    transcoder: Option<&dyn MediaTranscoder>,
+) -> std::borrow::Cow<'a, [u8]> {
+    if mode == ConvertMode::Compat && has_non_live_photo_audio(mp4_slice) {
+        if let Some(tc) = transcoder
+            && let Ok(transcoded) = tc.transcode_audio_to_aac(mp4_slice)
+        {
+            return std::borrow::Cow::Owned(transcoded);
+        }
+        if let Ok(video_only) = strip_audio_tracks(mp4_slice) {
+            return std::borrow::Cow::Owned(video_only);
+        }
+    }
+    std::borrow::Cow::Borrowed(mp4_slice)
+}
+
 /// Convert a Google Motion Photo (`.jpg` or `.heic`/`.heif`) into an Apple Live Photo pair.
 pub fn motion_to_live(
     input: &Path,
@@ -164,7 +219,7 @@ pub fn motion_to_live_with_transcoder(
     input: &Path,
     output_dir: &Path,
     opts: &ConvertOptions,
-    _transcoder: Option<&dyn MediaTranscoder>,
+    transcoder: Option<&dyn MediaTranscoder>,
 ) -> Result<LivePhotoOutput, LivmoError> {
     let data = fs::read(input)?;
     let asset_id = opts
@@ -190,7 +245,8 @@ pub fn motion_to_live_with_transcoder(
             .unwrap_or(0);
 
         let still_bytes = strip_motion_video_and_set_asset_id(&data, &asset_id)?;
-        let mov_bytes = mp4_to_live_mov(mp4_slice, &asset_id, pts_us)?;
+        let prepared_mp4 = prepare_mp4_for_live_mov(mp4_slice, opts.mode, transcoder);
+        let mov_bytes = mp4_to_live_mov(&prepared_mp4, &asset_id, pts_us)?;
 
         fs::create_dir_all(output_dir)?;
         let stem = input
@@ -244,7 +300,8 @@ pub fn motion_to_live_with_transcoder(
     }
 
     let still_bytes = jpeg.serialize(gainmap.as_deref().unwrap_or(&[]));
-    let mov_bytes = mp4_to_live_mov(mp4_slice, &asset_id, pts_us)?;
+    let prepared_mp4 = prepare_mp4_for_live_mov(mp4_slice, opts.mode, transcoder);
+    let mov_bytes = mp4_to_live_mov(&prepared_mp4, &asset_id, pts_us)?;
 
     fs::create_dir_all(output_dir)?;
     let stem = input

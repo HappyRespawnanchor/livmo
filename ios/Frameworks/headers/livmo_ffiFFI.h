@@ -305,6 +305,11 @@ RustBuffer uniffi_livmo_ffi_fn_func_core_version(RustCallStatus *_Nonnull out_st
     
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_LIVMO_FFI_FN_FUNC_EXTRACT_MOTION_VIDEO
+#define UNIFFI_FFIDEF_UNIFFI_LIVMO_FFI_FN_FUNC_EXTRACT_MOTION_VIDEO
+uint64_t uniffi_livmo_ffi_fn_func_extract_motion_video(RustBuffer input_path, RustBuffer output_path, RustCallStatus *_Nonnull out_status
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_LIVMO_FFI_FN_FUNC_FIND_LIVE_PHOTO_PAIR
 #define UNIFFI_FFIDEF_UNIFFI_LIVMO_FFI_FN_FUNC_FIND_LIVE_PHOTO_PAIR
 RustBuffer uniffi_livmo_ffi_fn_func_find_live_photo_pair(RustBuffer image_path, RustCallStatus *_Nonnull out_status
@@ -622,6 +627,12 @@ uint16_t uniffi_livmo_ffi_checksum_func_convert_to_vivo_live(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_LIVMO_FFI_CHECKSUM_FUNC_CORE_VERSION
 #define UNIFFI_FFIDEF_UNIFFI_LIVMO_FFI_CHECKSUM_FUNC_CORE_VERSION
 uint16_t uniffi_livmo_ffi_checksum_func_core_version(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_LIVMO_FFI_CHECKSUM_FUNC_EXTRACT_MOTION_VIDEO
+#define UNIFFI_FFIDEF_UNIFFI_LIVMO_FFI_CHECKSUM_FUNC_EXTRACT_MOTION_VIDEO
+uint16_t uniffi_livmo_ffi_checksum_func_extract_motion_video(void
     
 );
 #endif

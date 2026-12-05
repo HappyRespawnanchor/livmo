@@ -138,9 +138,16 @@ pub fn mp4_to_live_mov(
             b"mvhd" => new_moov_children.extend_from_slice(&updated_mvhd),
             b"meta" => {} // Replaced cleanly below.
             b"trak" => {
-                // Keep only audio/video tracks (drop Android `mett`/`meta` tracks).
-                if is_playable_av_trak(child.payload(&shifted_moov)) {
-                    new_moov_children.extend_from_slice(child.raw(&shifted_moov));
+                // Keep only non-empty, valid audio/video tracks (drop Android `mett`/`meta` and 0-sample dummy tracks).
+                let trak_payload = child.payload(&shifted_moov);
+                if is_playable_av_trak(trak_payload) {
+                    let normalized = normalize_trak_for_container(
+                        trak_payload,
+                        &new_mdat_payload,
+                        new_mdat_payload_start as u64,
+                        true,
+                    )?;
+                    new_moov_children.extend_from_slice(&normalized);
                 }
             }
             _ => new_moov_children.extend_from_slice(child.raw(&shifted_moov)),
@@ -219,7 +226,13 @@ fn remux_to_clean_mp4_inner(
             b"trak" => {
                 let trak_payload = child.payload(&shifted_moov);
                 if is_playable_av_trak(trak_payload) {
-                    filtered_moov_payload.extend_from_slice(child.raw(&shifted_moov));
+                    let normalized = normalize_trak_for_container(
+                        trak_payload,
+                        mdat_payload,
+                        new_mdat_payload_start as u64,
+                        false,
+                    )?;
+                    filtered_moov_payload.extend_from_slice(&normalized);
                 }
             }
             _ => filtered_moov_payload.extend_from_slice(child.raw(&shifted_moov)),
@@ -488,17 +501,88 @@ fn trak_handler_type(trak_payload: &[u8]) -> Option<[u8; 4]> {
     }
 }
 
-fn is_playable_av_trak(trak_payload: &[u8]) -> bool {
-    matches!(
-        trak_handler_type(trak_payload).as_ref(),
-        Some(b"vide") | Some(b"soun")
-    )
+/// Check whether an MP4/MOV buffer contains an audio track with a codec unsupported by Apple Live Photos
+/// (i.e. neither AAC `mp4a` nor PCM `lpcm`/`sowt`/`twos`/`in24`/`in32`).
+pub fn has_non_live_photo_audio(data: &[u8]) -> bool {
+    let Ok(top_boxes) = iter_top_level_boxes_allowing_trailer(data) else {
+        return false;
+    };
+    let Some(moov) = top_boxes.iter().find(|b| &b.box_type == b"moov") else {
+        return false;
+    };
+    let mp = moov.payload(data);
+    let Ok(children) = iter_boxes(mp) else {
+        return false;
+    };
+    for child in children.iter().filter(|b| &b.box_type == b"trak") {
+        let tp = child.payload(mp);
+        if !is_playable_av_trak(tp) || trak_handler_type(tp).as_ref() != Some(b"soun") {
+            continue;
+        }
+        if let Some(fourcc) = trak_sample_entry_fourcc(tp) {
+            let ok = matches!(
+                &fourcc,
+                b"mp4a" | b"lpcm" | b"sowt" | b"twos" | b"in24" | b"in32" | b"fl32" | b"fl64"
+            );
+            if !ok {
+                return true;
+            }
+        }
+    }
+    false
 }
 
-fn trak_has_lpcm_audio(trak_payload: &[u8]) -> bool {
-    if trak_handler_type(trak_payload).as_ref() != Some(b"soun") {
+/// Return a remuxed MP4 buffer keeping only valid video tracks (dropping incompatible audio tracks).
+pub fn strip_audio_tracks(data: &[u8]) -> Result<Vec<u8>, LivmoError> {
+    let top_boxes = iter_top_level_boxes_allowing_trailer(data)?;
+    let moov_box = top_boxes
+        .iter()
+        .find(|b| &b.box_type == b"moov")
+        .ok_or_else(|| LivmoError::InvalidIsobmff("missing moov box".into()))?;
+    let mdat_box = top_boxes
+        .iter()
+        .find(|b| &b.box_type == b"mdat")
+        .ok_or_else(|| LivmoError::InvalidIsobmff("missing mdat box".into()))?;
+
+    let ftyp_box = build_mp4_ftyp();
+    let mdat_payload = mdat_box.payload(data);
+    let new_mdat_box = make_box(*b"mdat", mdat_payload);
+    let new_mdat_header_size = if mdat_payload.len() + 8 > u32::MAX as usize { 16 } else { 8 };
+    let old_mdat_payload_start = mdat_box.start + mdat_box.header_size;
+    let new_mdat_payload_start = ftyp_box.len() + new_mdat_header_size;
+    let delta = (new_mdat_payload_start as i64) - (old_mdat_payload_start as i64);
+
+    let shifted_moov = patch_moov_chunk_offsets(moov_box.payload(data), delta)?;
+    let moov_children = iter_boxes(&shifted_moov)?;
+    let mut new_moov_payload = Vec::with_capacity(shifted_moov.len());
+    for child in &moov_children {
+        match &child.box_type {
+            b"meta" => {}
+            b"trak" => {
+                let tp = child.payload(&shifted_moov);
+                if is_playable_av_trak(tp) && trak_handler_type(tp).as_ref() == Some(b"vide") {
+                    new_moov_payload.extend_from_slice(child.raw(&shifted_moov));
+                }
+            }
+            _ => new_moov_payload.extend_from_slice(child.raw(&shifted_moov)),
+        }
+    }
+    let new_moov_box = make_box(*b"moov", &new_moov_payload);
+    let mut out = Vec::with_capacity(ftyp_box.len() + new_mdat_box.len() + new_moov_box.len());
+    out.extend_from_slice(&ftyp_box);
+    out.extend_from_slice(&new_mdat_box);
+    out.extend_from_slice(&new_moov_box);
+    Ok(out)
+}
+
+fn is_playable_av_trak(trak_payload: &[u8]) -> bool {
+    if !matches!(
+        trak_handler_type(trak_payload).as_ref(),
+        Some(b"vide") | Some(b"soun")
+    ) {
         return false;
     }
+    // Reject malformed / 0-sample dummy tracks (such as Xiaomi muted `soun` tracks with an empty `stbl`).
     let Ok(trak_children) = iter_boxes(trak_payload) else {
         return false;
     };
@@ -523,17 +607,549 @@ fn trak_has_lpcm_audio(trak_payload: &[u8]) -> bool {
     let Ok(stbl_children) = iter_boxes(stbl_p) else {
         return false;
     };
-    let Some(stsd) = stbl_children.iter().find(|b| &b.box_type == b"stsd") else {
-        return false;
-    };
+
+    let has_valid_stsd = stbl_children
+        .iter()
+        .find(|b| &b.box_type == b"stsd")
+        .is_some_and(|stsd| {
+            let sp = stsd.payload(stbl_p);
+            sp.len() >= 16 && u32::from_be_bytes(sp[4..8].try_into().unwrap_or([0; 4])) >= 1
+        });
+    let has_samples = stbl_children
+        .iter()
+        .find(|b| &b.box_type == b"stsz")
+        .is_some_and(|stsz| {
+            let zp = stsz.payload(stbl_p);
+            zp.len() >= 12 && u32::from_be_bytes(zp[8..12].try_into().unwrap_or([0; 4])) > 0
+        });
+    let has_chunks = stbl_children.iter().any(|b| {
+        (&b.box_type == b"stco" || &b.box_type == b"co64") && {
+            let cp = b.payload(stbl_p);
+            cp.len() >= 8 && u32::from_be_bytes(cp[4..8].try_into().unwrap_or([0; 4])) > 0
+        }
+    });
+
+    has_valid_stsd && has_samples && has_chunks
+}
+
+fn trak_sample_entry_fourcc(trak_payload: &[u8]) -> Option<[u8; 4]> {
+    let trak_children = iter_boxes(trak_payload).ok()?;
+    let mdia = trak_children.iter().find(|b| &b.box_type == b"mdia")?;
+    let mdia_p = mdia.payload(trak_payload);
+    let mdia_children = iter_boxes(mdia_p).ok()?;
+    let minf = mdia_children.iter().find(|b| &b.box_type == b"minf")?;
+    let minf_p = minf.payload(mdia_p);
+    let minf_children = iter_boxes(minf_p).ok()?;
+    let stbl = minf_children.iter().find(|b| &b.box_type == b"stbl")?;
+    let stbl_p = stbl.payload(minf_p);
+    let stbl_children = iter_boxes(stbl_p).ok()?;
+    let stsd = stbl_children.iter().find(|b| &b.box_type == b"stsd")?;
     let sp = stsd.payload(stbl_p);
     if sp.len() < 16 {
+        return None;
+    }
+    sp[12..16].try_into().ok()
+}
+
+fn trak_has_lpcm_audio(trak_payload: &[u8]) -> bool {
+    if trak_handler_type(trak_payload).as_ref() != Some(b"soun") {
         return false;
     }
+    let Some(fourcc) = trak_sample_entry_fourcc(trak_payload) else {
+        return false;
+    };
     matches!(
-        &sp[12..16],
-        b"lpcm" | b"sowt" | b"twos" | b"in24" | b"in32"
+        &fourcc,
+        b"lpcm" | b"sowt" | b"twos" | b"in24" | b"in32" | b"fl32" | b"fl64"
     )
+}
+
+fn normalize_trak_for_container(
+    trak_payload: &[u8],
+    mdat_payload: &[u8],
+    mdat_payload_file_offset: u64,
+    target_quicktime: bool,
+) -> Result<Vec<u8>, LivmoError> {
+    let trak_children = iter_boxes(trak_payload)?;
+    let mut out_trak = Vec::with_capacity(trak_payload.len() + 128);
+
+    for child in trak_children {
+        if &child.box_type == b"mdia" {
+            let mdia_p = child.payload(trak_payload);
+            let mdia_children = iter_boxes(mdia_p)?;
+            let mut out_mdia = Vec::with_capacity(mdia_p.len() + 128);
+            for mchild in mdia_children {
+                match &mchild.box_type {
+                    b"hdlr" => {
+                        let hp = mchild.payload(mdia_p);
+                        if hp.len() >= 12
+                            && matches!(&hp[8..12], b"vide" | b"soun")
+                        {
+                            let mut patched = hp.to_vec();
+                            if target_quicktime && &patched[4..8] == b"\0\0\0\0" {
+                                patched[4..8].copy_from_slice(b"mhlr");
+                            } else if !target_quicktime && &patched[4..8] == b"mhlr" {
+                                patched[4..8].copy_from_slice(b"\0\0\0\0");
+                            }
+                            out_mdia.extend_from_slice(&make_box(*b"hdlr", &patched));
+                        } else {
+                            out_mdia.extend_from_slice(mchild.raw(mdia_p));
+                        }
+                    }
+                    b"minf" => {
+                        let minf_p = mchild.payload(mdia_p);
+                        let minf_children = iter_boxes(minf_p)?;
+                        let mut out_minf = Vec::with_capacity(minf_p.len() + 128);
+                        for fchild in minf_children {
+                            match &fchild.box_type {
+                                // Drop QuickTime-only `dhlr` inside `minf` when remuxing to ISO MP4.
+                                b"hdlr" if !target_quicktime => {}
+                                b"stbl" => {
+                                    let stbl_p = fchild.payload(minf_p);
+                                    let patched_stbl = normalize_stbl(
+                                        stbl_p,
+                                        mdat_payload,
+                                        mdat_payload_file_offset,
+                                        target_quicktime,
+                                    )?;
+                                    out_minf.extend_from_slice(&make_box(*b"stbl", &patched_stbl));
+                                }
+                                _ => out_minf.extend_from_slice(fchild.raw(minf_p)),
+                            }
+                        }
+                        out_mdia.extend_from_slice(&make_box(*b"minf", &out_minf));
+                    }
+                    _ => out_mdia.extend_from_slice(mchild.raw(mdia_p)),
+                }
+            }
+            out_trak.extend_from_slice(&make_box(*b"mdia", &out_mdia));
+        } else {
+            out_trak.extend_from_slice(child.raw(trak_payload));
+        }
+    }
+
+    Ok(make_box(*b"trak", &out_trak))
+}
+
+fn normalize_stbl(
+    stbl_payload: &[u8],
+    mdat_payload: &[u8],
+    mdat_payload_file_offset: u64,
+    target_quicktime: bool,
+) -> Result<Vec<u8>, LivmoError> {
+    let stbl_children = iter_boxes(stbl_payload)?;
+    let first_sample = locate_first_sample_slice(&stbl_children, stbl_payload, mdat_payload, mdat_payload_file_offset);
+    let audio_samples_per_pkt = locate_first_stts_delta(&stbl_children, stbl_payload).unwrap_or(1024);
+
+    let mut out = Vec::with_capacity(stbl_payload.len() + 128);
+    for child in stbl_children {
+        if &child.box_type == b"stsd" {
+            let sp = child.payload(stbl_payload);
+            if sp.len() >= 8
+                && let Ok(entries) = iter_boxes(&sp[8..])
+            {
+                let mut new_stsd = Vec::with_capacity(sp.len() + 128);
+                new_stsd.extend_from_slice(&sp[..8]);
+                for entry in entries {
+                    let ep = entry.payload(&sp[8..]);
+                    match &entry.box_type {
+                        b"hev1" | b"hvc1" => {
+                            let fixed = normalize_hevc_sample_entry(ep, first_sample);
+                            new_stsd.extend_from_slice(&make_box(*b"hvc1", &fixed));
+                        }
+                        b"avc3" => {
+                            let fixed = normalize_avc_sample_entry(ep, first_sample);
+                            new_stsd.extend_from_slice(&make_box(*b"avc1", &fixed));
+                        }
+                        b"mp4a" => {
+                            let fixed = if target_quicktime {
+                                upgrade_mp4a_iso_to_qt(ep, audio_samples_per_pkt)
+                            } else {
+                                downgrade_mp4a_qt_to_iso(ep)
+                            };
+                            new_stsd.extend_from_slice(&make_box(*b"mp4a", &fixed));
+                        }
+                        _ => new_stsd.extend_from_slice(entry.raw(&sp[8..])),
+                    }
+                }
+                out.extend_from_slice(&make_box(*b"stsd", &new_stsd));
+                continue;
+            }
+        }
+        out.extend_from_slice(child.raw(stbl_payload));
+    }
+    Ok(out)
+}
+
+fn locate_first_sample_slice<'a>(
+    stbl_children: &[BoxSlice],
+    stbl_payload: &[u8],
+    mdat_payload: &'a [u8],
+    mdat_payload_file_offset: u64,
+) -> Option<&'a [u8]> {
+    let first_offset = stbl_children
+        .iter()
+        .find_map(|b| {
+            let p = b.payload(stbl_payload);
+            if &b.box_type == b"stco" && p.len() >= 12 {
+                Some(u32::from_be_bytes(p[8..12].try_into().ok()?) as u64)
+            } else if &b.box_type == b"co64" && p.len() >= 16 {
+                Some(u64::from_be_bytes(p[8..16].try_into().ok()?))
+            } else {
+                None
+            }
+        })?;
+    let first_size = stbl_children
+        .iter()
+        .find(|b| &b.box_type == b"stsz")
+        .and_then(|stsz| {
+            let p = stsz.payload(stbl_payload);
+            if p.len() < 12 {
+                return None;
+            }
+            let uniform = u32::from_be_bytes(p[4..8].try_into().ok()?) as usize;
+            if uniform > 0 {
+                Some(uniform)
+            } else if p.len() >= 16 {
+                Some(u32::from_be_bytes(p[12..16].try_into().ok()?) as usize)
+            } else {
+                None
+            }
+        })?;
+    let rel = first_offset.checked_sub(mdat_payload_file_offset)? as usize;
+    let end = rel.checked_add(first_size)?;
+    mdat_payload.get(rel..end)
+}
+
+fn locate_first_stts_delta(stbl_children: &[BoxSlice], stbl_payload: &[u8]) -> Option<u32> {
+    let stts = stbl_children.iter().find(|b| &b.box_type == b"stts")?;
+    let p = stts.payload(stbl_payload);
+    if p.len() >= 16 && u32::from_be_bytes(p[4..8].try_into().ok()?) >= 1 {
+        let delta = u32::from_be_bytes(p[12..16].try_into().ok()?);
+        if matches!(delta, 480 | 512 | 960 | 1024 | 2048 | 4096) {
+            return Some(delta);
+        }
+    }
+    None
+}
+
+/// Convert `hev1` / `hvc1` SampleEntry payload so `hvcC` carries out-of-band VPS/SPS/PPS with
+/// `array_completeness = 1`, satisfying Apple AVFoundation & PhotoKit (`hvc1` requirement).
+fn normalize_hevc_sample_entry(entry_payload: &[u8], first_sample: Option<&[u8]>) -> Vec<u8> {
+    const VISUAL_HEADER_LEN: usize = 78;
+    if entry_payload.len() < VISUAL_HEADER_LEN + 8 {
+        return entry_payload.to_vec();
+    }
+    let ext = &entry_payload[VISUAL_HEADER_LEN..];
+    let Ok(children) = iter_boxes(ext) else {
+        return entry_payload.to_vec();
+    };
+    let mut out = Vec::with_capacity(entry_payload.len() + 128);
+    out.extend_from_slice(&entry_payload[..VISUAL_HEADER_LEN]);
+    for child in children {
+        if &child.box_type == b"hvcC" {
+            let fixed = ensure_hvcc_completeness(child.payload(ext), first_sample);
+            out.extend_from_slice(&make_box(*b"hvcC", &fixed));
+        } else {
+            out.extend_from_slice(child.raw(ext));
+        }
+    }
+    out
+}
+
+fn ensure_hvcc_completeness(hvcc: &[u8], first_sample: Option<&[u8]>) -> Vec<u8> {
+    if hvcc.len() < 23 {
+        return hvcc.to_vec();
+    }
+    let length_size = ((hvcc[21] & 0x03) + 1) as usize;
+    let num_arrays = hvcc[22] as usize;
+
+    if num_arrays > 0 {
+        let mut out = hvcc.to_vec();
+        let mut pos = 23usize;
+        let mut valid = true;
+        for _ in 0..num_arrays {
+            if pos + 3 > out.len() {
+                valid = false;
+                break;
+            }
+            let nal_type = out[pos] & 0x3F;
+            if matches!(nal_type, 32..=34) {
+                out[pos] |= 0x80; // array_completeness = 1
+            }
+            let nalu_count = u16::from_be_bytes([out[pos + 1], out[pos + 2]]) as usize;
+            pos += 3;
+            for _ in 0..nalu_count {
+                if pos + 2 > out.len() {
+                    valid = false;
+                    break;
+                }
+                let nlen = u16::from_be_bytes([out[pos], out[pos + 1]]) as usize;
+                pos += 2 + nlen;
+                if pos > out.len() {
+                    valid = false;
+                    break;
+                }
+            }
+            if !valid {
+                break;
+            }
+        }
+        if valid {
+            return out;
+        }
+        return hvcc.to_vec();
+    }
+
+    // `numOfArrays == 0`: extract in-band VPS (32), SPS (33), PPS (34) from the first sync sample in `mdat`.
+    let Some(sample) = first_sample else {
+        return hvcc.to_vec();
+    };
+    let mut vps_list: Vec<&[u8]> = Vec::new();
+    let mut sps_list: Vec<&[u8]> = Vec::new();
+    let mut pps_list: Vec<&[u8]> = Vec::new();
+
+    for nal in iter_length_prefixed_nalus(sample, length_size) {
+        if nal.len() < 2 {
+            continue;
+        }
+        let nal_type = (nal[0] >> 1) & 0x3F;
+        match nal_type {
+            32 if !vps_list.contains(&nal) => vps_list.push(nal),
+            33 if !sps_list.contains(&nal) => sps_list.push(nal),
+            34 if !pps_list.contains(&nal) => pps_list.push(nal),
+            _ => {}
+        }
+    }
+
+    let groups: [(u8, &[&[u8]]); 3] = [(32, &vps_list), (33, &sps_list), (34, &pps_list)];
+    let active_groups: Vec<(u8, &[&[u8]])> =
+        groups.into_iter().filter(|(_, g)| !g.is_empty()).collect();
+    if active_groups.is_empty() {
+        return hvcc.to_vec();
+    }
+
+    let mut out = hvcc[..22].to_vec();
+    out.push(active_groups.len() as u8);
+    for (nal_type, list) in active_groups {
+        out.push(0x80 | nal_type);
+        out.extend_from_slice(&(list.len() as u16).to_be_bytes());
+        for nal in list {
+            if let Ok(nlen) = u16::try_from(nal.len()) {
+                out.extend_from_slice(&nlen.to_be_bytes());
+                out.extend_from_slice(nal);
+            }
+        }
+    }
+    out
+}
+
+fn normalize_avc_sample_entry(entry_payload: &[u8], first_sample: Option<&[u8]>) -> Vec<u8> {
+    const VISUAL_HEADER_LEN: usize = 78;
+    if entry_payload.len() < VISUAL_HEADER_LEN + 8 {
+        return entry_payload.to_vec();
+    }
+    let ext = &entry_payload[VISUAL_HEADER_LEN..];
+    let Ok(children) = iter_boxes(ext) else {
+        return entry_payload.to_vec();
+    };
+    let mut out = Vec::with_capacity(entry_payload.len() + 64);
+    out.extend_from_slice(&entry_payload[..VISUAL_HEADER_LEN]);
+    for child in children {
+        if &child.box_type == b"avcC" {
+            let avcc = child.payload(ext);
+            if avcc.len() >= 7 && (avcc[5] & 0x1F) == 0
+                && let Some(sample) = first_sample
+            {
+                let length_size = ((avcc[4] & 0x03) + 1) as usize;
+                let mut sps: Vec<&[u8]> = Vec::new();
+                let mut pps: Vec<&[u8]> = Vec::new();
+                for nal in iter_length_prefixed_nalus(sample, length_size) {
+                    if nal.is_empty() {
+                        continue;
+                    }
+                    match nal[0] & 0x1F {
+                        7 if !sps.contains(&nal) => sps.push(nal),
+                        8 if !pps.contains(&nal) => pps.push(nal),
+                        _ => {}
+                    }
+                }
+                if let Some(first_sps) = sps.first()
+                    && first_sps.len() >= 4
+                {
+                    let mut rebuilt = vec![1, first_sps[1], first_sps[2], first_sps[3], avcc[4]];
+                    let sps_cnt = sps.len().min(31) as u8;
+                    rebuilt.push(0xE0 | sps_cnt);
+                    for s in sps.iter().take(31) {
+                        if let Ok(l) = u16::try_from(s.len()) {
+                            rebuilt.extend_from_slice(&l.to_be_bytes());
+                            rebuilt.extend_from_slice(s);
+                        }
+                    }
+                    let pps_cnt = pps.len().min(255) as u8;
+                    rebuilt.push(pps_cnt);
+                    for p in pps.iter().take(255) {
+                        if let Ok(l) = u16::try_from(p.len()) {
+                            rebuilt.extend_from_slice(&l.to_be_bytes());
+                            rebuilt.extend_from_slice(p);
+                        }
+                    }
+                    out.extend_from_slice(&make_box(*b"avcC", &rebuilt));
+                    continue;
+                }
+            }
+            out.extend_from_slice(child.raw(ext));
+        } else {
+            out.extend_from_slice(child.raw(ext));
+        }
+    }
+    out
+}
+
+fn iter_length_prefixed_nalus(sample: &[u8], length_size: usize) -> Vec<&[u8]> {
+    let mut out = Vec::new();
+    if !matches!(length_size, 1 | 2 | 4) {
+        return out;
+    }
+    let mut pos = 0usize;
+    while pos + length_size <= sample.len() {
+        let nlen = match length_size {
+            1 => sample[pos] as usize,
+            2 => u16::from_be_bytes([sample[pos], sample[pos + 1]]) as usize,
+            4 => u32::from_be_bytes(sample[pos..pos + 4].try_into().unwrap()) as usize,
+            _ => break,
+        };
+        pos += length_size;
+        if nlen == 0 || pos + nlen > sample.len() {
+            break;
+        }
+        out.push(&sample[pos..pos + nlen]);
+        pos += nlen;
+    }
+    out
+}
+
+/// Upgrade an ISO MP4 `mp4a` AudioSampleEntry (v0 + direct `esds` box) into a QuickTime `.mov`
+/// SoundSampleDescription v1 (`compression_id = -2` + `wave` atom containing `frma`, `mp4a`, `esds`).
+fn upgrade_mp4a_iso_to_qt(entry_payload: &[u8], samples_per_packet: u32) -> Vec<u8> {
+    if entry_payload.len() < 36 {
+        return entry_payload.to_vec();
+    }
+    let version = u16::from_be_bytes([entry_payload[8], entry_payload[9]]);
+    if version != 0 {
+        return entry_payload.to_vec();
+    }
+    let ext = &entry_payload[28..];
+    let Ok(children) = iter_boxes(ext) else {
+        return entry_payload.to_vec();
+    };
+    let Some(esds) = children.iter().find(|b| &b.box_type == b"esds") else {
+        return entry_payload.to_vec();
+    };
+
+    let frma = make_box(*b"frma", b"mp4a");
+    let mp4a_inner = make_box(*b"mp4a", &0u32.to_be_bytes());
+    let esds_raw = esds.raw(ext);
+    let terminator = [0u8, 0, 0, 8, 0, 0, 0, 0];
+    let mut wave_payload =
+        Vec::with_capacity(frma.len() + mp4a_inner.len() + esds_raw.len() + terminator.len());
+    wave_payload.extend_from_slice(&frma);
+    wave_payload.extend_from_slice(&mp4a_inner);
+    wave_payload.extend_from_slice(esds_raw);
+    wave_payload.extend_from_slice(&terminator);
+    let wave = make_box(*b"wave", &wave_payload);
+
+    let mut out = Vec::with_capacity(44 + wave.len());
+    out.extend_from_slice(&entry_payload[0..8]); // reserved + data_reference_index
+    out.extend_from_slice(&1u16.to_be_bytes()); // QuickTime SoundDescription v1
+    out.extend_from_slice(&[0u8; 6]); // revision + vendor
+    out.extend_from_slice(&entry_payload[16..20]); // channelcount + samplesize
+    out.extend_from_slice(&(-2i16).to_be_bytes()); // VBR compression_id = -2
+    out.extend_from_slice(&0u16.to_be_bytes()); // packet_size = 0
+    out.extend_from_slice(&entry_payload[24..28]); // samplerate (16.16 fixed)
+    out.extend_from_slice(&samples_per_packet.to_be_bytes()); // samplesPerPacket
+    out.extend_from_slice(&0u32.to_be_bytes()); // bytesPerPacket
+    out.extend_from_slice(&0u32.to_be_bytes()); // bytesPerFrame
+    out.extend_from_slice(&2u32.to_be_bytes()); // bytesPerSample
+    out.extend_from_slice(&wave);
+    for child in children {
+        if &child.box_type != b"esds" && &child.box_type != b"wave" {
+            out.extend_from_slice(child.raw(ext));
+        }
+    }
+    out
+}
+
+/// Downgrade a QuickTime `.mov` `mp4a` SoundSampleDescription (v1 or v2 with `wave/esds`)
+/// into a standard ISO MP4 `mp4a` AudioSampleEntry (v0 + direct `esds`).
+fn downgrade_mp4a_qt_to_iso(entry_payload: &[u8]) -> Vec<u8> {
+    if entry_payload.len() < 44 {
+        return entry_payload.to_vec();
+    }
+    let version = u16::from_be_bytes([entry_payload[8], entry_payload[9]]);
+    let ext_offset = match version {
+        1 => 44usize,
+        2 => 72usize,
+        _ => return entry_payload.to_vec(),
+    };
+    if entry_payload.len() <= ext_offset {
+        return entry_payload.to_vec();
+    }
+    let ext = &entry_payload[ext_offset..];
+    let Some(esds_raw) = find_esds_in_qt_extensions(ext) else {
+        return entry_payload.to_vec();
+    };
+
+    let (channels, sample_size, sample_rate_fixed): (u16, u16, u32) = if version == 1 {
+        let ch = u16::from_be_bytes([entry_payload[16], entry_payload[17]]);
+        let ss = u16::from_be_bytes([entry_payload[18], entry_payload[19]]);
+        let sr = u32::from_be_bytes(entry_payload[24..28].try_into().unwrap());
+        (ch, ss, sr)
+    } else {
+        // SoundDescription v2: float64 sampleRate at [32..40], u32 channels at [40..44]
+        let sr_f64 = f64::from_be_bytes(entry_payload[32..40].try_into().unwrap());
+        let sr_hz = if sr_f64 > 0.0 && sr_f64 <= 65535.0 {
+            (sr_f64.round() as u32) << 16
+        } else {
+            48000u32 << 16
+        };
+        let ch = u32::from_be_bytes(entry_payload[40..44].try_into().unwrap()).clamp(1, 8) as u16;
+        (ch, 16, sr_hz)
+    };
+
+    let mut out = Vec::with_capacity(28 + esds_raw.len());
+    out.extend_from_slice(&entry_payload[0..8]); // reserved + data_reference_index
+    out.extend_from_slice(&[0u8; 8]); // version = 0, revision = 0, vendor = 0
+    out.extend_from_slice(&channels.to_be_bytes());
+    out.extend_from_slice(&sample_size.to_be_bytes());
+    out.extend_from_slice(&[0u8; 4]); // pre_defined = 0, reserved = 0
+    out.extend_from_slice(&sample_rate_fixed.to_be_bytes());
+    out.extend_from_slice(&esds_raw);
+    out
+}
+
+fn find_esds_in_qt_extensions(ext: &[u8]) -> Option<Vec<u8>> {
+    let mut pos = 0usize;
+    while pos + 8 <= ext.len() {
+        let sz = u32::from_be_bytes(ext[pos..pos + 4].try_into().ok()?) as usize;
+        let bt = &ext[pos + 4..pos + 8];
+        if sz == 8 && bt == b"\0\0\0\0" {
+            break;
+        }
+        if sz < 8 || pos + sz > ext.len() {
+            break;
+        }
+        if bt == b"esds" {
+            return Some(ext[pos..pos + sz].to_vec());
+        }
+        if bt == b"wave"
+            && let Some(found) = find_esds_in_qt_extensions(&ext[pos + 8..pos + sz])
+        {
+            return Some(found);
+        }
+        pos += sz;
+    }
+    None
 }
 
 fn is_metadata_trak(trak_payload: &[u8]) -> bool {

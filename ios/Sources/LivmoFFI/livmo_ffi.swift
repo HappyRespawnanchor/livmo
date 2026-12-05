@@ -1351,6 +1351,14 @@ public func coreVersion() -> String  {
     )
 })
 }
+public func extractMotionVideo(inputPath: String, outputPath: String)throws  -> UInt64  {
+    return try  FfiConverterUInt64.lift(try rustCallWithError(FfiConverterTypeFfiError_lift) {
+    uniffi_livmo_ffi_fn_func_extract_motion_video(
+        FfiConverterString.lower(inputPath),
+        FfiConverterString.lower(outputPath),$0
+    )
+})
+}
 public func findLivePhotoPair(imagePath: String) -> String?  {
     return try!  FfiConverterOptionString.lift(try! rustCall() {
     uniffi_livmo_ffi_fn_func_find_live_photo_pair(
@@ -1394,6 +1402,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_livmo_ffi_checksum_func_core_version() != 61338) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_livmo_ffi_checksum_func_extract_motion_video() != 43903) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_livmo_ffi_checksum_func_find_live_photo_pair() != 59546) {

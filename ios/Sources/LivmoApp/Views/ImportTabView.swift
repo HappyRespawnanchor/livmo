@@ -7,14 +7,17 @@ import UniformTypeIdentifiers
 struct ImportTabView: View {
     @EnvironmentObject private var store: LivmoStore
     let isRegularWidth: Bool
-    let onOpenSettings: () -> Void
     let onInspectMobile: () -> Void
 
     @State private var showLegacyPicker = false
     @State private var showFileImporter = false
 
-    private var convertibleCount: Int {
-        store.importItems.filter { $0.isConvertible && $0.status != .done }.count
+    private var convertibleItems: [MediaTaskItem] {
+        store.importItems.filter { $0.isConvertible && $0.status != .done }
+    }
+
+    private var hasRemovableCompletedItems: Bool {
+        store.importItems.contains { $0.status == .done || $0.status == .skipped }
     }
 
     private var shareableURLs: [URL] {
@@ -23,9 +26,7 @@ struct ImportTabView: View {
 
     var body: some View {
         HStack(spacing: 16) {
-            VStack(spacing: 12) {
-                ActiveSettingsStrip(onTap: onOpenSettings)
-
+            VStack(spacing: 10) {
                 LivmoGlassContainer(spacing: 10) {
                     HStack(spacing: 10) {
                         if #available(iOS 16.0, *) {
@@ -54,6 +55,12 @@ struct ImportTabView: View {
                     }
                 }
 
+                StatusBannerBar()
+
+                if !store.importItems.isEmpty {
+                    queueHeaderBar
+                }
+
                 if store.importItems.isEmpty {
                     emptyPlaceholder
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -73,24 +80,21 @@ struct ImportTabView: View {
                                 store.removeImportItem(item.id)
                             }
                         )
-                        .listRowInsets(EdgeInsets(top: 6, leading: 0, bottom: 6, trailing: 0))
+                        .listRowInsets(EdgeInsets(top: 5, leading: 0, bottom: 5, trailing: 0))
                         .listRowBackground(Color.clear)
                         .listRowSeparator(.hidden)
                     }
                     .listStyle(.plain)
                 }
 
-                if convertibleCount > 0 || store.isProcessing || !shareableURLs.isEmpty {
-                    LivmoBatchActionBar(
-                        convertibleCount: convertibleCount,
-                        isProcessing: store.isProcessing,
-                        convertDone: store.convertDone,
-                        convertTotal: store.convertTotal,
-                        shareableURLs: shareableURLs,
-                        onConvert: { store.convertImportQueue() },
-                        onCancel: { store.cancelConversion() }
-                    )
-                }
+                LivmoConversionDock(
+                    convertibleCount: convertibleItems.count,
+                    targetItems: convertibleItems,
+                    shareableURLs: shareableURLs,
+                    showIdleHint: false,
+                    onConvert: { store.convertImportQueue() },
+                    onCancel: { store.cancelConversion() }
+                )
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
 
@@ -108,7 +112,7 @@ struct ImportTabView: View {
             }
         }
         .padding(.horizontal, 16)
-        .padding(.vertical, 10)
+        .padding(.vertical, 8)
         .sheet(isPresented: $showLegacyPicker) {
             LegacyPhotosPickerSheet { urls in
                 store.importFileURLs(urls)
@@ -121,6 +125,45 @@ struct ImportTabView: View {
         ) { result in
             if case .success(let urls) = result {
                 store.importFileURLs(urls)
+            }
+        }
+    }
+
+    private var queueHeaderBar: some View {
+        HStack(spacing: 8) {
+            Text(L10n.importQueueSummary(total: store.importItems.count, ready: convertibleItems.count))
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+
+            Spacer()
+
+            if !store.isProcessing {
+                if hasRemovableCompletedItems && !convertibleItems.isEmpty {
+                    Button {
+                        store.removeCompletedImports()
+                    } label: {
+                        Text(L10n.removeDone)
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(Color.livmoAccent)
+                            .padding(.horizontal, 9)
+                            .padding(.vertical, 4)
+                            .background(Color.livmoAccent.opacity(0.12), in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+                }
+
+                Button(role: .destructive) {
+                    store.clearAllImports()
+                } label: {
+                    Label(L10n.clearQueue, systemImage: "trash")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 4)
+                        .background(Color(.tertiarySystemFill), in: Capsule())
+                }
+                .buttonStyle(.plain)
             }
         }
     }
@@ -209,18 +252,20 @@ private struct ImportQueueRow: View {
                     Button(action: onRetry) {
                         Image(systemName: "arrow.clockwise")
                             .foregroundStyle(.red)
+                            .padding(4)
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel(L10n.retry)
                 }
                 Button(role: .destructive, action: onRemove) {
-                    Image(systemName: "trash")
-                        .foregroundStyle(.secondary)
+                    Image(systemName: "xmark.circle.fill")
+                        .foregroundStyle(.tertiary)
+                        .padding(4)
                 }
                 .buttonStyle(.plain)
             }
             .padding(.horizontal, 14)
-            .padding(.vertical, 12)
+            .padding(.vertical, 11)
             .background(
                 isSelected ? Color.livmoAccent.opacity(0.14) : Color(.secondarySystemGroupedBackground),
                 in: RoundedRectangle(cornerRadius: 16)
@@ -302,13 +347,13 @@ private struct ImportQueueRow: View {
 
     private var defaultSummary: String {
         if item.isHuaweiLive {
-            return L10n.s("华为动态照片 · 可无损互转", "Huawei Dynamic Photo · Ready")
+            return L10n.s("华为动态照片 · 点击可预览", "Huawei Dynamic Photo · Tap to preview")
         }
         if item.isVivoLive {
-            return L10n.s("vivo 动态照片 · 可无损互转", "vivo Live Photo · Ready")
+            return L10n.s("vivo 动态照片 · 点击可预览", "vivo Live Photo · Tap to preview")
         }
         if item.isMotionPhoto {
-            return L10n.s("谷歌动态照片 · 可无损互转", "Google Motion Photo · Ready")
+            return L10n.s("谷歌/通用动态照片 · 点击可预览", "Google Motion Photo · Tap to preview")
         }
         if item.isLivePhoto {
             let name = item.pairedVideoURL?.lastPathComponent ?? ".mov"
@@ -357,6 +402,8 @@ private struct LegacyPhotosPickerSheet: UIViewControllerRepresentable {
         var config = PHPickerConfiguration(photoLibrary: .shared())
         config.selectionLimit = 50
         config.filter = .images
+        // Preserve exact original bytes on iOS 15+ so trailing Motion Photo / Huawei `LIVE_` MP4 streams are never stripped.
+        config.preferredAssetRepresentationMode = .current
         let picker = PHPickerViewController(configuration: config)
         picker.delegate = context.coordinator
         return picker

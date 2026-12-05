@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Livmo</string>
-    <string name="tagline">动态照片三向无损互转</string>
+    <string name="tagline">实况与动态照片四向无损互转</string>
 
     <string name="tab_gallery">相册</string>
     <string name="tab_import">导入</string>
@@ -9,42 +9,53 @@
     <string name="pick_photos">选照片</string>
     <string name="pick_files">选文件</string>
     <string name="convert_now">开始转换</string>
-    <string name="clear_done">清理已完成</string>
+    <string name="remove_done">移除已完成</string>
+    <string name="clear_queue">清空列表</string>
+    <string name="output_label">转换为</string>
+    <string name="convert_to_format">转为%1$s (%2$d)</string>
+    <string name="select_hint_for_convert">点击上方照片勾选后即可批量转换</string>
+    <string name="import_queue_summary_zero">队列共 %1$d 项</string>
+    <string name="import_queue_summary_ready">共 %1$d 项 · %2$d 项待转换</string>
 
     <string name="compat_mode">兼容模式</string>
-    <string name="compat_subtitle">自动转换苹果图片与音频格式，确保安卓相册正常播放</string>
-    <string name="auto_save_gallery">保存到相册</string>
-    <string name="auto_save_subtitle">转换完成后自动存入系统相册</string>
+    <string name="compat_subtitle">自动转换苹果 HEIC 图片与特殊音频格式（视频流无损直拷）</string>
+    <string name="auto_save_gallery">自动存入系统相册</string>
+    <string name="auto_save_subtitle">转换完成后自动写入系统相册</string>
 
-    <string name="empty_title">导入要转换的动态照片</string>
-    <string name="empty_desc">点下方“选照片”导入谷歌或华为动态照片；若要转换苹果实况照片，请用“选文件”选入照片和对应的 .mov 视频（支持分批或任意顺序）。</string>
-    <string name="inspector_empty">点击列表中的照片，查看详细信息与转换结果。</string>
+    <string name="empty_title">导入要转换的实况或动态照片</string>
+    <string name="empty_desc">点上方“选照片”可导入谷歌/小米、华为或 vivo 动态照片；若要转换苹果实况照片，请用“选文件”选入照片和对应的 .mov 视频（支持任意顺序自动配对）。</string>
+    <string name="inspector_empty">点击条目以播放动态预览、查看详细信息或导出结果。</string>
 
-    <string name="gallery_perm_title">自动发现相册中的动态照片</string>
-    <string name="gallery_perm_desc">授权访问相册后，可自动筛选出手机里的谷歌动态照片、华为动态照片与苹果实况照片，无需在一堆普通照片里翻找。\n\n如果不想授权，也可以随时切到“导入”页手动选择。</string>
+    <string name="gallery_perm_title">自动扫描相册中的动态照片</string>
+    <string name="gallery_perm_desc">授权访问相册后，可自动识别手机里的苹果实况照片、谷歌/小米/OPPO 动态照片、华为动态照片与 vivo 动态照片。\n\n如果不想授权，也可以随时切到“导入”页手动选择。</string>
     <string name="gallery_grant_scan">授权并扫描相册</string>
     <string name="open_app_settings">前往系统设置开启</string>
     <string name="add_more_photos">添加照片</string>
     <string name="partial_access_hint">仅授权访问部分照片</string>
     <string name="gallery_go_import">去手动导入</string>
     <string name="gallery_scanning">正在扫描相册…</string>
-    <string name="gallery_empty_result">相册里暂未发现动态照片，下拉可重新扫描。</string>
+    <string name="gallery_empty_result">当前筛选下暂无动态照片，可切换上方分类或下拉重新扫描。</string>
     <string name="gallery_rescan">重新扫描</string>
+
     <string name="filter_all">全部</string>
-    <string name="filter_motion">谷歌/华为动态</string>
     <string name="filter_live">苹果实况</string>
+    <string name="filter_google_motion">谷歌/通用</string>
+    <string name="filter_huawei">华为动态</string>
+    <string name="filter_vivo">vivo 动态</string>
+
     <string name="select_all">全选</string>
     <string name="deselect_all">取消全选</string>
-    <string name="gallery_selection_summary_zero">共 %1$d 张可转换 · 横滑可连续多选</string>
+    <string name="gallery_selection_summary_zero">当前共 %1$d 张 · 点击勾选，横滑可连续多选</string>
     <string name="gallery_selection_summary_count">已选 %1$d / %2$d 张</string>
     <string name="cancel">取消</string>
     <string name="retry">重试</string>
-    <string name="share_all_outputs">分享全部</string>
+    <string name="share_all_outputs">分享结果</string>
     <string name="preview_play">播放动态预览</string>
     <string name="preview_replay">重播</string>
-    <string name="playback_tip_android">提示：安卓系统相册通常无法直接播放未转换的苹果实况照片（显示为静态图属正常现象），转换为谷歌动态照片或华为动态照片后即可正常播放。</string>
+    <string name="badge_done">已转</string>
+    <string name="playback_tip_android">提示：安卓系统相册通常无法直接播放未转换的苹果实况照片（显示为静态图属正常现象），可在 Livmo 内点击播放图标预览，或转换为对应品牌的动态照片后在系统相册播放。</string>
 
-    <string name="kind_motion">谷歌动态照片</string>
+    <string name="kind_motion">谷歌/通用动态</string>
     <string name="kind_huawei_live">华为动态照片</string>
     <string name="kind_vivo_live">vivo 动态照片</string>
     <string name="kind_live">苹果实况照片</string>
@@ -79,11 +90,11 @@
     <string name="active_mode_compat">兼容模式</string>
     <string name="active_mode_lossless">无损原样</string>
     <string name="active_save_on">自动存相册</string>
-    <string name="active_save_off">仅应用内输出</string>
-    <string name="target_format_title">输出目标格式</string>
-    <string name="target_format_auto">智能默认</string>
+    <string name="active_save_off">仅导出文件</string>
+    <string name="target_format_title">默认输出格式</string>
+    <string name="target_format_auto">智能互转</string>
     <string name="target_format_live">苹果实况照片</string>
-    <string name="target_format_motion">谷歌动态照片</string>
+    <string name="target_format_motion">谷歌/通用动态</string>
     <string name="target_format_huawei">华为动态照片</string>
     <string name="target_format_vivo">vivo 动态照片</string>
 </resources>

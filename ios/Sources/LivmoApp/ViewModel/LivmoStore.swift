@@ -9,15 +9,17 @@ import UIKit
 import UniformTypeIdentifiers
 
 enum AppTab: String, CaseIterable, Identifiable {
-    case `import`
     case gallery
+    case `import`
     var id: String { rawValue }
 }
 
 enum GalleryFilter: String, CaseIterable, Identifiable {
     case all
-    case motionOnly
     case liveOnly
+    case googleMotion
+    case huaweiLive
+    case vivoLive
     var id: String { rawValue }
 }
 
@@ -43,6 +45,16 @@ enum TargetFormat: String, CaseIterable, Identifiable {
     case huaweiLive
     case vivoLive
     var id: String { rawValue }
+
+    var shortLabel: String {
+        switch self {
+        case .auto: return L10n.targetFormatAuto
+        case .livePhoto: return L10n.targetFormatLive
+        case .motionPhoto: return L10n.targetFormatMotion
+        case .huaweiLive: return L10n.targetFormatHuawei
+        case .vivoLive: return L10n.targetFormatVivo
+        }
+    }
 }
 
 struct MediaTaskItem: Identifiable, Equatable {
@@ -76,6 +88,10 @@ struct MediaTaskItem: Identifiable, Equatable {
         kind == .motionPhoto && motionVersion == "vivo_live"
     }
 
+    var isGoogleMotion: Bool {
+        kind == .motionPhoto && !isHuaweiLive && !isVivoLive
+    }
+
     var isLivePhoto: Bool {
         (kind == .livePhotoImage || kind == .stillImage) && (pairedVideoURL != nil || assetIdentifier != nil)
     }
@@ -84,10 +100,27 @@ struct MediaTaskItem: Identifiable, Equatable {
         isMotionPhoto || isLivePhoto
     }
 
+    func alreadyMatchesTarget(_ target: TargetFormat) -> Bool {
+        switch target {
+        case .auto:
+            return false
+        case .livePhoto:
+            return isLivePhoto && !isMotionPhoto
+        case .motionPhoto:
+            return isGoogleMotion && imageFormat == "jpeg"
+        case .huaweiLive:
+            return isHuaweiLive
+        case .vivoLive:
+            return isVivoLive
+        }
+    }
+
     static func == (lhs: MediaTaskItem, rhs: MediaTaskItem) -> Bool {
         lhs.id == rhs.id &&
             lhs.status == rhs.status &&
             lhs.selected == rhs.selected &&
+            lhs.motionVersion == rhs.motionVersion &&
+            lhs.videoOffset == rhs.videoOffset &&
             lhs.outputURLs == rhs.outputURLs &&
             lhs.message == rhs.message &&
             lhs.pairedVideoURL == rhs.pairedVideoURL
@@ -111,7 +144,7 @@ final class LivmoStore: ObservableObject {
         }
     }
 
-    @Published var activeTab: AppTab = .import
+    @Published var activeTab: AppTab = .gallery
     @Published var galleryFilter: GalleryFilter = .all
     @Published var hasGalleryPermission: Bool = false
     @Published var isLimitedGalleryAccess: Bool = false
@@ -121,11 +154,13 @@ final class LivmoStore: ObservableObject {
     @Published var scanProgressText: String? = nil
     @Published var galleryItems: [MediaTaskItem] = []
     @Published var importItems: [MediaTaskItem] = []
+    @Published var recentGalleryOutputs: [URL] = []
     @Published var selectedItemID: String? = nil
     @Published var isProcessing: Bool = false
     @Published var convertDone: Int = 0
     @Published var convertTotal: Int = 0
     @Published var statusBanner: String? = nil
+    @Published var statusBannerIsError: Bool = false
     @Published var settingsMessage: String? = nil
     @Published var cacheSizeBytes: Int64 = 0
 
@@ -181,8 +216,10 @@ final class LivmoStore: ObservableObject {
         case .gallery:
             switch galleryFilter {
             case .all: return galleryItems
-            case .motionOnly: return galleryItems.filter { $0.isMotionPhoto }
-            case .liveOnly: return galleryItems.filter { $0.isLivePhoto }
+            case .liveOnly: return galleryItems.filter(\.isLivePhoto)
+            case .googleMotion: return galleryItems.filter(\.isGoogleMotion)
+            case .huaweiLive: return galleryItems.filter(\.isHuaweiLive)
+            case .vivoLive: return galleryItems.filter(\.isVivoLive)
             }
         }
     }
@@ -191,10 +228,35 @@ final class LivmoStore: ObservableObject {
         currentList.first(where: { $0.id == selectedItemID }) ?? currentList.first
     }
 
+    func resolvedConvertLabel(for items: [MediaTaskItem]) -> String {
+        if targetFormat != .auto {
+            return targetFormat.shortLabel
+        }
+        guard !items.isEmpty else { return L10n.targetFormatAuto }
+        if items.allSatisfy(\.isMotionPhoto) {
+            return L10n.targetFormatLive
+        }
+        if items.allSatisfy(\.isLivePhoto) {
+            return L10n.targetFormatMotion
+        }
+        return L10n.targetFormatAuto
+    }
+
+    func dismissStatusBanner() {
+        statusBanner = nil
+        statusBannerIsError = false
+    }
+
+    private func setBanner(_ text: String, isError: Bool = false) {
+        statusBanner = text
+        statusBannerIsError = isError
+    }
+
     init() {
         updateGalleryAuthorizationState()
         cleanupStaleWorkDirs()
         if hasGalleryPermission {
+            activeTab = .gallery
             ensurePhotoObserverRegistered()
             scanGallery()
         }
@@ -306,7 +368,7 @@ final class LivmoStore: ObservableObject {
                     onProgress: { [weak self] done, total, found in
                         Task { @MainActor in
                             self?.scanProgressText = L10n.s(
-                                "正在增量扫描 \(done) / \(total) 张 · 共 \(found) 张动态照片",
+                                "正在扫描 \(done) / \(total) · 已发现 \(found) 张",
                                 "Scanning \(done) / \(total) · \(found) found"
                             )
                         }
@@ -321,7 +383,7 @@ final class LivmoStore: ObservableObject {
             } catch is CancellationError {
                 // Deliberately cancelled by user rebuild
             } catch {
-                self.statusBanner = error.localizedDescription
+                self.setBanner(error.localizedDescription, isError: true)
             }
         }
     }
@@ -343,26 +405,27 @@ final class LivmoStore: ObservableObject {
         selectedItemID = id
     }
 
-    func setGalleryItemSelected(_ id: String, selected: Bool) {
-        guard let idx = galleryItems.firstIndex(where: { $0.id == id }),
-              galleryItems[idx].isConvertible,
-              galleryItems[idx].selected != selected else { return }
-        galleryItems[idx].selected = selected
-    }
-
     func toggleSelectAllCurrentGallery() {
-        let visibleIDs = Set(
-            currentList
-                .filter { $0.isConvertible && $0.status != .done }
-                .map(\.id)
-        )
-        guard !visibleIDs.isEmpty else { return }
+        let visible = currentList.filter(\.isConvertible)
+        guard !visible.isEmpty else { return }
+        let fmt = targetFormat
+        let preferred = visible.filter { !$0.alreadyMatchesTarget(fmt) }
+        let pool = preferred.isEmpty ? visible : preferred
+        let poolIDs = Set(pool.map(\.id))
+
         let allSelected = galleryItems
-            .filter { visibleIDs.contains($0.id) }
+            .filter { poolIDs.contains($0.id) }
             .allSatisfy(\.selected)
-        let target = !allSelected
-        for idx in galleryItems.indices where visibleIDs.contains(galleryItems[idx].id) {
-            galleryItems[idx].selected = target
+
+        if allSelected {
+            let visibleIDs = Set(visible.map(\.id))
+            for idx in galleryItems.indices where visibleIDs.contains(galleryItems[idx].id) {
+                galleryItems[idx].selected = false
+            }
+        } else {
+            for idx in galleryItems.indices where poolIDs.contains(galleryItems[idx].id) {
+                galleryItems[idx].selected = true
+            }
         }
     }
 
@@ -382,7 +445,7 @@ final class LivmoStore: ObservableObject {
             ))?.filter { !$0.hasDirectoryPath } ?? []
             guard !files.isEmpty else { return }
             activeTab = .import
-            statusBanner = L10n.s("已从系统分享导入 \(files.count) 个文件", "Imported \(files.count) shared file(s)")
+            setBanner(L10n.s("已从系统分享导入 \(files.count) 个文件", "Imported \(files.count) shared file(s)"))
             importFileURLs(files)
             Task.detached(priority: .utility) {
                 try? await Task.sleep(nanoseconds: 5_000_000_000)
@@ -393,7 +456,7 @@ final class LivmoStore: ObservableObject {
 
         if url.isFileURL {
             activeTab = .import
-            statusBanner = L10n.s("已导入共享文件", "Imported shared file")
+            setBanner(L10n.s("已导入共享文件", "Imported shared file"))
             importFileURLs([url])
         }
     }
@@ -403,7 +466,7 @@ final class LivmoStore: ObservableObject {
         guard !items.isEmpty else { return }
         Task {
             isProcessing = true
-            statusBanner = nil
+            dismissStatusBanner()
             let batchDir = workRoot.appendingPathComponent("import_\(Int(Date().timeIntervalSince1970 * 1000))", isDirectory: true)
             try? FileManager.default.createDirectory(at: batchDir, withIntermediateDirectories: true)
 
@@ -428,6 +491,7 @@ final class LivmoStore: ObservableObject {
                             motionVersion: report.motionVersion,
                             fileSize: report.fileSize,
                             assetId: report.assetId,
+                            videoOffset: report.videoOffset,
                             videoLength: report.videoLength,
                             presentationTimestampUs: report.presentationTimestampUs,
                             pairedVideoURL: vidURL,
@@ -454,6 +518,7 @@ final class LivmoStore: ObservableObject {
                             motionVersion: report.motionVersion,
                             fileSize: report.fileSize,
                             assetId: report.assetId,
+                            videoOffset: report.videoOffset,
                             videoLength: report.videoLength,
                             presentationTimestampUs: report.presentationTimestampUs,
                             pairedVideoURL: vidURL,
@@ -483,6 +548,7 @@ final class LivmoStore: ObservableObject {
                                 motionVersion: report.motionVersion,
                                 fileSize: report.fileSize,
                                 assetId: report.assetId,
+                                videoOffset: report.videoOffset,
                                 videoLength: report.videoLength,
                                 presentationTimestampUs: report.presentationTimestampUs,
                                 pairedVideoURL: nil,
@@ -491,8 +557,8 @@ final class LivmoStore: ObservableObject {
                         )
                     case .livePhotoImage, .stillImage:
                         let msg = report.kind == .livePhotoImage
-                            ? L10n.s("这是苹果实况照片，请切到“相册”页扫描，或用“选文件”同时选入对应的 .mov", "Apple Live Photo — use the Gallery tab or pick the matching .mov via Files")
-                            : L10n.s("这是普通静态照片（不含动态视频）；如为苹果实况照片请同时选 .mov", "Ordinary still photo; for Apple Live Photos also pick its .mov via Files")
+                            ? L10n.s("苹果实况照片静态帧，请切到“相册”页扫描，或用“选文件”同时选入对应 .mov", "Apple Live Photo still — use the Gallery tab or pick its matching .mov via Files")
+                            : L10n.s("普通静态照片（不含动态视频）；如为苹果实况照片请同时选入 .mov", "Ordinary still photo; for Apple Live Photos also pick its .mov via Files")
                         pending.append(
                             MediaTaskItem(
                                 id: UUID().uuidString,
@@ -504,6 +570,7 @@ final class LivmoStore: ObservableObject {
                                 motionVersion: report.motionVersion,
                                 fileSize: report.fileSize,
                                 assetId: report.assetId,
+                                videoOffset: report.videoOffset,
                                 videoLength: report.videoLength,
                                 presentationTimestampUs: report.presentationTimestampUs,
                                 pairedVideoURL: nil,
@@ -526,6 +593,7 @@ final class LivmoStore: ObservableObject {
                             motionVersion: nil,
                             fileSize: UInt64(data.count),
                             assetId: nil,
+                            videoOffset: nil,
                             videoLength: nil,
                             presentationTimestampUs: nil,
                             pairedVideoURL: nil,
@@ -546,7 +614,7 @@ final class LivmoStore: ObservableObject {
         guard !urls.isEmpty else { return }
         Task {
             isProcessing = true
-            statusBanner = nil
+            dismissStatusBanner()
             let batchDir = workRoot.appendingPathComponent("import_\(Int(Date().timeIntervalSince1970 * 1000))", isDirectory: true)
             try? FileManager.default.createDirectory(at: batchDir, withIntermediateDirectories: true)
 
@@ -572,6 +640,7 @@ final class LivmoStore: ObservableObject {
                             motionVersion: nil,
                             fileSize: 0,
                             assetId: nil,
+                            videoOffset: nil,
                             videoLength: nil,
                             presentationTimestampUs: nil,
                             pairedVideoURL: nil,
@@ -606,6 +675,7 @@ final class LivmoStore: ObservableObject {
                             motionVersion: report.motionVersion,
                             fileSize: report.fileSize,
                             assetId: report.assetId,
+                            videoOffset: report.videoOffset,
                             videoLength: report.videoLength,
                             presentationTimestampUs: report.presentationTimestampUs,
                             pairedVideoURL: nil,
@@ -616,7 +686,6 @@ final class LivmoStore: ObservableObject {
                     let imgStem = stemOf(fileURL)
                     let imgAssetID = report.assetId
 
-                    // 1) Match video in same batch (stem, assetId, or core helper)
                     var pairURL: URL? = newVideos.first(where: { vf, vr in
                         !pairedVideos.contains(vf.path) &&
                             (stemOf(vf) == imgStem ||
@@ -629,7 +698,6 @@ final class LivmoStore: ObservableObject {
                         pairedVideos.insert(pairPath)
                     }
 
-                    // 2) Cross-match against previously imported standalone video in importItems
                     if pairURL == nil,
                        let existingVid = updatedExisting.first(where: { ex in
                            !consumedExistingIDs.contains(ex.id) &&
@@ -660,6 +728,7 @@ final class LivmoStore: ObservableObject {
                             motionVersion: report.motionVersion,
                             fileSize: report.fileSize,
                             assetId: report.assetId,
+                            videoOffset: report.videoOffset,
                             videoLength: report.videoLength,
                             presentationTimestampUs: report.presentationTimestampUs,
                             pairedVideoURL: pairURL,
@@ -699,6 +768,7 @@ final class LivmoStore: ObservableObject {
                             motionVersion: report.motionVersion,
                             fileSize: report.fileSize,
                             assetId: report.assetId,
+                            videoOffset: report.videoOffset,
                             videoLength: report.videoLength,
                             presentationTimestampUs: report.presentationTimestampUs,
                             pairedVideoURL: nil,
@@ -720,12 +790,18 @@ final class LivmoStore: ObservableObject {
         if selectedItemID == id { selectedItemID = importItems.first?.id }
     }
 
-    func clearCompletedImports() {
-        importItems.removeAll { $0.status == .done }
+    func removeCompletedImports() {
+        importItems.removeAll { $0.status == .done || $0.status == .skipped }
         if !importItems.contains(where: { $0.id == selectedItemID }) {
             selectedItemID = importItems.first?.id
         }
-        statusBanner = nil
+        dismissStatusBanner()
+    }
+
+    func clearAllImports() {
+        importItems.removeAll()
+        selectedItemID = nil
+        dismissStatusBanner()
     }
 
     func convertImportQueue() {
@@ -734,7 +810,7 @@ final class LivmoStore: ObservableObject {
     }
 
     func convertSelectedGalleryItems() {
-        let targets = galleryItems.filter { $0.selected && $0.isConvertible && $0.status != .done }
+        let targets = galleryItems.filter { $0.selected && $0.isConvertible }
         runBatchConvert(targets: targets, isGallery: true)
     }
 
@@ -756,7 +832,7 @@ final class LivmoStore: ObservableObject {
         for idx in importItems.indices where importItems[idx].status == .converting {
             importItems[idx].status = .ready
         }
-        statusBanner = L10n.s("已取消转换", "Conversion cancelled")
+        setBanner(L10n.s("已取消转换", "Conversion cancelled"))
     }
 
     func refreshCacheSize() {
@@ -780,6 +856,7 @@ final class LivmoStore: ObservableObject {
         })
 
         let root = workRoot
+        recentGalleryOutputs = []
         Task.detached {
             let fm = FileManager.default
             if let children = try? fm.contentsOfDirectory(at: root, includingPropertiesForKeys: nil) {
@@ -807,15 +884,20 @@ final class LivmoStore: ObservableObject {
         let mode: FfiConvertMode = compatMode ? .compat : .lossless
         let saveToPhotos = autoSaveToGallery
         let tc: FfiTranscoder? = compatMode ? transcoder : nil
-        let outDir = workRoot.appendingPathComponent("out_\(Int(Date().timeIntervalSince1970 * 1000))", isDirectory: true)
-        let tmpDir = workRoot.appendingPathComponent("convert_tmp_\(Int(Date().timeIntervalSince1970 * 1000))", isDirectory: true)
-        try? FileManager.default.createDirectory(at: outDir, withIntermediateDirectories: true)
+        let selectedTargetFormat = targetFormat
+        let batchToken = Int(Date().timeIntervalSince1970 * 1000)
+        let outRootDir = workRoot.appendingPathComponent("out_\(batchToken)", isDirectory: true)
+        let tmpDir = workRoot.appendingPathComponent("convert_tmp_\(batchToken)", isDirectory: true)
+        try? FileManager.default.createDirectory(at: outRootDir, withIntermediateDirectories: true)
         try? FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
 
         isProcessing = true
         convertDone = 0
         convertTotal = targets.count
-        statusBanner = nil
+        dismissStatusBanner()
+        if isGallery {
+            recentGalleryOutputs = []
+        }
 
         conversionTask = Task {
             defer {
@@ -827,18 +909,47 @@ final class LivmoStore: ObservableObject {
             }
 
             var okCount = 0
+            var skipCount = 0
             var failCount = 0
             var cancelled = false
+            var batchGalleryOuts: [URL] = []
 
-            for item in targets {
+            for (index, item) in targets.enumerated() {
                 if Task.isCancelled {
                     cancelled = true
                     break
                 }
+
+                let resolvedTarget: TargetFormat
+                switch selectedTargetFormat {
+                case .auto:
+                    resolvedTarget = item.isMotionPhoto ? .livePhoto : .motionPhoto
+                default:
+                    resolvedTarget = selectedTargetFormat
+                }
+
+                if item.alreadyMatchesTarget(resolvedTarget) {
+                    skipCount += 1
+                    let skipMsg = L10n.s(
+                        "已是\(resolvedTarget.shortLabel)，无需重复转换",
+                        "Already \(resolvedTarget.shortLabel); skipped"
+                    )
+                    updateItem(id: item.id, isGallery: isGallery) {
+                        $0.status = isGallery ? .ready : .skipped
+                        $0.selected = false
+                        $0.message = skipMsg
+                    }
+                    convertDone = okCount + skipCount + failCount
+                    continue
+                }
+
                 updateItem(id: item.id, isGallery: isGallery) {
                     $0.status = .converting
                     $0.message = nil
                 }
+
+                let itemOutDir = outRootDir.appendingPathComponent("\(index)", isDirectory: true)
+                try? FileManager.default.createDirectory(at: itemOutDir, withIntermediateDirectories: true)
 
                 do {
                     let resolvedInputURL: URL
@@ -855,28 +966,17 @@ final class LivmoStore: ObservableObject {
                         resolvedInputURL = img
                         resolvedVideoURL = vid
                     } else {
-                        throw FfiError.Message(message: "Missing input source")
+                        throw FfiError.Message(message: L10n.s("缺少源文件", "Missing input source"))
                     }
 
                     let outs: [URL]
                     let msg: String
 
-                    let resolvedTarget: TargetFormat
-                    switch targetFormat {
-                    case .auto:
-                        resolvedTarget = item.isMotionPhoto ? .livePhoto : .motionPhoto
-                    default:
-                        resolvedTarget = targetFormat
-                    }
-
                     switch resolvedTarget {
                     case .livePhoto:
-                        guard item.isMotionPhoto else {
-                            throw FfiError.Message(message: L10n.s("当前文件已是苹果实况照片", "Already an Apple Live Photo"))
-                        }
                         let res = try convertMotionToLive(
                             inputPath: resolvedInputURL.path,
-                            outputDir: outDir.path,
+                            outputDir: itemOutDir.path,
                             overwrite: true,
                             assetId: nil,
                             mode: mode,
@@ -886,14 +986,19 @@ final class LivmoStore: ObservableObject {
                         let vidOut = URL(fileURLWithPath: res.videoPath)
                         outs = [imgOut, vidOut]
                         if saveToPhotos {
-                            try await PhotosGalleryService.saveLivePhotoToLibrary(imageURL: imgOut, videoURL: vidOut)
+                            try await PhotosGalleryService.saveLivePhotoToLibrary(
+                                imageURL: imgOut,
+                                videoURL: vidOut,
+                                assetId: res.assetId,
+                                stillImageTimeUs: item.presentationTimestampUs ?? 0
+                            )
                         }
                         msg = L10n.s("已转为苹果实况照片", "Converted to Apple Live Photo")
                     case .motionPhoto:
                         let res = try convertLiveToMotion(
                             imagePath: resolvedInputURL.path,
                             videoPath: resolvedVideoURL?.path,
-                            outputDir: outDir.path,
+                            outputDir: itemOutDir.path,
                             overwrite: true,
                             mode: mode,
                             transcoder: tc
@@ -908,7 +1013,7 @@ final class LivmoStore: ObservableObject {
                         let res = try convertToHuaweiLive(
                             imagePath: resolvedInputURL.path,
                             videoPath: resolvedVideoURL?.path,
-                            outputDir: outDir.path,
+                            outputDir: itemOutDir.path,
                             overwrite: true,
                             mode: mode,
                             transcoder: tc
@@ -923,7 +1028,7 @@ final class LivmoStore: ObservableObject {
                         let res = try convertToVivoLive(
                             imagePath: resolvedInputURL.path,
                             videoPath: resolvedVideoURL?.path,
-                            outputDir: outDir.path,
+                            outputDir: itemOutDir.path,
                             overwrite: true,
                             mode: mode,
                             transcoder: tc
@@ -939,6 +1044,9 @@ final class LivmoStore: ObservableObject {
                     }
 
                     okCount += 1
+                    if isGallery {
+                        batchGalleryOuts.append(contentsOf: outs)
+                    }
                     updateItem(id: item.id, isGallery: isGallery) {
                         $0.status = .done
                         $0.selected = false
@@ -953,24 +1061,63 @@ final class LivmoStore: ObservableObject {
                     break
                 } catch {
                     failCount += 1
+                    let readable = Self.humanizeError(error)
                     updateItem(id: item.id, isGallery: isGallery) {
                         $0.status = .failed
-                        $0.message = error.localizedDescription
+                        $0.message = readable
                     }
                 }
-                convertDone = okCount + failCount
+                convertDone = okCount + skipCount + failCount
+            }
+
+            if isGallery {
+                recentGalleryOutputs = batchGalleryOuts
             }
 
             if !cancelled {
-                statusBanner = L10n.s(
-                    "转换完成：成功 \(okCount) 张，失败 \(failCount) 张",
-                    "Finished: \(okCount) succeeded, \(failCount) failed"
-                )
+                var summaryZh = "转换完成：成功 \(okCount) 张"
+                var summaryEn = "Finished: \(okCount) succeeded"
+                if skipCount > 0 {
+                    summaryZh += "，跳过同格式 \(skipCount) 张"
+                    summaryEn += ", \(skipCount) skipped"
+                }
+                if failCount > 0 {
+                    summaryZh += "，失败 \(failCount) 张（点条目查看详情）"
+                    summaryEn += ", \(failCount) failed (tap item for details)"
+                }
+                setBanner(L10n.s(summaryZh, summaryEn), isError: failCount > 0)
+
                 if saveToPhotos && okCount > 0 && hasGalleryPermission {
                     scanGallery()
                 }
             }
         }
+    }
+
+    private static func humanizeError(_ error: Error) -> String {
+        let ns = error as NSError
+        if ns.domain == PHPhotosErrorDomain {
+            switch ns.code {
+            case 3311:
+                return L10n.s(
+                    "无照片写入权限，请在系统设置中将照片权限改为“完全访问” (3311)",
+                    "Photos write permission denied — enable Full Access in Settings (3311)"
+                )
+            case 3164:
+                return L10n.s(
+                    "无法从 iCloud 下载原图，请检查网络或在系统相册中先加载原图 (3164)",
+                    "Unable to download original asset from iCloud — check network (3164)"
+                )
+            case 3302:
+                return L10n.s(
+                    "系统相册拒绝了该资源，建议开启“兼容模式”并确保照片权限为“完全访问” (3302)",
+                    "Photos rejected resource — enable Compatibility Mode & Full Photos Access (3302)"
+                )
+            default:
+                break
+            }
+        }
+        return error.localizedDescription
     }
 
     private func updateItem(id: String, isGallery: Bool, mutate: (inout MediaTaskItem) -> Void) {
@@ -999,6 +1146,7 @@ final class LivmoStore: ObservableObject {
                 motionVersion: asset.motionVersion,
                 fileSize: asset.fileSize,
                 assetId: asset.assetId,
+                videoOffset: asset.videoOffset,
                 videoLength: asset.videoLength,
                 presentationTimestampUs: asset.presentationTimestampUs,
                 pairedVideoURL: nil,

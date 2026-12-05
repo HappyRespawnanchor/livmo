@@ -3,6 +3,7 @@ use crate::error::LivmoError;
 const EXIF_HEADER: &[u8; 6] = b"Exif\0\0";
 const APPLE_MN_PREFIX: &[u8; 10] = b"Apple iOS\0";
 
+const TAG_ORIENTATION: u16 = 0x0112;
 const TAG_EXIF_IFD: u16 = 0x8769;
 const TAG_GPS_IFD: u16 = 0x8825;
 const TAG_INTEROP_IFD: u16 = 0xA005;
@@ -12,6 +13,7 @@ const TAG_JPEG_INTERCHANGE_FORMAT_LENGTH: u16 = 0x0202;
 const TAG_APPLE_CONTENT_ID: u16 = 0x0011;
 
 const TYPE_ASCII: u16 = 2;
+const TYPE_SHORT: u16 = 3;
 const TYPE_LONG: u16 = 4;
 const TYPE_UNDEFINED: u16 = 7;
 
@@ -297,6 +299,18 @@ pub fn write_apple_content_identifier(
             raw_value: new_mn,
         },
     );
+
+    // Normalize malformed Orientation tags (e.g. Xiaomi writing Orientation=0 as LONG),
+    // which can cause strict decoders like Apple PhotoKit / ImageIO to reject the resource.
+    if let Some(orient) = ifd0.iter_mut().find(|e| e.tag == TAG_ORIENTATION) {
+        let val = entry_as_u32(orient, endian).unwrap_or(0);
+        let safe_val: u16 = if (1..=8).contains(&val) { val as u16 } else { 1 };
+        orient.typ = TYPE_SHORT;
+        orient.count = 1;
+        let mut raw = Vec::with_capacity(2);
+        endian.write_u16(safe_val, &mut raw);
+        orient.raw_value = raw;
+    }
 
     // Ensure IFD0 has ExifIFD pointer placeholder (will be patched below).
     upsert_entry(

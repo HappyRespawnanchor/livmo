@@ -2,9 +2,9 @@ use std::path::Path;
 
 use livmo_core::{
     ConvertMode, ConvertOptions, ImageFormat, LivmoError, MediaKind, MediaTranscoder,
-    MotionPhotoOutput, MotionPhotoVersion, find_live_photo_video_pair, inspect_path,
-    live_to_motion_with_transcoder, motion_to_live_with_transcoder,
-    to_huawei_live_with_transcoder, to_vivo_live_with_transcoder,
+    MotionPhotoOutput, MotionPhotoVersion, extract_motion_video as core_extract_motion_video,
+    find_live_photo_video_pair, inspect_path, live_to_motion_with_transcoder,
+    motion_to_live_with_transcoder, to_huawei_live_with_transcoder, to_vivo_live_with_transcoder,
 };
 
 uniffi::setup_scaffolding!();
@@ -141,6 +141,14 @@ pub fn inspect_file(path: String) -> Result<FfiInspectReport, FfiError> {
 #[uniffi::export]
 pub fn find_live_photo_pair(image_path: String) -> Option<String> {
     find_live_photo_video_pair(Path::new(&image_path)).map(|p| p.display().to_string())
+}
+
+#[uniffi::export]
+pub fn extract_motion_video(input_path: String, output_path: String) -> Result<u64, FfiError> {
+    Ok(core_extract_motion_video(
+        Path::new(&input_path),
+        Path::new(&output_path),
+    )?)
 }
 
 #[uniffi::export]

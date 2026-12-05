@@ -5,42 +5,22 @@ import UIKit
 struct GalleryTabView: View {
     @EnvironmentObject private var store: LivmoStore
     let isRegularWidth: Bool
-    let onOpenSettings: () -> Void
     let onInspectMobile: () -> Void
 
-    @State private var tileFrames: [String: CGRect] = [:]
-    @State private var swipeMode: SwipeMode? = nil
-    @State private var dragTargetSelected: Bool? = nil
-    @State private var dragVisitedIDs: Set<String> = []
-
-    private enum SwipeMode {
-        case selecting
-        case scrolling
-    }
-
-    private var selectedConvertibleCount: Int {
-        store.galleryItems.filter { $0.selected && $0.isConvertible && $0.status != .done }.count
+    private var selectedItems: [MediaTaskItem] {
+        store.galleryItems.filter { $0.selected && $0.isConvertible }
     }
 
     private var visibleConvertibleItems: [MediaTaskItem] {
-        store.currentList.filter { $0.isConvertible && $0.status != .done }
+        store.currentList.filter(\.isConvertible)
     }
 
-    private var allVisibleSelected: Bool {
-        !visibleConvertibleItems.isEmpty && visibleConvertibleItems.allSatisfy(\.selected)
-    }
-
-    private func applySwipeSelection(id: String) {
-        guard let item = store.currentList.first(where: { $0.id == id }),
-              item.isConvertible, item.status != .done
-        else { return }
-        if dragTargetSelected == nil {
-            dragTargetSelected = !item.selected
-        }
-        if let target = dragTargetSelected, !dragVisitedIDs.contains(id) {
-            dragVisitedIDs.insert(id)
-            store.setGalleryItemSelected(id, selected: target)
-        }
+    private var allPreferredSelected: Bool {
+        guard !visibleConvertibleItems.isEmpty else { return false }
+        let fmt = store.targetFormat
+        let preferred = visibleConvertibleItems.filter { !$0.alreadyMatchesTarget(fmt) }
+        let pool = preferred.isEmpty ? visibleConvertibleItems : preferred
+        return pool.allSatisfy(\.selected)
     }
 
     var body: some View {
@@ -49,8 +29,6 @@ struct GalleryTabView: View {
         } else {
             HStack(spacing: 16) {
                 VStack(spacing: 10) {
-                    ActiveSettingsStrip(onTap: onOpenSettings)
-
                     if store.isLimitedGalleryAccess {
                         partialAccessBanner
                     }
@@ -69,8 +47,8 @@ struct GalleryTabView: View {
                                 store.toggleSelectAllCurrentGallery()
                             } label: {
                                 Label(
-                                    allVisibleSelected ? L10n.deselectAll : L10n.selectAll,
-                                    systemImage: allVisibleSelected ? "xmark.circle" : "checklist"
+                                    allPreferredSelected ? L10n.deselectAll : L10n.selectAll,
+                                    systemImage: allPreferredSelected ? "xmark.circle" : "checklist"
                                 )
                                 .font(.caption.weight(.semibold))
                                 .foregroundStyle(Color.livmoAccent)
@@ -82,29 +60,31 @@ struct GalleryTabView: View {
                         }
                     }
 
+                    StatusBannerBar()
+
                     if store.isScanningGallery && !store.isRefreshingGallery && !store.galleryItems.isEmpty {
-                        VStack(alignment: .leading, spacing: 6) {
+                        HStack(spacing: 8) {
+                            ProgressView()
+                                .scaleEffect(0.8)
                             Text(store.scanProgressText ?? L10n.galleryScanning)
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                                 .lineLimit(1)
-                            ProgressView()
-                                .progressViewStyle(.linear)
+                            Spacer()
                         }
                         .padding(.horizontal, 12)
-                        .padding(.vertical, 8)
+                        .padding(.vertical, 7)
                         .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12))
                     }
 
                     galleryGridContainer
 
-                    if selectedConvertibleCount > 0 || store.isProcessing {
-                        LivmoBatchActionBar(
-                            convertibleCount: selectedConvertibleCount,
-                            isProcessing: store.isProcessing,
-                            convertDone: store.convertDone,
-                            convertTotal: store.convertTotal,
-                            shareableURLs: [],
+                    if !store.galleryItems.isEmpty || store.isProcessing || !store.recentGalleryOutputs.isEmpty {
+                        LivmoConversionDock(
+                            convertibleCount: selectedItems.count,
+                            targetItems: selectedItems,
+                            shareableURLs: store.recentGalleryOutputs,
+                            showIdleHint: true,
                             onConvert: { store.convertSelectedGalleryItems() },
                             onCancel: { store.cancelConversion() }
                         )
@@ -126,7 +106,7 @@ struct GalleryTabView: View {
                 }
             }
             .padding(.horizontal, 16)
-            .padding(.vertical, 10)
+            .padding(.vertical, 8)
         }
     }
 
@@ -177,14 +157,15 @@ struct GalleryTabView: View {
             Image(systemName: "photo.on.rectangle")
                 .foregroundStyle(Color.livmoAccent)
             Text(L10n.partialAccessHint)
-                .font(.footnote.weight(.medium))
+                .font(.caption.weight(.medium))
                 .foregroundStyle(.secondary)
-            Spacer()
+                .lineLimit(2)
+            Spacer(minLength: 4)
             Button {
                 store.presentLimitedLibraryPicker()
             } label: {
                 Label(L10n.addMorePhotos, systemImage: "plus")
-                    .font(.footnote.weight(.semibold))
+                    .font(.caption.weight(.semibold))
                     .padding(.horizontal, 10)
                     .padding(.vertical, 5)
             }
@@ -196,23 +177,39 @@ struct GalleryTabView: View {
     }
 
     private var filterChipsBar: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
+        let allCount = store.galleryItems.count
+        let liveCount = store.galleryItems.filter(\.isLivePhoto).count
+        let googleCount = store.galleryItems.filter(\.isGoogleMotion).count
+        let huaweiCount = store.galleryItems.filter(\.isHuaweiLive).count
+        let vivoCount = store.galleryItems.filter(\.isVivoLive).count
+
+        return ScrollView(.horizontal, showsIndicators: false) {
             LivmoGlassContainer(spacing: 8) {
                 HStack(spacing: 8) {
                     FilterPill(
-                        title: "\(L10n.filterAll) (\(store.galleryItems.count))",
+                        title: "\(L10n.filterAll) (\(allCount))",
                         selected: store.galleryFilter == .all
                     ) { store.galleryFilter = .all }
 
                     FilterPill(
-                        title: "\(L10n.filterMotion) (\(store.galleryItems.filter(\.isMotionPhoto).count))",
-                        selected: store.galleryFilter == .motionOnly
-                    ) { store.galleryFilter = .motionOnly }
-
-                    FilterPill(
-                        title: "\(L10n.filterLive) (\(store.galleryItems.filter(\.isLivePhoto).count))",
+                        title: "\(L10n.filterLive) (\(liveCount))",
                         selected: store.galleryFilter == .liveOnly
                     ) { store.galleryFilter = .liveOnly }
+
+                    FilterPill(
+                        title: "\(L10n.filterGoogleMotion) (\(googleCount))",
+                        selected: store.galleryFilter == .googleMotion
+                    ) { store.galleryFilter = .googleMotion }
+
+                    FilterPill(
+                        title: "\(L10n.filterHuawei) (\(huaweiCount))",
+                        selected: store.galleryFilter == .huaweiLive
+                    ) { store.galleryFilter = .huaweiLive }
+
+                    FilterPill(
+                        title: "\(L10n.filterVivo) (\(vivoCount))",
+                        selected: store.galleryFilter == .vivoLive
+                    ) { store.galleryFilter = .vivoLive }
                 }
             }
         }
@@ -252,7 +249,7 @@ struct GalleryTabView: View {
                         }
                     }
                     .padding(32)
-                    .frame(maxWidth: .infinity, minHeight: 260)
+                    .frame(maxWidth: .infinity, minHeight: 240)
                     .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 20))
                 } else {
                     VStack(spacing: 12) {
@@ -269,48 +266,8 @@ struct GalleryTabView: View {
                                         if !isRegularWidth { onInspectMobile() }
                                     }
                                 )
-                                .background(
-                                    GeometryReader { geo in
-                                        Color.clear.preference(
-                                            key: GalleryTileFramePreferenceKey.self,
-                                            value: [item.id: geo.frame(in: .named("iosGalleryGrid"))]
-                                        )
-                                    }
-                                )
                             }
                         }
-                        .coordinateSpace(name: "iosGalleryGrid")
-                        .onPreferenceChange(GalleryTileFramePreferenceKey.self) { frames in
-                            tileFrames = frames
-                        }
-                        .simultaneousGesture(
-                            DragGesture(minimumDistance: 10, coordinateSpace: .named("iosGalleryGrid"))
-                                .onChanged { drag in
-                                    if swipeMode == nil {
-                                        let dx = abs(drag.translation.width)
-                                        let dy = abs(drag.translation.height)
-                                        if max(dx, dy) < 10 { return }
-                                        if dx > dy * 1.1 {
-                                            swipeMode = .selecting
-                                            if let startID = tileFrames.first(where: { $0.value.contains(drag.startLocation) })?.key {
-                                                applySwipeSelection(id: startID)
-                                            }
-                                        } else {
-                                            swipeMode = .scrolling
-                                            return
-                                        }
-                                    }
-                                    guard swipeMode == .selecting else { return }
-                                    if let hitID = tileFrames.first(where: { $0.value.contains(drag.location) })?.key {
-                                        applySwipeSelection(id: hitID)
-                                    }
-                                }
-                                .onEnded { _ in
-                                    swipeMode = nil
-                                    dragTargetSelected = nil
-                                    dragVisitedIDs.removeAll()
-                                }
-                        )
 
                         Text(L10n.playbackTipIos)
                             .font(.caption)
@@ -320,20 +277,13 @@ struct GalleryTabView: View {
                             .padding(.vertical, 10)
                             .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12))
                     }
-                    .padding(.bottom, 12)
+                    .padding(.bottom, 8)
                 }
             }
             .refreshable {
                 await store.refreshGallery()
             }
         }
-    }
-}
-
-private struct GalleryTileFramePreferenceKey: PreferenceKey {
-    static var defaultValue: [String: CGRect] = [:]
-    static func reduce(value: inout [String: CGRect], nextValue: () -> [String: CGRect]) {
-        value.merge(nextValue(), uniquingKeysWith: { _, new in new })
     }
 }
 
@@ -345,9 +295,9 @@ private struct FilterPill: View {
     var body: some View {
         Button(action: action) {
             Text(title)
-                .font(.subheadline.weight(.medium))
-                .padding(.horizontal, 14)
-                .padding(.vertical, 7)
+                .font(.footnote.weight(.medium))
+                .padding(.horizontal, 12)
+                .padding(.vertical, 6)
                 .livmoGlassPill(selected: selected)
                 .foregroundStyle(selected ? Color.white : Color.primary)
         }
@@ -355,12 +305,23 @@ private struct FilterPill: View {
     }
 }
 
-private struct GalleryPhotoTile: View {
+private struct GalleryPhotoTile: View, Equatable {
     let item: MediaTaskItem
     let onToggleSelect: () -> Void
     let onInspect: () -> Void
 
+    static func == (lhs: GalleryPhotoTile, rhs: GalleryPhotoTile) -> Bool {
+        lhs.item == rhs.item
+    }
+
     @State private var thumbnail: UIImage? = nil
+
+    private var badgeTitle: String {
+        if item.isHuaweiLive { return L10n.kindHuaweiLive }
+        if item.isVivoLive { return L10n.kindVivoLive }
+        if item.isMotionPhoto { return L10n.kindMotion }
+        return L10n.kindLive
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -380,76 +341,212 @@ private struct GalleryPhotoTile: View {
                     }
                     .clipped()
 
-                Text(item.isHuaweiLive ? L10n.kindHuaweiLive : (item.isVivoLive ? L10n.kindVivoLive : (item.isMotionPhoto ? L10n.kindMotion : L10n.kindLive)))
+                Text(badgeTitle)
                     .font(.caption2.weight(.semibold))
                     .padding(.horizontal, 7)
                     .padding(.vertical, 3)
                     .livmoGlassSurface(cornerRadius: 6)
                     .padding(6)
 
-                if item.status == .done || item.selected {
-                    VStack {
+                VStack {
+                    HStack {
+                        Spacer()
+                        selectionIndicator
+                            .padding(6)
+                    }
+                    Spacer()
+                    if item.status == .done && !item.selected {
                         HStack {
                             Spacer()
-                            Image(systemName: "checkmark.circle.fill")
-                                .font(.title3)
-                                .foregroundStyle(Color.livmoAccent)
-                                .background(Color.white, in: Circle())
+                            Text(L10n.s("已转", "Done"))
+                                .font(.system(size: 10, weight: .bold))
+                                .foregroundStyle(.white)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
+                                .background(Color.livmoAccent.opacity(0.88), in: Capsule())
                                 .padding(6)
                         }
-                        Spacer()
+                    } else if item.status == .converting {
+                        HStack {
+                            Spacer()
+                            ProgressView()
+                                .scaleEffect(0.75)
+                                .padding(5)
+                                .background(.ultraThinMaterial, in: Circle())
+                                .padding(6)
+                        }
                     }
                 }
             }
             .contentShape(Rectangle())
             .onTapGesture(perform: onToggleSelect)
 
-            HStack(spacing: 6) {
-                Text(item.message ?? item.displayName)
-                    .font(.caption)
-                    .lineLimit(1)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                Button(action: onInspect) {
-                    Image(systemName: "info.circle")
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
+            HStack(spacing: 4) {
+                Button {
+                    if item.status == .failed {
+                        onInspect()
+                    } else {
+                        onToggleSelect()
+                    }
+                } label: {
+                    Text(item.message ?? item.displayName)
+                        .font(.caption)
+                        .foregroundStyle(item.status == .failed ? Color.red : Color.primary)
+                        .lineLimit(1)
+                        .frame(maxWidth: .infinity, alignment: .leading)
                 }
                 .buttonStyle(.plain)
+
+                Button(action: onInspect) {
+                    Image(systemName: item.status == .failed ? "exclamationmark.circle.fill" : "play.circle.fill")
+                        .font(.system(size: 18))
+                        .foregroundStyle(item.status == .failed ? Color.red : Color.livmoAccent)
+                        .frame(width: 30, height: 28)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(L10n.previewPlay)
             }
-            .padding(.horizontal, 8)
-            .padding(.vertical, 7)
+            .padding(.leading, 8)
+            .padding(.trailing, 4)
+            .padding(.vertical, 4)
         }
         .background(
             item.selected ? Color.livmoAccent.opacity(0.16) : Color(.secondarySystemGroupedBackground),
             in: RoundedRectangle(cornerRadius: 14)
         )
+        .overlay(
+            RoundedRectangle(cornerRadius: 14)
+                .strokeBorder(item.selected ? Color.livmoAccent : Color.clear, lineWidth: 2)
+        )
         .clipShape(RoundedRectangle(cornerRadius: 14))
+        .contextMenu {
+            Button(action: onInspect) {
+                Label(L10n.previewPlay, systemImage: "play.circle")
+            }
+            Button(action: onToggleSelect) {
+                Label(
+                    item.selected ? L10n.s("取消勾选", "Deselect") : L10n.s("勾选转换", "Select"),
+                    systemImage: item.selected ? "xmark.circle" : "checkmark.circle"
+                )
+            }
+        }
         .task(id: item.assetIdentifier) {
             guard thumbnail == nil, let localId = item.assetIdentifier else { return }
+            if let cached = PhotoThumbnailLoader.cached(localIdentifier: localId) {
+                thumbnail = cached
+                return
+            }
             thumbnail = await PhotoThumbnailLoader.load(localIdentifier: localId)
+        }
+    }
+
+    @ViewBuilder
+    private var selectionIndicator: some View {
+        if item.selected {
+            Image(systemName: "checkmark.circle.fill")
+                .font(.title3)
+                .foregroundStyle(Color.livmoAccent)
+                .background(Color.white, in: Circle())
+        } else {
+            Circle()
+                .strokeBorder(Color.white.opacity(0.85), lineWidth: 1.6)
+                .background(Color.black.opacity(0.22), in: Circle())
+                .frame(width: 22, height: 22)
         }
     }
 }
 
 private enum PhotoThumbnailLoader {
     private static let manager = PHCachingImageManager()
+    private static let memCache: NSCache<NSString, UIImage> = {
+        let c = NSCache<NSString, UIImage>()
+        c.countLimit = 400
+        return c
+    }()
+
+    static func cached(localIdentifier: String) -> UIImage? {
+        memCache.object(forKey: localIdentifier as NSString)
+    }
 
     static func load(localIdentifier: String) async -> UIImage? {
-        let assets = PHAsset.fetchAssets(withLocalIdentifiers: [localIdentifier], options: nil)
-        guard let asset = assets.firstObject else { return nil }
-        return await withCheckedContinuation { continuation in
-            let opts = PHImageRequestOptions()
-            opts.deliveryMode = .highQualityFormat
-            opts.isNetworkAccessAllowed = false
-            opts.resizeMode = .fast
-            manager.requestImage(
-                for: asset,
-                targetSize: CGSize(width: 320, height: 320),
-                contentMode: .aspectFill,
-                options: opts
-            ) { image, _ in
-                continuation.resume(returning: image)
+        if let hit = memCache.object(forKey: localIdentifier as NSString) {
+            return hit
+        }
+
+        return await Task.detached(priority: .utility) { () -> UIImage? in
+            let assets = PHAsset.fetchAssets(withLocalIdentifiers: [localIdentifier], options: nil)
+            guard let asset = assets.firstObject else { return nil }
+
+            let state = RequestState()
+            return await withTaskCancellationHandler {
+                await withCheckedContinuation { (continuation: CheckedContinuation<UIImage?, Never>) in
+                    let opts = PHImageRequestOptions()
+                    opts.deliveryMode = .opportunistic
+                    opts.isNetworkAccessAllowed = false
+                    opts.resizeMode = .fast
+
+                    let reqId = manager.requestImage(
+                        for: asset,
+                        targetSize: CGSize(width: 280, height: 280),
+                        contentMode: .aspectFill,
+                        options: opts
+                    ) { image, info in
+                        let isDegraded = (info?[PHImageResultIsDegradedKey] as? Bool) ?? false
+                        let isCancelled = (info?[PHImageCancelledKey] as? Bool) ?? false
+                        let hasError = info?[PHImageErrorKey] != nil
+                        if isDegraded && !isCancelled && !hasError {
+                            return
+                        }
+                        if let image {
+                            memCache.setObject(image, forKey: localIdentifier as NSString)
+                        }
+                        state.resumeOnce(continuation, with: image)
+                    }
+                    state.setRequestId(reqId, manager: manager)
+                }
+            } onCancel: {
+                state.cancel(manager: manager)
             }
+        }.value
+    }
+
+    private final class RequestState: @unchecked Sendable {
+        private let lock = NSLock()
+        private var resumed = false
+        private var cancelled = false
+        private var requestId: PHImageRequestID = PHInvalidImageRequestID
+
+        func setRequestId(_ id: PHImageRequestID, manager: PHImageManager) {
+            lock.lock()
+            requestId = id
+            let shouldCancel = cancelled && !resumed
+            lock.unlock()
+            if shouldCancel && id != PHInvalidImageRequestID {
+                manager.cancelImageRequest(id)
+            }
+        }
+
+        func cancel(manager: PHImageManager) {
+            lock.lock()
+            cancelled = true
+            let id = requestId
+            let alreadyResumed = resumed
+            lock.unlock()
+            if !alreadyResumed && id != PHInvalidImageRequestID {
+                manager.cancelImageRequest(id)
+            }
+        }
+
+        func resumeOnce(_ continuation: CheckedContinuation<UIImage?, Never>, with image: UIImage?) {
+            lock.lock()
+            if resumed {
+                lock.unlock()
+                return
+            }
+            resumed = true
+            lock.unlock()
+            continuation.resume(returning: image)
         }
     }
 }

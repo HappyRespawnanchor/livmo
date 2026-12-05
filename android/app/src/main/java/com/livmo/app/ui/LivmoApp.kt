@@ -60,6 +60,7 @@ import androidx.compose.material.icons.rounded.ArrowDropDown
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Collections
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.DoneAll
@@ -71,10 +72,10 @@ import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Movie
 import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.PlayCircle
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Share
-import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.UploadFile
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
@@ -313,14 +314,6 @@ fun LivmoApp(vm: LivmoViewModel = viewModel()) {
                         }
                     },
                     actions = {
-                        if (state.activeTab == AppTab.Import && state.importItems.any { it.status == TaskStatus.Done }) {
-                            OutlinedButton(
-                                onClick = vm::clearCompleted,
-                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
-                            ) {
-                                Text(stringResource(R.string.clear_done), maxLines = 1)
-                            }
-                        }
                         IconButton(
                             onClick = {
                                 vm.clearSettingsMessage()
@@ -340,16 +333,16 @@ fun LivmoApp(vm: LivmoViewModel = viewModel()) {
                 if (!useNavRail) {
                     NavigationBar {
                         NavigationBarItem(
-                            selected = state.activeTab == AppTab.Import,
-                            onClick = { vm.setTab(AppTab.Import) },
-                            icon = { Icon(Icons.Rounded.UploadFile, contentDescription = null) },
-                            label = { Text(stringResource(R.string.tab_import), maxLines = 1) }
-                        )
-                        NavigationBarItem(
                             selected = state.activeTab == AppTab.Gallery,
                             onClick = { vm.setTab(AppTab.Gallery) },
                             icon = { Icon(Icons.Rounded.Collections, contentDescription = null) },
                             label = { Text(stringResource(R.string.tab_gallery), maxLines = 1) }
+                        )
+                        NavigationBarItem(
+                            selected = state.activeTab == AppTab.Import,
+                            onClick = { vm.setTab(AppTab.Import) },
+                            icon = { Icon(Icons.Rounded.UploadFile, contentDescription = null) },
+                            label = { Text(stringResource(R.string.tab_import), maxLines = 1) }
                         )
                     }
                 }
@@ -367,16 +360,16 @@ fun LivmoApp(vm: LivmoViewModel = viewModel()) {
                     ) {
                         Spacer(Modifier.height(if (isCompactHeight) 4.dp else 12.dp))
                         NavigationRailItem(
-                            selected = state.activeTab == AppTab.Import,
-                            onClick = { vm.setTab(AppTab.Import) },
-                            icon = { Icon(Icons.Rounded.UploadFile, contentDescription = null) },
-                            label = { Text(stringResource(R.string.tab_import), maxLines = 1) }
-                        )
-                        NavigationRailItem(
                             selected = state.activeTab == AppTab.Gallery,
                             onClick = { vm.setTab(AppTab.Gallery) },
                             icon = { Icon(Icons.Rounded.Collections, contentDescription = null) },
                             label = { Text(stringResource(R.string.tab_gallery), maxLines = 1) }
+                        )
+                        NavigationRailItem(
+                            selected = state.activeTab == AppTab.Import,
+                            onClick = { vm.setTab(AppTab.Import) },
+                            icon = { Icon(Icons.Rounded.UploadFile, contentDescription = null) },
+                            label = { Text(stringResource(R.string.tab_import), maxLines = 1) }
                         )
                     }
                 }
@@ -411,11 +404,7 @@ fun LivmoApp(vm: LivmoViewModel = viewModel()) {
                             onConvertSelected = vm::convertSelectedGalleryItems,
                             onCancelConversion = vm::cancelConversion,
                             onRetryItem = { id -> vm.retryItem(id, isGallery = true) },
-                            onOpenSettings = {
-                                vm.clearSettingsMessage()
-                                vm.refreshCacheSize()
-                                route = ScreenRoute.Settings
-                            },
+                            onDismissBanner = vm::dismissStatusBanner,
                             onToggleCompatMode = { vm.setCompatMode(!state.compatMode) },
                             onToggleAutoSave = { vm.setAutoSaveToGallery(!state.autoSaveToGallery) },
                             onTargetFormatChanged = vm::setTargetFormat,
@@ -435,11 +424,9 @@ fun LivmoApp(vm: LivmoViewModel = viewModel()) {
                             },
                             onRetryItem = { id -> vm.retryItem(id, isGallery = false) },
                             onRemoveItem = vm::removeImportItem,
-                            onOpenSettings = {
-                                vm.clearSettingsMessage()
-                                vm.refreshCacheSize()
-                                route = ScreenRoute.Settings
-                            },
+                            onRemoveCompleted = vm::removeCompletedImports,
+                            onClearQueue = vm::clearAllImports,
+                            onDismissBanner = vm::dismissStatusBanner,
                             onToggleCompatMode = { vm.setCompatMode(!state.compatMode) },
                             onToggleAutoSave = { vm.setAutoSaveToGallery(!state.autoSaveToGallery) },
                             onTargetFormatChanged = vm::setTargetFormat,
@@ -480,7 +467,7 @@ private fun GalleryTabContent(
     onConvertSelected: () -> Unit,
     onCancelConversion: () -> Unit,
     onRetryItem: (String) -> Unit,
-    onOpenSettings: () -> Unit,
+    onDismissBanner: () -> Unit,
     onToggleCompatMode: () -> Unit,
     onToggleAutoSave: () -> Unit,
     onTargetFormatChanged: (TargetFormat) -> Unit,
@@ -626,9 +613,11 @@ private fun GalleryTabContent(
         return
     }
 
-    val selectedCount = state.galleryItems.count { it.selected && it.isConvertible && it.status != TaskStatus.Done }
-    val visibleConvertible = state.currentList.filter { it.isConvertible && it.status != TaskStatus.Done }
-    val allVisibleSelected = visibleConvertible.isNotEmpty() && visibleConvertible.all { it.selected }
+    val selectedItems = state.galleryItems.filter { it.selected && it.isConvertible }
+    val selectedCount = selectedItems.size
+    val visibleConvertible = state.currentList.filter { it.isConvertible }
+    val preferredVisible = visibleConvertible.filter { !it.alreadyMatchesTarget(state.targetFormat) }.ifEmpty { visibleConvertible }
+    val allVisibleSelected = preferredVisible.isNotEmpty() && preferredVisible.all { it.selected }
 
     Row(
         modifier = Modifier
@@ -645,17 +634,6 @@ private fun GalleryTabContent(
                     .padding(bottom = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                CompactSettingsPill(
-                    compatMode = state.compatMode,
-                    autoSave = state.autoSaveToGallery,
-                    targetFormat = state.targetFormat,
-                    onToggleCompatMode = onToggleCompatMode,
-                    onToggleAutoSave = onToggleAutoSave,
-                    onTargetFormatChanged = onTargetFormatChanged,
-                    onOpenSettings = onOpenSettings,
-                    fillWidth = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
                 if (state.isPartialGalleryPermission) {
                     PartialAccessBanner(
                         onAddPhotos = onRequestPermission,
@@ -680,19 +658,31 @@ private fun GalleryTabContent(
                         )
                     }
                 }
-                StatusBannerStrip(state.statusBanner)
-                if (selectedCount > 0 || state.isProcessing) {
-                    Spacer(Modifier.weight(1f))
-                    ConvertActionButton(
-                        count = selectedCount,
-                        isProcessing = state.isProcessing,
-                        done = state.convertDone,
-                        total = state.convertTotal,
-                        onClick = onConvertSelected,
-                        onCancel = onCancelConversion,
-                        compact = true
-                    )
-                }
+                StatusBannerStrip(
+                    statusBanner = state.statusBanner,
+                    isError = state.statusBannerIsError,
+                    onDismiss = onDismissBanner
+                )
+                Spacer(Modifier.weight(1f))
+                ConversionBottomDock(
+                    compatMode = state.compatMode,
+                    autoSave = state.autoSaveToGallery,
+                    targetFormat = state.targetFormat,
+                    targetItems = selectedItems,
+                    convertibleCount = selectedCount,
+                    isProcessing = state.isProcessing,
+                    done = state.convertDone,
+                    total = state.convertTotal,
+                    shareOutputs = state.recentGalleryOutputs,
+                    showIdleHint = false,
+                    compact = true,
+                    onToggleCompatMode = onToggleCompatMode,
+                    onToggleAutoSave = onToggleAutoSave,
+                    onTargetFormatChanged = onTargetFormatChanged,
+                    onConvert = onConvertSelected,
+                    onCancel = onCancelConversion,
+                    onShare = onShare,
+                )
             }
             Column(
                 modifier = Modifier
@@ -717,18 +707,8 @@ private fun GalleryTabContent(
                 modifier = Modifier
                     .weight(1.2f)
                     .fillMaxHeight(),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
+                verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                CompactSettingsRow(
-                    compatMode = state.compatMode,
-                    autoSave = state.autoSaveToGallery,
-                    targetFormat = state.targetFormat,
-                    onToggleCompatMode = onToggleCompatMode,
-                    onToggleAutoSave = onToggleAutoSave,
-                    onTargetFormatChanged = onTargetFormatChanged,
-                    onOpenSettings = onOpenSettings,
-                    statusBanner = state.statusBanner,
-                )
                 if (state.isPartialGalleryPermission) {
                     PartialAccessBanner(
                         onAddPhotos = onRequestPermission,
@@ -779,6 +759,11 @@ private fun GalleryTabContent(
                         }
                     }
                 }
+                StatusBannerStrip(
+                    statusBanner = state.statusBanner,
+                    isError = state.statusBannerIsError,
+                    onDismiss = onDismissBanner
+                )
                 GalleryScanningBar(state = state)
                 GalleryGridArea(
                     state = state,
@@ -791,17 +776,27 @@ private fun GalleryTabContent(
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxWidth()
-                        .padding(bottom = if (selectedCount > 0 || state.isProcessing) 0.dp else 12.dp)
+                        .padding(bottom = if (state.galleryItems.isNotEmpty() || state.isProcessing || state.recentGalleryOutputs.isNotEmpty()) 0.dp else 12.dp)
                 )
-                if (selectedCount > 0 || state.isProcessing) {
-                    ConvertActionButton(
-                        count = selectedCount,
+                if (state.galleryItems.isNotEmpty() || state.isProcessing || state.recentGalleryOutputs.isNotEmpty()) {
+                    ConversionBottomDock(
+                        compatMode = state.compatMode,
+                        autoSave = state.autoSaveToGallery,
+                        targetFormat = state.targetFormat,
+                        targetItems = selectedItems,
+                        convertibleCount = selectedCount,
                         isProcessing = state.isProcessing,
                         done = state.convertDone,
                         total = state.convertTotal,
-                        onClick = onConvertSelected,
-                        onCancel = onCancelConversion,
+                        shareOutputs = state.recentGalleryOutputs,
+                        showIdleHint = true,
                         compact = false,
+                        onToggleCompatMode = onToggleCompatMode,
+                        onToggleAutoSave = onToggleAutoSave,
+                        onTargetFormatChanged = onTargetFormatChanged,
+                        onConvert = onConvertSelected,
+                        onCancel = onCancelConversion,
+                        onShare = onShare,
                         modifier = Modifier.padding(bottom = 8.dp)
                     )
                 }
@@ -1088,35 +1083,22 @@ private fun GalleryFilterChipsColumn(
     state: LivmoUiState,
     onFilterChanged: (GalleryFilter) -> Unit,
 ) {
+    val chips = listOf(
+        Triple(GalleryFilter.All, R.string.filter_all, state.galleryItems.size),
+        Triple(GalleryFilter.LiveOnly, R.string.filter_live, state.galleryItems.count { it.isLivePhoto }),
+        Triple(GalleryFilter.GoogleMotion, R.string.filter_google_motion, state.galleryItems.count { it.isGoogleMotion }),
+        Triple(GalleryFilter.HuaweiLive, R.string.filter_huawei, state.galleryItems.count { it.isHuaweiLive }),
+        Triple(GalleryFilter.VivoLive, R.string.filter_vivo, state.galleryItems.count { it.isVivoLive }),
+    )
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        FilterChip(
-            selected = state.galleryFilter == GalleryFilter.All,
-            onClick = { onFilterChanged(GalleryFilter.All) },
-            label = { Text("${stringResource(R.string.filter_all)} (${state.galleryItems.size})", maxLines = 1) },
-            modifier = Modifier.fillMaxWidth()
-        )
-        FilterChip(
-            selected = state.galleryFilter == GalleryFilter.MotionOnly,
-            onClick = { onFilterChanged(GalleryFilter.MotionOnly) },
-            label = {
-                Text(
-                    "${stringResource(R.string.filter_motion)} (${state.galleryItems.count { it.isMotionPhoto }})",
-                    maxLines = 1
-                )
-            },
-            modifier = Modifier.fillMaxWidth()
-        )
-        FilterChip(
-            selected = state.galleryFilter == GalleryFilter.LiveOnly,
-            onClick = { onFilterChanged(GalleryFilter.LiveOnly) },
-            label = {
-                Text(
-                    "${stringResource(R.string.filter_live)} (${state.galleryItems.count { it.isLivePhoto }})",
-                    maxLines = 1
-                )
-            },
-            modifier = Modifier.fillMaxWidth()
-        )
+        chips.forEach { (filter, labelRes, count) ->
+            FilterChip(
+                selected = state.galleryFilter == filter,
+                onClick = { onFilterChanged(filter) },
+                label = { Text("${stringResource(labelRes)} ($count)", maxLines = 1) },
+                modifier = Modifier.fillMaxWidth()
+            )
+        }
     }
 }
 
@@ -1186,36 +1168,25 @@ private fun GalleryFilterChipsRow(
     spacing: androidx.compose.ui.unit.Dp,
     modifier: Modifier = Modifier,
 ) {
+    val chips = listOf(
+        Triple(GalleryFilter.All, R.string.filter_all, state.galleryItems.size),
+        Triple(GalleryFilter.LiveOnly, R.string.filter_live, state.galleryItems.count { it.isLivePhoto }),
+        Triple(GalleryFilter.GoogleMotion, R.string.filter_google_motion, state.galleryItems.count { it.isGoogleMotion }),
+        Triple(GalleryFilter.HuaweiLive, R.string.filter_huawei, state.galleryItems.count { it.isHuaweiLive }),
+        Triple(GalleryFilter.VivoLive, R.string.filter_vivo, state.galleryItems.count { it.isVivoLive }),
+    )
     Row(
         modifier = modifier.horizontalScroll(rememberScrollState()),
         horizontalArrangement = Arrangement.spacedBy(spacing),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        FilterChip(
-            selected = state.galleryFilter == GalleryFilter.All,
-            onClick = { onFilterChanged(GalleryFilter.All) },
-            label = { Text("${stringResource(R.string.filter_all)} (${state.galleryItems.size})", maxLines = 1) }
-        )
-        FilterChip(
-            selected = state.galleryFilter == GalleryFilter.MotionOnly,
-            onClick = { onFilterChanged(GalleryFilter.MotionOnly) },
-            label = {
-                Text(
-                    "${stringResource(R.string.filter_motion)} (${state.galleryItems.count { it.isMotionPhoto }})",
-                    maxLines = 1
-                )
-            }
-        )
-        FilterChip(
-            selected = state.galleryFilter == GalleryFilter.LiveOnly,
-            onClick = { onFilterChanged(GalleryFilter.LiveOnly) },
-            label = {
-                Text(
-                    "${stringResource(R.string.filter_live)} (${state.galleryItems.count { it.isLivePhoto }})",
-                    maxLines = 1
-                )
-            }
-        )
+        chips.forEach { (filter, labelRes, count) ->
+            FilterChip(
+                selected = state.galleryFilter == filter,
+                onClick = { onFilterChanged(filter) },
+                label = { Text("${stringResource(labelRes)} ($count)", maxLines = 1) }
+            )
+        }
     }
 }
 
@@ -1337,53 +1308,77 @@ private fun GalleryPhotoCard(
                     )
                 }
 
-                // Selection / Done indicator
-                when {
-                    item.status == TaskStatus.Done -> {
-                        Icon(
-                            imageVector = Icons.Rounded.CheckCircle,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier
-                                .align(Alignment.TopEnd)
-                                .padding(6.dp)
-                                .size(24.dp)
-                                .background(Color.White, CircleShape)
+                // Selection indicator (top-right)
+                if (item.selected) {
+                    Icon(
+                        imageVector = Icons.Rounded.CheckCircle,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(6.dp)
+                            .size(24.dp)
+                            .background(Color.White, CircleShape)
+                    )
+                }
+
+                // Subtle Converted / Converting badge (bottom-end) so converted items remain selectable
+                if (item.status == TaskStatus.Done && !item.selected) {
+                    Surface(
+                        shape = CircleShape,
+                        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.9f),
+                        modifier = Modifier.align(Alignment.BottomEnd).padding(6.dp)
+                    ) {
+                        Text(
+                            text = stringResource(R.string.badge_done),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onPrimary,
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
                         )
                     }
-                    item.selected -> {
-                        Icon(
-                            imageVector = Icons.Rounded.CheckCircle,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier
-                                .align(Alignment.TopEnd)
-                                .padding(6.dp)
-                                .size(24.dp)
-                                .background(Color.White, CircleShape)
-                        )
-                    }
+                } else if (item.status == TaskStatus.Converting) {
+                    CircularProgressIndicator(
+                        strokeWidth = 2.dp,
+                        modifier = Modifier
+                            .align(Alignment.BottomEnd)
+                            .padding(6.dp)
+                            .size(20.dp)
+                    )
                 }
             }
 
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 8.dp, vertical = 6.dp),
+                    .padding(start = 8.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
                     text = item.message ?: item.displayName,
                     style = MaterialTheme.typography.labelMedium,
+                    color = if (item.status == TaskStatus.Failed) {
+                        MaterialTheme.colorScheme.error
+                    } else {
+                        MaterialTheme.colorScheme.onSurface
+                    },
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f)
                 )
-                IconButton(onClick = onInfoClick, modifier = Modifier.size(28.dp)) {
+                IconButton(onClick = onInfoClick, modifier = Modifier.size(30.dp)) {
                     Icon(
-                        imageVector = Icons.Rounded.Info,
-                        contentDescription = "Details",
-                        modifier = Modifier.size(16.dp)
+                        imageVector = if (item.status == TaskStatus.Failed) {
+                            Icons.Rounded.ErrorOutline
+                        } else {
+                            Icons.Rounded.PlayCircle
+                        },
+                        contentDescription = stringResource(R.string.preview_play),
+                        tint = if (item.status == TaskStatus.Failed) {
+                            MaterialTheme.colorScheme.error
+                        } else {
+                            MaterialTheme.colorScheme.primary
+                        },
+                        modifier = Modifier.size(20.dp)
                     )
                 }
             }
@@ -1403,13 +1398,17 @@ private fun ImportTabContent(
     onSelectItem: (String) -> Unit,
     onRetryItem: (String) -> Unit,
     onRemoveItem: (String) -> Unit,
-    onOpenSettings: () -> Unit,
+    onRemoveCompleted: () -> Unit,
+    onClearQueue: () -> Unit,
+    onDismissBanner: () -> Unit,
     onToggleCompatMode: () -> Unit,
     onToggleAutoSave: () -> Unit,
     onTargetFormatChanged: (TargetFormat) -> Unit,
     onShare: (List<String>) -> Unit,
 ) {
-    val convertibleCount = state.importItems.count { it.isConvertible && it.status != TaskStatus.Done }
+    val convertibleItems = state.importItems.filter { it.isConvertible && it.status != TaskStatus.Done }
+    val convertibleCount = convertibleItems.size
+    val hasRemovableCompleted = state.importItems.any { it.status == TaskStatus.Done || it.status == TaskStatus.Skipped }
     val allOutputFiles = remember(state.importItems) {
         state.importItems.flatMap { it.outputFiles }.distinct()
     }
@@ -1429,17 +1428,6 @@ private fun ImportTabContent(
                     .padding(bottom = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                CompactSettingsPill(
-                    compatMode = state.compatMode,
-                    autoSave = state.autoSaveToGallery,
-                    targetFormat = state.targetFormat,
-                    onToggleCompatMode = onToggleCompatMode,
-                    onToggleAutoSave = onToggleAutoSave,
-                    onTargetFormatChanged = onTargetFormatChanged,
-                    onOpenSettings = onOpenSettings,
-                    fillWidth = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
                 FilledTonalButton(
                     onClick = onPickPhotos,
                     modifier = Modifier.fillMaxWidth().height(42.dp)
@@ -1456,29 +1444,42 @@ private fun ImportTabContent(
                     Spacer(Modifier.width(6.dp))
                     Text(stringResource(R.string.pick_files), maxLines = 1)
                 }
-                if (allOutputFiles.isNotEmpty() && !state.isProcessing) {
+                if (state.importItems.isNotEmpty() && !state.isProcessing) {
                     OutlinedButton(
-                        onClick = { onShare(allOutputFiles) },
-                        modifier = Modifier.fillMaxWidth().height(38.dp)
+                        onClick = onClearQueue,
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                        modifier = Modifier.fillMaxWidth().height(36.dp)
                     ) {
-                        Icon(Icons.Rounded.Share, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Icon(Icons.Rounded.DeleteOutline, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(6.dp))
-                        Text("${stringResource(R.string.share_all_outputs)} (${allOutputFiles.size})", maxLines = 1)
+                        Text(stringResource(R.string.clear_queue), maxLines = 1)
                     }
                 }
-                StatusBannerStrip(state.statusBanner)
-                if (convertibleCount > 0 || state.isProcessing) {
-                    Spacer(Modifier.weight(1f))
-                    ConvertActionButton(
-                        count = convertibleCount,
-                        isProcessing = state.isProcessing,
-                        done = state.convertDone,
-                        total = state.convertTotal,
-                        onClick = onConvert,
-                        onCancel = onCancelConversion,
-                        compact = true
-                    )
-                }
+                StatusBannerStrip(
+                    statusBanner = state.statusBanner,
+                    isError = state.statusBannerIsError,
+                    onDismiss = onDismissBanner
+                )
+                Spacer(Modifier.weight(1f))
+                ConversionBottomDock(
+                    compatMode = state.compatMode,
+                    autoSave = state.autoSaveToGallery,
+                    targetFormat = state.targetFormat,
+                    targetItems = convertibleItems,
+                    convertibleCount = convertibleCount,
+                    isProcessing = state.isProcessing,
+                    done = state.convertDone,
+                    total = state.convertTotal,
+                    shareOutputs = allOutputFiles,
+                    showIdleHint = false,
+                    compact = true,
+                    onToggleCompatMode = onToggleCompatMode,
+                    onToggleAutoSave = onToggleAutoSave,
+                    onTargetFormatChanged = onTargetFormatChanged,
+                    onConvert = onConvert,
+                    onCancel = onCancelConversion,
+                    onShare = onShare,
+                )
             }
             ImportQueueArea(
                 state = state,
@@ -1496,19 +1497,8 @@ private fun ImportTabContent(
                 modifier = Modifier
                     .weight(1.1f)
                     .fillMaxHeight(),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
+                verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                CompactSettingsRow(
-                    compatMode = state.compatMode,
-                    autoSave = state.autoSaveToGallery,
-                    targetFormat = state.targetFormat,
-                    onToggleCompatMode = onToggleCompatMode,
-                    onToggleAutoSave = onToggleAutoSave,
-                    onTargetFormatChanged = onTargetFormatChanged,
-                    onOpenSettings = onOpenSettings,
-                    statusBanner = state.statusBanner,
-                )
-
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -1531,6 +1521,63 @@ private fun ImportTabContent(
                     }
                 }
 
+                StatusBannerStrip(
+                    statusBanner = state.statusBanner,
+                    isError = state.statusBannerIsError,
+                    onDismiss = onDismissBanner
+                )
+
+                if (state.importItems.isNotEmpty()) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = if (convertibleCount == 0) {
+                                stringResource(R.string.import_queue_summary_zero, state.importItems.size)
+                            } else {
+                                stringResource(R.string.import_queue_summary_ready, state.importItems.size, convertibleCount)
+                            },
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f).padding(end = 8.dp)
+                        )
+                        if (!state.isProcessing) {
+                            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                if (hasRemovableCompleted && convertibleCount > 0) {
+                                    TextButton(
+                                        onClick = onRemoveCompleted,
+                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                                        modifier = Modifier.height(30.dp)
+                                    ) {
+                                        Text(
+                                            stringResource(R.string.remove_done),
+                                            style = MaterialTheme.typography.labelMedium,
+                                            maxLines = 1
+                                        )
+                                    }
+                                }
+                                TextButton(
+                                    onClick = onClearQueue,
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                                    modifier = Modifier.height(30.dp)
+                                ) {
+                                    Icon(Icons.Rounded.DeleteOutline, contentDescription = null, modifier = Modifier.size(15.dp))
+                                    Spacer(Modifier.width(3.dp))
+                                    Text(
+                                        stringResource(R.string.clear_queue),
+                                        style = MaterialTheme.typography.labelMedium,
+                                        maxLines = 1
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
                 ImportQueueArea(
                     state = state,
                     isCompactHeight = false,
@@ -1540,41 +1587,28 @@ private fun ImportTabContent(
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxWidth()
-                        .padding(
-                            bottom = if (convertibleCount > 0 || state.isProcessing || allOutputFiles.isNotEmpty()) {
-                                0.dp
-                            } else {
-                                12.dp
-                            }
-                        )
                 )
 
-                if (allOutputFiles.isNotEmpty() && !state.isProcessing) {
-                    OutlinedButton(
-                        onClick = { onShare(allOutputFiles) },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(bottom = if (convertibleCount > 0) 0.dp else 10.dp)
-                            .height(42.dp)
-                    ) {
-                        Icon(Icons.Rounded.Share, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("${stringResource(R.string.share_all_outputs)} (${allOutputFiles.size})", maxLines = 1)
-                    }
-                }
-
-                if (convertibleCount > 0 || state.isProcessing) {
-                    ConvertActionButton(
-                        count = convertibleCount,
-                        isProcessing = state.isProcessing,
-                        done = state.convertDone,
-                        total = state.convertTotal,
-                        onClick = onConvert,
-                        onCancel = onCancelConversion,
-                        compact = false,
-                        modifier = Modifier.padding(bottom = 10.dp)
-                    )
-                }
+                ConversionBottomDock(
+                    compatMode = state.compatMode,
+                    autoSave = state.autoSaveToGallery,
+                    targetFormat = state.targetFormat,
+                    targetItems = convertibleItems,
+                    convertibleCount = convertibleCount,
+                    isProcessing = state.isProcessing,
+                    done = state.convertDone,
+                    total = state.convertTotal,
+                    shareOutputs = allOutputFiles,
+                    showIdleHint = false,
+                    compact = false,
+                    onToggleCompatMode = onToggleCompatMode,
+                    onToggleAutoSave = onToggleAutoSave,
+                    onTargetFormatChanged = onTargetFormatChanged,
+                    onConvert = onConvert,
+                    onCancel = onCancelConversion,
+                    onShare = onShare,
+                    modifier = Modifier.padding(bottom = 8.dp)
+                )
             }
         }
 
@@ -1721,158 +1755,321 @@ private fun ImportQueueArea(
 }
 
 @Composable
-private fun CompactSettingsRow(
-    compatMode: Boolean,
-    autoSave: Boolean,
-    targetFormat: TargetFormat,
-    onToggleCompatMode: () -> Unit,
-    onToggleAutoSave: () -> Unit,
-    onTargetFormatChanged: (TargetFormat) -> Unit,
-    onOpenSettings: () -> Unit,
-    statusBanner: String?,
-) {
-    Column(
-        modifier = Modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(6.dp)
-    ) {
-        CompactSettingsPill(
-            compatMode = compatMode,
-            autoSave = autoSave,
-            targetFormat = targetFormat,
-            onToggleCompatMode = onToggleCompatMode,
-            onToggleAutoSave = onToggleAutoSave,
-            onTargetFormatChanged = onTargetFormatChanged,
-            onOpenSettings = onOpenSettings,
-            fillWidth = true,
-            modifier = Modifier.fillMaxWidth()
-        )
-        StatusBannerStrip(statusBanner)
-    }
+private fun targetFormatLabel(fmt: TargetFormat): String = when (fmt) {
+    TargetFormat.Auto -> stringResource(R.string.target_format_auto)
+    TargetFormat.LivePhoto -> stringResource(R.string.target_format_live)
+    TargetFormat.MotionPhoto -> stringResource(R.string.target_format_motion)
+    TargetFormat.HuaweiLive -> stringResource(R.string.target_format_huawei)
+    TargetFormat.VivoLive -> stringResource(R.string.target_format_vivo)
 }
 
 @Composable
-private fun CompactSettingsPill(
+private fun resolvedTargetLabel(targetFormat: TargetFormat, items: List<MediaTaskItem>): String {
+    if (targetFormat != TargetFormat.Auto) return targetFormatLabel(targetFormat)
+    if (items.isEmpty()) return stringResource(R.string.target_format_auto)
+    if (items.all { it.isMotionPhoto }) return stringResource(R.string.target_format_live)
+    if (items.all { it.isLivePhoto }) return stringResource(R.string.target_format_motion)
+    return stringResource(R.string.target_format_auto)
+}
+
+@Composable
+private fun ConversionBottomDock(
     compatMode: Boolean,
     autoSave: Boolean,
     targetFormat: TargetFormat,
+    targetItems: List<MediaTaskItem>,
+    convertibleCount: Int,
+    isProcessing: Boolean,
+    done: Int,
+    total: Int,
+    shareOutputs: List<String>,
+    showIdleHint: Boolean,
+    compact: Boolean,
     onToggleCompatMode: () -> Unit,
     onToggleAutoSave: () -> Unit,
     onTargetFormatChanged: (TargetFormat) -> Unit,
-    onOpenSettings: () -> Unit,
-    fillWidth: Boolean = false,
+    onConvert: () -> Unit,
+    onCancel: () -> Unit,
+    onShare: (List<String>) -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    var menuExpanded by remember { mutableStateOf(false) }
+    val resolvedLabel = resolvedTargetLabel(targetFormat, targetItems)
+
     Surface(
-        shape = MaterialTheme.shapes.medium,
+        shape = MaterialTheme.shapes.large,
         color = MaterialTheme.colorScheme.surfaceContainerHigh,
-        modifier = modifier
+        modifier = modifier.fillMaxWidth()
     ) {
         Column(
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp)
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = if (compact) 8.dp else 10.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
+            // Output Configuration Row: explicit dropdown menu so it is unmistakably the Output Target
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                Surface(
-                    shape = MaterialTheme.shapes.small,
-                    color = if (compatMode) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerHighest,
-                    modifier = Modifier
-                        .clip(MaterialTheme.shapes.small)
-                        .clickable(onClick = onToggleCompatMode)
-                ) {
-                    Text(
-                        text = stringResource(if (compatMode) R.string.active_mode_compat else R.string.active_mode_lossless),
-                        style = MaterialTheme.typography.labelMedium,
-                        color = if (compatMode) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
-                    )
-                }
-                Surface(
-                    shape = MaterialTheme.shapes.small,
-                    color = if (autoSave) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surfaceContainerHighest,
-                    modifier = Modifier
-                        .clip(MaterialTheme.shapes.small)
-                        .clickable(onClick = onToggleAutoSave)
-                ) {
-                    Text(
-                        text = stringResource(if (autoSave) R.string.active_save_on else R.string.active_save_off),
-                        style = MaterialTheme.typography.labelMedium,
-                        color = if (autoSave) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
-                    )
-                }
-                if (fillWidth) {
-                    Spacer(Modifier.weight(1f))
-                }
-                IconButton(
-                    onClick = onOpenSettings,
-                    modifier = Modifier.size(30.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Tune,
-                        contentDescription = stringResource(R.string.settings_title),
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(18.dp)
-                    )
-                }
-            }
-
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                val options = listOf(
-                    TargetFormat.Auto to R.string.target_format_auto,
-                    TargetFormat.LivePhoto to R.string.target_format_live,
-                    TargetFormat.MotionPhoto to R.string.target_format_motion,
-                    TargetFormat.HuaweiLive to R.string.target_format_huawei,
-                    TargetFormat.VivoLive to R.string.target_format_vivo,
-                )
-                options.forEach { (fmt, labelRes) ->
-                    val selected = targetFormat == fmt
+                Box {
                     Surface(
                         shape = MaterialTheme.shapes.small,
-                        color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainer,
+                        color = MaterialTheme.colorScheme.primaryContainer,
                         modifier = Modifier
                             .clip(MaterialTheme.shapes.small)
-                            .clickable { onTargetFormatChanged(fmt) }
+                            .clickable { menuExpanded = true }
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Text(
+                                text = "${stringResource(R.string.output_label)}:",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.78f),
+                                maxLines = 1
+                            )
+                            Text(
+                                text = targetFormatLabel(targetFormat),
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                maxLines = 1
+                            )
+                            Icon(
+                                imageVector = Icons.Rounded.ArrowDropDown,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
+                    }
+                    DropdownMenu(
+                        expanded = menuExpanded,
+                        onDismissRequest = { menuExpanded = false }
+                    ) {
+                        val options = listOf(
+                            TargetFormat.Auto,
+                            TargetFormat.LivePhoto,
+                            TargetFormat.MotionPhoto,
+                            TargetFormat.HuaweiLive,
+                            TargetFormat.VivoLive,
+                        )
+                        options.forEach { fmt ->
+                            val isSelected = targetFormat == fmt
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        text = targetFormatLabel(fmt),
+                                        fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal
+                                    )
+                                },
+                                trailingIcon = if (isSelected) {
+                                    {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Check,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.primary
+                                        )
+                                    }
+                                } else null,
+                                onClick = {
+                                    menuExpanded = false
+                                    onTargetFormatChanged(fmt)
+                                }
+                            )
+                        }
+                    }
+                }
+
+                if (!compact) {
+                    Spacer(Modifier.weight(1f))
+                    Surface(
+                        shape = MaterialTheme.shapes.small,
+                        color = if (compatMode) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surfaceContainerHighest,
+                        modifier = Modifier
+                            .clip(MaterialTheme.shapes.small)
+                            .clickable(onClick = onToggleCompatMode)
                     ) {
                         Text(
-                            text = stringResource(labelRes),
-                            style = MaterialTheme.typography.labelMedium,
-                            color = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+                            text = stringResource(if (compatMode) R.string.active_mode_compat else R.string.active_mode_lossless),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (compatMode) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp)
+                        )
+                    }
+                    Surface(
+                        shape = MaterialTheme.shapes.small,
+                        color = if (autoSave) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surfaceContainerHighest,
+                        modifier = Modifier
+                            .clip(MaterialTheme.shapes.small)
+                            .clickable(onClick = onToggleAutoSave)
+                    ) {
+                        Text(
+                            text = stringResource(if (autoSave) R.string.active_save_on else R.string.active_save_off),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (autoSave) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp)
                         )
                     }
                 }
+            }
+
+            if (compact) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Surface(
+                        shape = MaterialTheme.shapes.small,
+                        color = if (compatMode) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surfaceContainerHighest,
+                        modifier = Modifier
+                            .clip(MaterialTheme.shapes.small)
+                            .clickable(onClick = onToggleCompatMode)
+                    ) {
+                        Text(
+                            text = stringResource(if (compatMode) R.string.active_mode_compat else R.string.active_mode_lossless),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (compatMode) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                        )
+                    }
+                    Surface(
+                        shape = MaterialTheme.shapes.small,
+                        color = if (autoSave) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surfaceContainerHighest,
+                        modifier = Modifier
+                            .clip(MaterialTheme.shapes.small)
+                            .clickable(onClick = onToggleAutoSave)
+                    ) {
+                        Text(
+                            text = stringResource(if (autoSave) R.string.active_save_on else R.string.active_save_off),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (autoSave) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                        )
+                    }
+                }
+            }
+
+            if (isProcessing) {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    if (total > 0) {
+                        Text(
+                            text = "${stringResource(R.string.convert_now)} ($done / $total)",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        LinearProgressIndicator(
+                            progress = { (done.toFloat() / total.coerceAtLeast(1)).coerceIn(0f, 1f) },
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    } else {
+                        LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                    }
+                    OutlinedButton(
+                        onClick = onCancel,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(if (compact) 36.dp else 40.dp)
+                    ) {
+                        Text(stringResource(R.string.cancel), maxLines = 1)
+                    }
+                }
+            } else if (convertibleCount > 0 || shareOutputs.isNotEmpty()) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    if (convertibleCount > 0) {
+                        Button(
+                            onClick = onConvert,
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(if (compact) 40.dp else 46.dp)
+                        ) {
+                            Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text(
+                                text = stringResource(R.string.convert_to_format, resolvedLabel, convertibleCount),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                    if (shareOutputs.isNotEmpty()) {
+                        OutlinedButton(
+                            onClick = { onShare(shareOutputs) },
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                            modifier = if (convertibleCount == 0) {
+                                Modifier.fillMaxWidth().height(if (compact) 38.dp else 44.dp)
+                            } else {
+                                Modifier.height(if (compact) 40.dp else 46.dp)
+                            }
+                        ) {
+                            Icon(Icons.Rounded.Share, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("${stringResource(R.string.share_all_outputs)} (${shareOutputs.size})", maxLines = 1)
+                        }
+                    }
+                }
+            } else if (showIdleHint) {
+                Text(
+                    text = stringResource(R.string.select_hint_for_convert),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.align(Alignment.CenterHorizontally)
+                )
             }
         }
     }
 }
 
 @Composable
-private fun StatusBannerStrip(statusBanner: String?) {
+private fun StatusBannerStrip(
+    statusBanner: String?,
+    isError: Boolean = false,
+    onDismiss: () -> Unit = {},
+) {
     AnimatedVisibility(visible = statusBanner != null) {
+        val bg = if (isError) MaterialTheme.colorScheme.errorContainer else MaterialTheme.colorScheme.tertiaryContainer
+        val fg = if (isError) MaterialTheme.colorScheme.onErrorContainer else MaterialTheme.colorScheme.onTertiaryContainer
         Surface(
             shape = MaterialTheme.shapes.small,
-            color = MaterialTheme.colorScheme.tertiaryContainer,
+            color = bg,
             modifier = Modifier.fillMaxWidth()
         ) {
-            Text(
-                text = statusBanner.orEmpty(),
-                style = MaterialTheme.typography.labelLarge,
-                color = MaterialTheme.colorScheme.onTertiaryContainer,
-                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
-            )
+            Row(
+                modifier = Modifier.padding(start = 12.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Icon(
+                    imageVector = if (isError) Icons.Rounded.ErrorOutline else Icons.Rounded.CheckCircle,
+                    contentDescription = null,
+                    tint = fg,
+                    modifier = Modifier.size(18.dp)
+                )
+                Text(
+                    text = statusBanner.orEmpty(),
+                    style = MaterialTheme.typography.labelLarge,
+                    color = fg,
+                    modifier = Modifier.weight(1f)
+                )
+                IconButton(onClick = onDismiss, modifier = Modifier.size(28.dp)) {
+                    Icon(
+                        imageVector = Icons.Rounded.Close,
+                        contentDescription = "Dismiss",
+                        tint = fg,
+                        modifier = Modifier.size(16.dp)
+                    )
+                }
+            }
         }
     }
 }
@@ -2685,48 +2882,39 @@ private fun resolvePreviewVideoUri(context: Context, item: MediaTaskItem): Uri? 
     }
     item.pairedVideoUri?.let { return it }
 
-    val videoLen = item.report.videoLength?.toLong() ?: return null
-    if (videoLen <= 0L) return null
-    val explicitOffset = item.report.videoOffset?.toLong()
-    val cacheTag = explicitOffset?.toString() ?: "tail"
-    val outFile = File(context.cacheDir, "preview_v2_${item.id.hashCode()}_${cacheTag}.mp4")
-    if (outFile.exists() && outFile.length() == videoLen) {
+    val outFile = File(context.cacheDir, "preview_v3_${item.id.hashCode()}.mp4")
+    if (outFile.exists() && outFile.length() > 128L) {
         return Uri.fromFile(outFile)
     }
 
     if (item.inputPath.isNotEmpty()) {
         val src = File(item.inputPath)
-        if (src.canRead() && src.length() > videoLen) {
-            runCatching {
-                val offset = explicitOffset
-                    ?: runCatching { uniffi.livmo_ffi.inspectFile(src.absolutePath).videoOffset?.toLong() }.getOrNull()
-                    ?: (src.length() - videoLen)
-                if (extractRangeToFile(src, offset, videoLen, outFile)) {
-                    return Uri.fromFile(outFile)
-                }
-            }
+        if (src.canRead()) {
+            val ok = runCatching {
+                uniffi.livmo_ffi.extractMotionVideo(src.absolutePath, outFile.absolutePath)
+                outFile.exists() && outFile.length() > 0L
+            }.getOrDefault(false)
+            if (ok) return Uri.fromFile(outFile)
         }
     }
 
     item.contentUri?.let { uri ->
-        runCatching {
-            val tmpInput = File(context.cacheDir, "preview_src_${item.id.hashCode()}")
-            try {
-                context.contentResolver.openInputStream(uri)?.use { input ->
-                    tmpInput.outputStream().use { output -> input.copyTo(output) }
-                }
-                val totalLen = tmpInput.length()
-                if (totalLen > videoLen) {
-                    val offset = explicitOffset
-                        ?: runCatching { uniffi.livmo_ffi.inspectFile(tmpInput.absolutePath).videoOffset?.toLong() }.getOrNull()
-                        ?: (totalLen - videoLen)
-                    if (extractRangeToFile(tmpInput, offset, videoLen, outFile)) {
-                        return Uri.fromFile(outFile)
-                    }
-                }
-            } finally {
-                tmpInput.delete()
+        val tmpInput = File(context.cacheDir, "preview_src_${item.id.hashCode()}")
+        try {
+            context.contentResolver.openInputStream(uri)?.use { input ->
+                tmpInput.outputStream().use { output -> input.copyTo(output) }
             }
+            if (tmpInput.length() > 0L) {
+                val ok = runCatching {
+                    uniffi.livmo_ffi.extractMotionVideo(tmpInput.absolutePath, outFile.absolutePath)
+                    outFile.exists() && outFile.length() > 0L
+                }.getOrDefault(false)
+                if (ok) return Uri.fromFile(outFile)
+            }
+        } catch (_: Throwable) {
+            // Fall through
+        } finally {
+            tmpInput.delete()
         }
     }
     return null
