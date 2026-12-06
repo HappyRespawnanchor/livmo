@@ -6,13 +6,19 @@ import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.ImageDecoder
+import android.graphics.Matrix
+import android.graphics.SurfaceTexture
+import android.media.MediaPlayer
 import android.net.Uri
 import android.os.Build
 import android.provider.MediaStore
 import android.provider.Settings
 import android.util.LruCache
 import android.util.Size
-import android.widget.VideoView
+import android.view.Surface
+import android.view.TextureView
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import com.livmo.app.media.GalleryStorage
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -23,8 +29,10 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.draganddrop.dragAndDropTarget
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.horizontalScroll
@@ -43,6 +51,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -117,6 +126,7 @@ import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
@@ -128,6 +138,10 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draganddrop.DragAndDropEvent
+import androidx.compose.ui.draganddrop.DragAndDropTarget
+import androidx.compose.ui.draganddrop.toAndroidDragEvent
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
@@ -471,6 +485,7 @@ fun LivmoApp(vm: LivmoViewModel = viewModel()) {
                             isCompactHeight = isCompactHeight,
                             onPickPhotos = openPhotoPicker,
                             onPickFiles = openFilePicker,
+                            onDropUris = vm::importUris,
                             onConvert = vm::convertImportQueue,
                             onCancelConversion = vm::cancelConversion,
                             onSelectItem = { id ->
@@ -1574,6 +1589,7 @@ private fun ImportTabContent(
     isCompactHeight: Boolean,
     onPickPhotos: () -> Unit,
     onPickFiles: () -> Unit,
+    onDropUris: (List<Uri>) -> Unit,
     onConvert: () -> Unit,
     onCancelConversion: () -> Unit,
     onSelectItem: (String) -> Unit,
@@ -1588,6 +1604,40 @@ private fun ImportTabContent(
     onTargetFormatChanged: (TargetFormat) -> Unit,
     onShare: (List<String>) -> Unit,
 ) {
+    val context = LocalContext.current
+    val isZh = LocalConfiguration.current.locales[0]?.language?.startsWith("zh") == true
+    var isDropTargeted by remember { mutableStateOf(false) }
+    val dropTarget = remember(onDropUris, context) {
+        object : DragAndDropTarget {
+            override fun onEntered(event: DragAndDropEvent) {
+                isDropTargeted = true
+            }
+
+            override fun onExited(event: DragAndDropEvent) {
+                isDropTargeted = false
+            }
+
+            override fun onEnded(event: DragAndDropEvent) {
+                isDropTargeted = false
+            }
+
+            override fun onDrop(event: DragAndDropEvent): Boolean {
+                isDropTargeted = false
+                val dragEvent = event.toAndroidDragEvent()
+                val clipData = dragEvent.clipData ?: return false
+                (context as? Activity)?.requestDragAndDropPermissions(dragEvent)
+                val uris = buildList {
+                    for (i in 0 until clipData.itemCount) {
+                        clipData.getItemAt(i)?.uri?.let(::add)
+                    }
+                }
+                if (uris.isEmpty()) return false
+                onDropUris(uris)
+                return true
+            }
+        }
+    }
+
     val convertibleItems = state.importItems.filter { it.isConvertible && it.status != TaskStatus.Done }
     val convertibleCount = convertibleItems.size
     val hasRemovableCompleted = state.importItems.any { it.status == TaskStatus.Done || it.status == TaskStatus.Skipped }
@@ -1595,12 +1645,30 @@ private fun ImportTabContent(
         state.importItems.flatMap { it.outputFiles }.distinct()
     }
 
-    Row(
+    Box(
         modifier = Modifier
             .fillMaxSize()
-            .padding(horizontal = 16.dp),
-        horizontalArrangement = Arrangement.spacedBy(16.dp)
+            .dragAndDropTarget(
+                shouldStartDragAndDrop = { event ->
+                    val desc = event.toAndroidDragEvent().clipDescription ?: return@dragAndDropTarget true
+                    if (desc.mimeTypeCount == 0) return@dragAndDropTarget true
+                    (0 until desc.mimeTypeCount).any { idx ->
+                        val mime = desc.getMimeType(idx)
+                        mime.startsWith("image/") ||
+                            mime.startsWith("video/") ||
+                            mime == "application/octet-stream" ||
+                            mime == "*/*"
+                    }
+                },
+                target = dropTarget,
+            )
     ) {
+        Row(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = 16.dp),
+            horizontalArrangement = Arrangement.spacedBy(16.dp)
+        ) {
         if (isCompactHeight && !isExpanded) {
             Column(
                 modifier = Modifier
@@ -1823,6 +1891,36 @@ private fun ImportTabContent(
                     onRetry = onRetryItem,
                     onShare = onShare
                 )
+            }
+        }
+    }
+
+        if (isDropTargeted) {
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(12.dp)
+                    .clip(MaterialTheme.shapes.extraLarge)
+                    .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.08f))
+                    .border(
+                        width = 2.dp,
+                        color = MaterialTheme.colorScheme.primary,
+                        shape = MaterialTheme.shapes.extraLarge
+                    )
+            ) {
+                Surface(
+                    shape = CircleShape,
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    shadowElevation = 4.dp
+                ) {
+                    Text(
+                        text = if (isZh) "松开以导入照片或视频" else "Drop photos or videos to import",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.padding(horizontal = 20.dp, vertical = 10.dp)
+                    )
+                }
             }
         }
     }
@@ -2192,7 +2290,7 @@ private fun ConversionBottomDock(
                 ) {
                     if (convertibleCount > 0) {
                         val allMatchTarget = targetItems.isNotEmpty() && targetItems.all { it.alreadyMatchesTarget(targetFormat) }
-                        val isZh = Locale.getDefault().language.startsWith("zh")
+                        val isZh = LocalConfiguration.current.locales[0]?.language?.startsWith("zh") == true
                         Button(
                             onClick = onConvert,
                             enabled = !allMatchTarget,
@@ -2980,7 +3078,14 @@ private fun InspectorDetailPane(
 
         MetaRow(if (isZh) "文件大小" else "File Size", formatSize(item.report.fileSize))
         item.report.videoLength?.let {
-            MetaRow(if (isZh) "内嵌视频大小" else "Embedded Video", formatSize(it))
+            MetaRow(
+                if (item.isMotionPhoto) {
+                    if (isZh) "内嵌视频大小" else "Embedded Video"
+                } else {
+                    if (isZh) "配对视频大小" else "Paired Video Size"
+                },
+                formatSize(it)
+            )
         }
         item.report.presentationTimestampUs?.let {
             MetaRow(if (isZh) "封面时间点" else "Cover Frame", "${it / 1000} ms")
@@ -3031,8 +3136,16 @@ private fun InspectorDetailPane(
 private fun DynamicPreviewCard(item: MediaTaskItem) {
     val context = LocalContext.current
     var wantsPlay by remember(item.id) { mutableStateOf(false) }
+    var videoReady by remember(item.id) { mutableStateOf(false) }
     var replayTrigger by remember(item.id) { mutableStateOf(0) }
     val coverBitmap = rememberTaskThumbnail(item, sizePx = 640)
+    val previewAspectRatio = remember(coverBitmap) {
+        if (coverBitmap != null && coverBitmap.height > 0) {
+            (coverBitmap.width.toFloat() / coverBitmap.height.toFloat()).coerceIn(0.68f, 1.85f)
+        } else {
+            4f / 3f
+        }
+    }
     val hasHdrGainMap by produceState(initialValue = false, item.id) {
         value = withContext(Dispatchers.IO) { detectItemHdrGainMap(context, item) }
     }
@@ -3041,113 +3154,94 @@ private fun DynamicPreviewCard(item: MediaTaskItem) {
             value = withContext(Dispatchers.IO) { resolvePreviewVideoUri(context, item) }
         }
     }
-    val isZh = Locale.getDefault().language.startsWith("zh")
+    val isZh = LocalConfiguration.current.locales[0]?.language?.startsWith("zh") == true
     val hdrSupported = Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE
+    val videoAlpha by animateFloatAsState(
+        targetValue = if (videoReady) 1f else 0f,
+        animationSpec = tween(durationMillis = 160),
+        label = "previewVideoAlpha"
+    )
 
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Box(
+            contentAlignment = Alignment.Center,
             modifier = Modifier
                 .fillMaxWidth()
-                .height(220.dp)
+                .heightIn(max = 320.dp)
+                .aspectRatio(previewAspectRatio, matchHeightConstraintsFirst = false)
                 .clip(MaterialTheme.shapes.large)
-        ) {
-            if (!wantsPlay) {
-                Surface(
-                    shape = MaterialTheme.shapes.large,
-                    color = MaterialTheme.colorScheme.surfaceContainerHighest,
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .combinedClickable(
+                .background(MaterialTheme.colorScheme.surfaceContainerHighest)
+                .then(
+                    if (!wantsPlay) {
+                        Modifier.combinedClickable(
                             onClick = { wantsPlay = true },
                             onLongClick = { wantsPlay = true }
                         )
+                    } else {
+                        Modifier
+                    }
+                )
+        ) {
+            if (coverBitmap != null) {
+                Image(
+                    bitmap = coverBitmap.asImageBitmap(),
+                    contentDescription = item.displayName,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
+
+            val uri = previewUri
+            if (wantsPlay && uri != null) {
+                SeamlessLoopingVideoSurface(
+                    uri = uri,
+                    replayTrigger = replayTrigger,
+                    onFirstFrameRendered = { videoReady = true },
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .alpha(videoAlpha)
+                )
+            }
+
+            if (!wantsPlay || !videoReady) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(Color.Black.copy(alpha = if (coverBitmap == null) 0.08f else 0.22f))
+                )
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        if (coverBitmap != null) {
-                            Image(
-                                bitmap = coverBitmap.asImageBitmap(),
-                                contentDescription = item.displayName,
-                                contentScale = ContentScale.Crop,
-                                modifier = Modifier.fillMaxSize()
-                            )
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .background(Color.Black.copy(alpha = 0.22f))
-                            )
-                        }
-                        Column(
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                    if (wantsPlay) {
+                        CircularProgressIndicator(
+                            color = Color.White,
+                            modifier = Modifier.size(28.dp)
+                        )
+                    } else {
+                        Surface(
+                            shape = CircleShape,
+                            color = Color.Black.copy(alpha = 0.55f)
                         ) {
-                            Surface(
-                                shape = CircleShape,
-                                color = Color.Black.copy(alpha = 0.55f)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.PlayArrow,
-                                    contentDescription = stringResource(R.string.preview_play),
-                                    tint = Color.White,
-                                    modifier = Modifier.padding(10.dp).size(28.dp)
-                                )
-                            }
-                            Surface(
-                                shape = CircleShape,
-                                color = Color.Black.copy(alpha = 0.48f)
-                            ) {
-                                Text(
-                                    text = if (isZh) "点击或长按播放动态" else "Tap or hold to play",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = Color.White,
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
-                                )
-                            }
+                            Icon(
+                                imageVector = Icons.Rounded.PlayArrow,
+                                contentDescription = stringResource(R.string.preview_play),
+                                tint = Color.White,
+                                modifier = Modifier.padding(10.dp).size(28.dp)
+                            )
+                        }
+                        Surface(
+                            shape = CircleShape,
+                            color = Color.Black.copy(alpha = 0.48f)
+                        ) {
+                            Text(
+                                text = if (isZh) "点击或长按播放动态" else "Tap or hold to play",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = Color.White,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                            )
                         }
                     }
-                }
-            } else if (previewUri == null) {
-                Surface(
-                    shape = MaterialTheme.shapes.large,
-                    color = MaterialTheme.colorScheme.surfaceContainer,
-                    modifier = Modifier.fillMaxSize()
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        CircularProgressIndicator(modifier = Modifier.size(28.dp))
-                    }
-                }
-            } else {
-                val uri = previewUri!!
-                Surface(
-                    shape = MaterialTheme.shapes.large,
-                    color = Color.Black,
-                    modifier = Modifier.fillMaxSize()
-                ) {
-                    var videoViewRef by remember { mutableStateOf<VideoView?>(null) }
-                    DisposableEffect(uri, replayTrigger) {
-                        videoViewRef?.let { vv ->
-                            vv.setVideoURI(uri)
-                            vv.setOnPreparedListener { mp ->
-                                mp.isLooping = true
-                                vv.start()
-                            }
-                        }
-                        onDispose {
-                            videoViewRef?.stopPlayback()
-                        }
-                    }
-                    AndroidView(
-                        factory = { ctx ->
-                            VideoView(ctx).apply {
-                                videoViewRef = this
-                                setVideoURI(uri)
-                                setOnPreparedListener { mp ->
-                                    mp.isLooping = true
-                                    start()
-                                }
-                            }
-                        },
-                        modifier = Modifier.fillMaxSize()
-                    )
                 }
             }
         }
@@ -3191,6 +3285,119 @@ private fun DynamicPreviewCard(item: MediaTaskItem) {
             }
         }
     }
+}
+
+@Composable
+private fun SeamlessLoopingVideoSurface(
+    uri: Uri,
+    replayTrigger: Int,
+    onFirstFrameRendered: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val context = LocalContext.current
+    val playerHolder = remember(uri) { arrayOfNulls<MediaPlayer>(1) }
+    val videoSize = remember(uri) { intArrayOf(0, 0) }
+    var textureViewRef by remember(uri) { mutableStateOf<TextureView?>(null) }
+
+    fun applyCenterCrop(tv: TextureView) {
+        val vw = videoSize[0].toFloat()
+        val vh = videoSize[1].toFloat()
+        val tw = tv.width.toFloat()
+        val th = tv.height.toFloat()
+        if (vw <= 0f || vh <= 0f || tw <= 0f || th <= 0f) return
+        val scale = maxOf(tw / vw, th / vh)
+        val sx = (vw * scale) / tw
+        val sy = (vh * scale) / th
+        val matrix = Matrix().apply {
+            setScale(sx, sy, tw / 2f, th / 2f)
+        }
+        tv.setTransform(matrix)
+    }
+
+    LaunchedEffect(replayTrigger) {
+        if (replayTrigger > 0) {
+            playerHolder[0]?.let { mp ->
+                runCatching {
+                    mp.seekTo(0)
+                    mp.start()
+                }
+            }
+        }
+    }
+
+    DisposableEffect(uri) {
+        onDispose {
+            playerHolder[0]?.let { mp ->
+                runCatching {
+                    mp.stop()
+                    mp.release()
+                }
+            }
+            playerHolder[0] = null
+        }
+    }
+
+    AndroidView(
+        factory = { ctx ->
+            TextureView(ctx).apply {
+                val tv = this
+                textureViewRef = tv
+                isOpaque = false
+                surfaceTextureListener = object : TextureView.SurfaceTextureListener {
+                    override fun onSurfaceTextureAvailable(st: SurfaceTexture, w: Int, h: Int) {
+                        val surface = Surface(st)
+                        val mp = MediaPlayer().apply {
+                            setDataSource(context, uri)
+                            setSurface(surface)
+                            isLooping = true
+                            setOnVideoSizeChangedListener { _, width, height ->
+                                videoSize[0] = width
+                                videoSize[1] = height
+                                applyCenterCrop(tv)
+                            }
+                            setOnInfoListener { _, what, _ ->
+                                if (what == MediaPlayer.MEDIA_INFO_VIDEO_RENDERING_START) {
+                                    onFirstFrameRendered()
+                                }
+                                false
+                            }
+                            setOnPreparedListener { prepared ->
+                                videoSize[0] = prepared.videoWidth
+                                videoSize[1] = prepared.videoHeight
+                                applyCenterCrop(tv)
+                                prepared.start()
+                                onFirstFrameRendered()
+                            }
+                            prepareAsync()
+                        }
+                        playerHolder[0] = mp
+                    }
+
+                    override fun onSurfaceTextureSizeChanged(st: SurfaceTexture, w: Int, h: Int) {
+                        applyCenterCrop(tv)
+                    }
+
+                    override fun onSurfaceTextureDestroyed(st: SurfaceTexture): Boolean {
+                        playerHolder[0]?.let { mp ->
+                            runCatching {
+                                mp.stop()
+                                mp.release()
+                            }
+                        }
+                        playerHolder[0] = null
+                        return true
+                    }
+
+                    override fun onSurfaceTextureUpdated(st: SurfaceTexture) = Unit
+                }
+            }
+        },
+        update = { tv ->
+            textureViewRef = tv
+            applyCenterCrop(tv)
+        },
+        modifier = modifier
+    )
 }
 
 private fun detectItemHdrGainMap(context: Context, item: MediaTaskItem): Boolean {

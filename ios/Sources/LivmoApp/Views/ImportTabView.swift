@@ -11,6 +11,7 @@ struct ImportTabView: View {
 
     @State private var showLegacyPicker = false
     @State private var showFileImporter = false
+    @State private var isDropTargeted = false
 
     private var convertibleItems: [MediaTaskItem] {
         store.importItems.filter { $0.isConvertible && $0.status != .done }
@@ -92,6 +93,7 @@ struct ImportTabView: View {
                             .listRowSeparator(.hidden)
                     }
                     .listStyle(.plain)
+                    .modifier(HiddenScrollBackgroundModifier())
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -123,6 +125,32 @@ struct ImportTabView: View {
         }
         .padding(.horizontal, 16)
         .padding(.top, 8)
+        .overlay {
+            if isDropTargeted {
+                RoundedRectangle(cornerRadius: 20)
+                    .strokeBorder(Color.livmoAccent, style: StrokeStyle(lineWidth: 2.5, dash: [8, 6]))
+                    .background(Color.livmoAccent.opacity(0.08), in: RoundedRectangle(cornerRadius: 20))
+                    .overlay {
+                        Label(
+                            L10n.s("松开以导入照片或视频", "Drop photos or videos to import"),
+                            systemImage: "square.and.arrow.down.on.square"
+                        )
+                        .font(.headline)
+                        .foregroundStyle(Color.livmoAccent)
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 10)
+                        .background(.ultraThinMaterial, in: Capsule())
+                    }
+                    .padding(12)
+                    .allowsHitTesting(false)
+            }
+        }
+        .onDrop(
+            of: [.fileURL, .image, .movie, .quickTimeMovie, .mpeg4Movie, .data],
+            isTargeted: $isDropTargeted
+        ) { providers in
+            handleDroppedProviders(providers)
+        }
         .sheet(isPresented: $showLegacyPicker) {
             LegacyPhotosPickerSheet { urls in
                 store.importFileURLs(urls)
@@ -137,6 +165,99 @@ struct ImportTabView: View {
                 store.importFileURLs(urls)
             }
         }
+    }
+
+    private func handleDroppedProviders(_ providers: [NSItemProvider]) -> Bool {
+        guard !providers.isEmpty else { return false }
+        let tmpDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("livmo_drop_\(UUID().uuidString)", isDirectory: true)
+        try? FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+
+        let group = DispatchGroup()
+        let collector = PickedURLCollector()
+
+        for provider in providers {
+            if provider.canLoadObject(ofClass: PHLivePhoto.self) {
+                group.enter()
+                provider.loadObject(ofClass: PHLivePhoto.self) { obj, _ in
+                    guard let livePhoto = obj as? PHLivePhoto else {
+                        group.leave()
+                        return
+                    }
+                    Task {
+                        if let (imgURL, vidURL) = try? await PhotosGalleryService.exportLivePhotoFiles(livePhoto, workingDir: tmpDir) {
+                            collector.append(imgURL)
+                            if let vidURL { collector.append(vidURL) }
+                        }
+                        group.leave()
+                    }
+                }
+                continue
+            }
+
+            let preferredType = [
+                UTType.image.identifier,
+                UTType.movie.identifier,
+                UTType.data.identifier,
+            ].first(where: { provider.hasItemConformingToTypeIdentifier($0) })
+
+            if let typeId = preferredType {
+                group.enter()
+                provider.loadFileRepresentation(forTypeIdentifier: typeId) { srcURL, _ in
+                    defer { group.leave() }
+                    guard let srcURL else { return }
+                    let dest = uniqueDroppedURL(in: tmpDir, filename: srcURL.lastPathComponent)
+                    if (try? FileManager.default.copyItem(at: srcURL, to: dest)) != nil {
+                        collector.append(dest)
+                    }
+                }
+            } else if provider.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) {
+                group.enter()
+                provider.loadItem(forTypeIdentifier: UTType.fileURL.identifier, options: nil) { item, _ in
+                    defer { group.leave() }
+                    let url: URL? = if let u = item as? URL {
+                        u
+                    } else if let d = item as? Data {
+                        URL(dataRepresentation: d, relativeTo: nil)
+                    } else {
+                        nil
+                    }
+                    guard let srcURL = url else { return }
+                    let accessed = srcURL.startAccessingSecurityScopedResource()
+                    defer { if accessed { srcURL.stopAccessingSecurityScopedResource() } }
+                    let dest = uniqueDroppedURL(in: tmpDir, filename: srcURL.lastPathComponent)
+                    if (try? FileManager.default.copyItem(at: srcURL, to: dest)) != nil {
+                        collector.append(dest)
+                    }
+                }
+            }
+        }
+
+        group.notify(queue: .main) {
+            let urls = collector.snapshot()
+            if urls.isEmpty {
+                try? FileManager.default.removeItem(at: tmpDir)
+            } else {
+                store.importFileURLs(urls, cleanupDir: tmpDir)
+            }
+        }
+        return true
+    }
+
+    private func uniqueDroppedURL(in dir: URL, filename: String) -> URL {
+        var candidate = dir.appendingPathComponent(filename.isEmpty ? "dropped_media" : filename)
+        if !FileManager.default.fileExists(atPath: candidate.path) {
+            return candidate
+        }
+        let base = candidate.deletingPathExtension().lastPathComponent
+        let ext = candidate.pathExtension
+        var n = 1
+        while FileManager.default.fileExists(atPath: candidate.path) {
+            let name = ext.isEmpty ? "\(base)_\(n)" : "\(base)_\(n).\(ext)"
+            candidate = dir.appendingPathComponent(name)
+            n += 1
+        }
+        return candidate
     }
 
     private var queueHeaderBar: some View {
@@ -220,6 +341,18 @@ struct ImportTabView: View {
                 .frame(width: size, height: size)
             LivmoMarkView(size: iconSize + 6)
                 .foregroundStyle(Color.livmoAccent)
+        }
+    }
+}
+
+private struct HiddenScrollBackgroundModifier: ViewModifier {
+    func body(content: Content) -> some View {
+        if #available(iOS 16.0, *) {
+            content.scrollContentBackground(.hidden)
+        } else {
+            content.onAppear {
+                UITableView.appearance().backgroundColor = .clear
+            }
         }
     }
 }

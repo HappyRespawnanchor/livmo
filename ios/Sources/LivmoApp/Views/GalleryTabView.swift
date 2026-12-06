@@ -56,7 +56,7 @@ struct GalleryTabView: View {
 
                     StatusBannerBar()
 
-                    if store.isScanningGallery && !store.isRefreshingGallery && !store.galleryItems.isEmpty {
+                    if store.isScanningGallery && !store.galleryItems.isEmpty && (!store.isRefreshingGallery || ProcessInfo.processInfo.operatingSystemVersion.majorVersion < 16) {
                         HStack(spacing: 8) {
                             ProgressView()
                                 .scaleEffect(0.8)
@@ -296,8 +296,21 @@ struct GalleryTabView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 20))
         } else {
-            ScrollView {
-                if store.currentList.isEmpty {
+            galleryScrollView
+        }
+    }
+
+    @ViewBuilder
+    private var galleryScrollView: some View {
+        let scroll = ScrollView {
+            if #unavailable(iOS 16.0) {
+                LegacyScrollViewRefreshBridge(
+                    isRefreshing: store.isRefreshingGallery,
+                    onRefresh: { await store.refreshGallery() }
+                )
+                .frame(width: 0, height: 0)
+            }
+            if store.currentList.isEmpty {
                     VStack(spacing: 14) {
                         Text(L10n.galleryEmptyResult)
                             .font(.subheadline)
@@ -398,8 +411,78 @@ struct GalleryTabView: View {
                     .padding(.bottom, showFloatingDock ? 142 : 16)
                 }
             }
-            .refreshable {
+        if #available(iOS 16.0, *) {
+            scroll.refreshable {
                 await store.refreshGallery()
+            }
+        } else {
+            scroll
+        }
+    }
+}
+
+private struct LegacyScrollViewRefreshBridge: UIViewRepresentable {
+    let isRefreshing: Bool
+    let onRefresh: @MainActor () async -> Void
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(onRefresh: onRefresh)
+    }
+
+    func makeUIView(context: Context) -> UIView {
+        let v = UIView(frame: .zero)
+        v.isUserInteractionEnabled = false
+        return v
+    }
+
+    func updateUIView(_ uiView: UIView, context: Context) {
+        context.coordinator.onRefresh = onRefresh
+        DispatchQueue.main.async {
+            guard let scrollView = findEnclosingScrollView(from: uiView) else { return }
+            context.coordinator.attach(to: scrollView)
+            context.coordinator.syncRefreshingState(isRefreshing)
+        }
+    }
+
+    private func findEnclosingScrollView(from view: UIView) -> UIScrollView? {
+        var cur: UIView? = view.superview
+        while let v = cur {
+            if let sv = v as? UIScrollView { return sv }
+            cur = v.superview
+        }
+        return nil
+    }
+
+    final class Coordinator: NSObject {
+        var onRefresh: @MainActor () async -> Void
+        private weak var attachedScrollView: UIScrollView?
+        private weak var refreshControl: UIRefreshControl?
+
+        init(onRefresh: @escaping @MainActor () async -> Void) {
+            self.onRefresh = onRefresh
+        }
+
+        func attach(to scrollView: UIScrollView) {
+            guard attachedScrollView !== scrollView else { return }
+            attachedScrollView = scrollView
+            scrollView.alwaysBounceVertical = true
+            let rc = UIRefreshControl()
+            rc.addTarget(self, action: #selector(handleRefresh(_:)), for: .valueChanged)
+            scrollView.refreshControl = rc
+            refreshControl = rc
+        }
+
+        func syncRefreshingState(_ isRefreshing: Bool) {
+            guard let rc = refreshControl else { return }
+            if !isRefreshing && rc.isRefreshing {
+                rc.endRefreshing()
+            }
+        }
+
+        @objc private func handleRefresh(_ sender: UIRefreshControl) {
+            Task { @MainActor in
+                await onRefresh()
+                sender.endRefreshing()
             }
         }
     }

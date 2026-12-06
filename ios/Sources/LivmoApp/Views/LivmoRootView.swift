@@ -107,6 +107,8 @@ struct LivmoRootView: View {
         }
         .navigationTitle(tab == .import ? L10n.tabImport : L10n.tabGallery)
         .navigationBarTitleDisplayMode(.inline)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(Color(.systemGroupedBackground).ignoresSafeArea())
         .modifier(
             RootToolbarModifier(
                 isRegularWidth: isRegularWidth,
@@ -577,6 +579,8 @@ struct InspectorSheetView: View {
     var body: some View {
         LivmoNavigationContainer {
             InspectorPaneView(item: item, onRetry: onRetry)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(Color(.systemGroupedBackground).ignoresSafeArea())
                 .navigationTitle(L10n.s("预览与详情", "Preview & Details"))
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
@@ -625,19 +629,53 @@ private final class LoopingPlayerContainerView: UIView {
 
 private struct LoopingVideoSurface: UIViewRepresentable {
     let player: AVPlayer
+    let onReadyForDisplay: () -> Void
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(onReadyForDisplay: onReadyForDisplay)
+    }
 
     func makeUIView(context: Context) -> LoopingPlayerContainerView {
         let view = LoopingPlayerContainerView()
-        view.backgroundColor = .black
+        view.backgroundColor = .clear
         view.isUserInteractionEnabled = false
-        view.playerLayer.videoGravity = .resizeAspect
+        view.playerLayer.videoGravity = .resizeAspectFill
         view.playerLayer.player = player
+        context.coordinator.observe(layer: view.playerLayer)
         return view
     }
 
     func updateUIView(_ uiView: LoopingPlayerContainerView, context: Context) {
         if uiView.playerLayer.player !== player {
             uiView.playerLayer.player = player
+        }
+        context.coordinator.onReadyForDisplay = onReadyForDisplay
+        if uiView.playerLayer.isReadyForDisplay {
+            DispatchQueue.main.async {
+                onReadyForDisplay()
+            }
+        }
+    }
+
+    final class Coordinator: NSObject {
+        var onReadyForDisplay: () -> Void
+        private var readyObservation: NSKeyValueObservation?
+
+        init(onReadyForDisplay: @escaping () -> Void) {
+            self.onReadyForDisplay = onReadyForDisplay
+        }
+
+        func observe(layer: AVPlayerLayer) {
+            readyObservation = layer.observe(\.isReadyForDisplay, options: [.initial, .new]) { [weak self] layer, _ in
+                guard layer.isReadyForDisplay else { return }
+                DispatchQueue.main.async {
+                    self?.onReadyForDisplay()
+                }
+            }
+        }
+
+        deinit {
+            readyObservation?.invalidate()
         }
     }
 }
@@ -650,12 +688,19 @@ struct DynamicPreviewPlayerCard: View {
     @State private var endObserver: NSObjectProtocol?
     @State private var tempPreviewDir: URL?
     @State private var isLoading = false
+    @State private var isVideoReady = false
     @State private var errorMessage: String?
     @State private var coverImage: UIImage?
     @State private var hasHdrGainMap = false
 
     private var effectiveHasHdr: Bool {
         hasHdrGainMap || (prefetchedHasHdr ?? false)
+    }
+
+    private var previewAspectRatio: CGFloat {
+        guard let coverImage, coverImage.size.height > 0 else { return 4.0 / 3.0 }
+        let ratio = coverImage.size.width / coverImage.size.height
+        return min(max(ratio, 0.68), 1.85)
     }
 
     private var hdrBadgeText: String? {
@@ -677,33 +722,38 @@ struct DynamicPreviewPlayerCard: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Group {
+            ZStack {
+                RoundedRectangle(cornerRadius: 16)
+                    .fill(Color(.secondarySystemFill))
+
+                if let coverImage {
+                    Image(uiImage: coverImage)
+                        .resizable()
+                        .scaledToFill()
+                }
+
                 if let player {
-                    LoopingVideoSurface(player: player)
-                        .frame(height: 240)
-                        .background(Color.black)
-                        .clipShape(RoundedRectangle(cornerRadius: 16))
-                        .allowsHitTesting(false)
-                } else {
-                    ZStack {
-                        RoundedRectangle(cornerRadius: 16)
-                            .fill(Color(.secondarySystemFill))
-                        if let coverImage {
-                            Image(uiImage: coverImage)
-                                .resizable()
-                                .scaledToFill()
+                    LoopingVideoSurface(player: player) {
+                        isVideoReady = true
+                    }
+                    .opacity(isVideoReady ? 1 : 0)
+                    .animation(.easeInOut(duration: 0.16), value: isVideoReady)
+                    .allowsHitTesting(false)
+                }
+
+                if player == nil || !isVideoReady {
+                    Color.black.opacity(coverImage == nil ? 0.08 : 0.22)
+                    VStack(spacing: 8) {
+                        if isLoading || (player != nil && !isVideoReady) {
+                            ProgressView()
+                                .tint(.white)
+                        } else {
+                            Image(systemName: "play.circle.fill")
+                                .font(.system(size: 40))
+                                .foregroundStyle(.white)
+                                .shadow(radius: 6)
                         }
-                        Color.black.opacity(coverImage == nil ? 0.08 : 0.22)
-                        VStack(spacing: 8) {
-                            if isLoading {
-                                ProgressView()
-                                    .tint(.white)
-                            } else {
-                                Image(systemName: "play.circle.fill")
-                                    .font(.system(size: 40))
-                                    .foregroundStyle(.white)
-                                    .shadow(radius: 6)
-                            }
+                        if !isLoading && player == nil {
                             Text(L10n.s("点击或长按播放动态", "Tap or hold to play"))
                                 .font(.caption.weight(.semibold))
                                 .foregroundStyle(.white)
@@ -712,16 +762,18 @@ struct DynamicPreviewPlayerCard: View {
                                 .background(.black.opacity(0.45), in: Capsule())
                         }
                     }
-                    .frame(height: 240)
-                    .clipShape(RoundedRectangle(cornerRadius: 16))
-                    .contentShape(RoundedRectangle(cornerRadius: 16))
-                    .onTapGesture {
-                        loadAndPlay()
-                    }
-                    .onLongPressGesture(minimumDuration: 0.22) {
-                        loadAndPlay()
-                    }
                 }
+            }
+            .frame(maxWidth: .infinity)
+            .aspectRatio(previewAspectRatio, contentMode: .fit)
+            .frame(maxHeight: 340)
+            .clipShape(RoundedRectangle(cornerRadius: 16))
+            .contentShape(RoundedRectangle(cornerRadius: 16))
+            .onTapGesture {
+                if player == nil { loadAndPlay() }
+            }
+            .onLongPressGesture(minimumDuration: 0.22) {
+                if player == nil { loadAndPlay() }
             }
 
             if hdrBadgeText != nil || player != nil {
@@ -811,7 +863,11 @@ struct DynamicPreviewPlayerCard: View {
             NotificationCenter.default.removeObserver(obs)
             endObserver = nil
         }
+        if player != nil {
+            try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+        }
         player = nil
+        isVideoReady = false
         errorMessage = nil
         if let dir = tempPreviewDir {
             try? FileManager.default.removeItem(at: dir)
@@ -840,10 +896,15 @@ struct DynamicPreviewPlayerCard: View {
                     )
                 }
 
+                try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .default)
+                try? AVAudioSession.sharedInstance().setActive(true)
+
                 await MainActor.run {
                     tempPreviewDir = dir
                     let playerItem = AVPlayerItem(asset: asset)
                     let avPlayer = AVPlayer(playerItem: playerItem)
+                    avPlayer.isMuted = false
+                    avPlayer.volume = 1.0
                     avPlayer.actionAtItemEnd = .none
                     endObserver = NotificationCenter.default.addObserver(
                         forName: .AVPlayerItemDidPlayToEndTime,
