@@ -157,7 +157,7 @@ data class LivmoUiState(
         }
 
     val selectedItem: MediaTaskItem?
-        get() = currentList.firstOrNull { it.id == selectedItemId } ?: currentList.firstOrNull()
+        get() = selectedItemId?.let { id -> currentList.firstOrNull { it.id == id } }
 }
 
 class LivmoViewModel(application: Application) : AndroidViewModel(application) {
@@ -288,7 +288,7 @@ class LivmoViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update { it.copy(targetFormat = format) }
     }
 
-    fun selectItem(id: String) {
+    fun selectItem(id: String?) {
         _uiState.update { it.copy(selectedItemId = id) }
     }
 
@@ -296,6 +296,7 @@ class LivmoViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update { state ->
             state.copy(
                 isGallerySelectionMode = enabled,
+                selectedItemId = if (enabled) state.selectedItemId else null,
                 galleryItems = if (enabled) state.galleryItems else state.galleryItems.map { it.copy(selected = false) },
             )
         }
@@ -535,7 +536,7 @@ class LivmoViewModel(application: Application) : AndroidViewModel(application) {
                             val merged = mergeScannedItems(cachedList, state.galleryItems)
                             state.copy(
                                 galleryItems = merged,
-                                selectedItemId = state.selectedItemId ?: merged.firstOrNull()?.id,
+                                selectedItemId = state.selectedItemId,
                             )
                         }
                     }
@@ -572,7 +573,7 @@ class LivmoViewModel(application: Application) : AndroidViewModel(application) {
                             val merged = mergeScannedItems(partialList, state.galleryItems)
                             state.copy(
                                 galleryItems = merged,
-                                selectedItemId = state.selectedItemId ?: merged.firstOrNull()?.id,
+                                selectedItemId = state.selectedItemId,
                             )
                         }
                     },
@@ -586,8 +587,7 @@ class LivmoViewModel(application: Application) : AndroidViewModel(application) {
                         isRefreshingGallery = false,
                         scanProgressText = null,
                         galleryItems = merged,
-                        selectedItemId = state.selectedItemId?.takeIf { id -> merged.any { it.id == id } }
-                            ?: merged.firstOrNull()?.id,
+                        selectedItemId = state.selectedItemId?.takeIf { id -> merged.any { it.id == id } },
                     )
                 }
             } catch (ce: CancellationException) {

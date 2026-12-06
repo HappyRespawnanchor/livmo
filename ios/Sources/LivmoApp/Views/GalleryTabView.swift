@@ -13,6 +13,15 @@ struct GalleryTabView: View {
         store.galleryItems.filter { $0.selected && $0.isConvertible }
     }
 
+    private var focusedConvertibleItem: MediaTaskItem? {
+        guard !store.isGallerySelectionMode else { return nil }
+        return store.selectedItem.flatMap { $0.isConvertible ? $0 : nil }
+    }
+
+    private var dockTargetItems: [MediaTaskItem] {
+        store.isGallerySelectionMode ? selectedItems : (focusedConvertibleItem.map { [$0] } ?? [])
+    }
+
     private var visibleConvertibleItems: [MediaTaskItem] {
         store.currentList.filter(\.isConvertible)
     }
@@ -26,7 +35,7 @@ struct GalleryTabView: View {
     }
 
     private var showFloatingDock: Bool {
-        store.isGallerySelectionMode || store.isProcessing || !store.recentGalleryOutputs.isEmpty
+        store.isGallerySelectionMode || focusedConvertibleItem != nil || store.isProcessing || !store.recentGalleryOutputs.isEmpty
     }
 
     var body: some View {
@@ -66,11 +75,17 @@ struct GalleryTabView: View {
                         .overlay(alignment: .bottom) {
                             if showFloatingDock {
                                 LivmoConversionDock(
-                                    convertibleCount: selectedItems.count,
-                                    targetItems: selectedItems,
+                                    convertibleCount: dockTargetItems.count,
+                                    targetItems: dockTargetItems,
                                     shareableURLs: store.recentGalleryOutputs,
                                     showIdleHint: store.isGallerySelectionMode && selectedItems.isEmpty,
-                                    onConvert: { store.convertSelectedGalleryItems() },
+                                    onConvert: {
+                                        if store.isGallerySelectionMode {
+                                            store.convertSelectedGalleryItems()
+                                        } else if let focused = focusedConvertibleItem {
+                                            store.retryItem(focused.id, isGallery: true)
+                                        }
+                                    },
                                     onCancel: { store.cancelConversion() }
                                 )
                                 .padding(.horizontal, 2)
@@ -319,8 +334,9 @@ struct GalleryTabView: View {
                                         if store.isGallerySelectionMode {
                                             store.toggleGallerySelection(item.id)
                                         } else {
-                                            store.selectedItemID = item.id
-                                            if !isRegularWidth { onInspectMobile() }
+                                            withAnimation(.easeInOut(duration: 0.18)) {
+                                                store.selectedItemID = (store.selectedItemID == item.id) ? nil : item.id
+                                            }
                                         }
                                     },
                                     onInspect: {

@@ -477,25 +477,6 @@ struct InspectorPaneView: View {
                                 .padding(.vertical, 6)
                         }
                         .livmoGlassButtonStyle()
-                    } else if item.isConvertible, let onRetry {
-                        let targetLabel = store.resolvedConvertLabel(for: [item])
-                        let isAlreadyTarget = item.alreadyMatchesTarget(store.targetFormat)
-                        let isDisabled = store.isProcessing || isAlreadyTarget
-                        Button(action: onRetry) {
-                            Label(
-                                item.status == .converting
-                                    ? L10n.s("正在转换…", "Converting…")
-                                    : isAlreadyTarget
-                                        ? L10n.s("已是目标格式（无需转换）", "Already \(targetLabel)")
-                                        : L10n.s("转换为\(targetLabel)", "Convert to \(targetLabel)"),
-                                systemImage: isAlreadyTarget ? "checkmark.circle" : "arrow.triangle.2.circlepath"
-                            )
-                            .foregroundStyle(isDisabled ? Color.secondary : Color.white)
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 6)
-                        }
-                        .livmoGlassButtonStyle(prominent: !isDisabled)
-                        .disabled(isDisabled)
                     }
 
                     if !item.outputURLs.isEmpty {

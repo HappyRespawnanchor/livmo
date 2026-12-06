@@ -444,6 +444,9 @@ fun LivmoApp(vm: LivmoViewModel = viewModel()) {
                                 vm.selectItem(item.id)
                                 vm.toggleGallerySelection(item.id)
                             },
+                            onSelectSingle = { item ->
+                                vm.selectItem(if (state.selectedItemId == item.id) null else item.id)
+                            },
                             onRangeSelect = vm::applyGalleryRangeSelection,
                             onToggleSelectAll = vm::toggleSelectAllCurrentGallery,
                             onInspect = { item ->
@@ -516,6 +519,7 @@ private fun GalleryTabContent(
     onFilterChanged: (GalleryFilter) -> Unit,
     onSetSelectionMode: (Boolean) -> Unit,
     onToggleSelect: (MediaTaskItem) -> Unit,
+    onSelectSingle: (MediaTaskItem) -> Unit,
     onRangeSelect: (List<String>, String, String, Boolean, Map<String, Boolean>) -> Unit,
     onToggleSelectAll: () -> Unit,
     onInspect: (MediaTaskItem) -> Unit,
@@ -671,7 +675,20 @@ private fun GalleryTabContent(
     }
 
     val selectedItems = state.galleryItems.filter { it.selected && it.isConvertible }
-    val selectedCount = selectedItems.size
+    val focusedConvertibleItem = if (!state.isGallerySelectionMode) {
+        state.selectedItem?.takeIf { it.isConvertible }
+    } else {
+        null
+    }
+    val dockTargetItems = if (state.isGallerySelectionMode) selectedItems else listOfNotNull(focusedConvertibleItem)
+    val dockConvertibleCount = dockTargetItems.size
+    val onDockConvert: () -> Unit = {
+        if (state.isGallerySelectionMode) {
+            onConvertSelected()
+        } else {
+            focusedConvertibleItem?.let { onRetryItem(it.id) }
+        }
+    }
     val visibleConvertible = state.currentList.filter { it.isConvertible }
     val preferredVisible = visibleConvertible.filter { !it.alreadyMatchesTarget(state.targetFormat) }.ifEmpty { visibleConvertible }
     val allVisibleSelected = preferredVisible.isNotEmpty() && preferredVisible.all { it.selected }
@@ -750,8 +767,8 @@ private fun GalleryTabContent(
                     compatMode = state.compatMode,
                     autoSave = state.autoSaveToGallery,
                     targetFormat = state.targetFormat,
-                    targetItems = selectedItems,
-                    convertibleCount = selectedCount,
+                    targetItems = dockTargetItems,
+                    convertibleCount = dockConvertibleCount,
                     isProcessing = state.isProcessing,
                     done = state.convertDone,
                     total = state.convertTotal,
@@ -761,7 +778,7 @@ private fun GalleryTabContent(
                     onToggleCompatMode = onToggleCompatMode,
                     onToggleAutoSave = onToggleAutoSave,
                     onTargetFormatChanged = onTargetFormatChanged,
-                    onConvert = onConvertSelected,
+                    onConvert = onDockConvert,
                     onCancel = onCancelConversion,
                     onShare = onShare,
                 )
@@ -779,6 +796,7 @@ private fun GalleryTabContent(
                     bottomReserveDp = 12,
                     onRefreshGallery = onRefreshGallery,
                     onToggleSelect = onToggleSelect,
+                    onSelectSingle = onSelectSingle,
                     onRangeSelect = onRangeSelect,
                     onInspect = onInspect,
                     onAddMorePhotos = onRequestPermission,
@@ -786,7 +804,10 @@ private fun GalleryTabContent(
                 )
             }
         } else {
-            val showFloatingDock = state.isGallerySelectionMode || state.isProcessing || state.recentGalleryOutputs.isNotEmpty()
+            val showFloatingDock = state.isGallerySelectionMode ||
+                focusedConvertibleItem != null ||
+                state.isProcessing ||
+                state.recentGalleryOutputs.isNotEmpty()
             Column(
                 modifier = Modifier
                     .weight(1.2f)
@@ -894,6 +915,7 @@ private fun GalleryTabContent(
                         bottomReserveDp = if (showFloatingDock) 138 else 16,
                         onRefreshGallery = onRefreshGallery,
                         onToggleSelect = onToggleSelect,
+                        onSelectSingle = onSelectSingle,
                         onRangeSelect = onRangeSelect,
                         onInspect = onInspect,
                         onAddMorePhotos = onRequestPermission,
@@ -904,19 +926,19 @@ private fun GalleryTabContent(
                             compatMode = state.compatMode,
                             autoSave = state.autoSaveToGallery,
                             targetFormat = state.targetFormat,
-                            targetItems = selectedItems,
-                            convertibleCount = selectedCount,
+                            targetItems = dockTargetItems,
+                            convertibleCount = dockConvertibleCount,
                             isProcessing = state.isProcessing,
                             done = state.convertDone,
                             total = state.convertTotal,
                             shareOutputs = state.recentGalleryOutputs,
-                            showIdleHint = state.isGallerySelectionMode && selectedCount == 0,
+                            showIdleHint = state.isGallerySelectionMode && selectedItems.isEmpty(),
                             compact = false,
                             floating = true,
                             onToggleCompatMode = onToggleCompatMode,
                             onToggleAutoSave = onToggleAutoSave,
                             onTargetFormatChanged = onTargetFormatChanged,
-                            onConvert = onConvertSelected,
+                            onConvert = onDockConvert,
                             onCancel = onCancelConversion,
                             onShare = onShare,
                             modifier = Modifier
@@ -1049,6 +1071,7 @@ private fun GalleryGridArea(
     bottomReserveDp: Int,
     onRefreshGallery: () -> Unit,
     onToggleSelect: (MediaTaskItem) -> Unit,
+    onSelectSingle: (MediaTaskItem) -> Unit,
     onRangeSelect: (List<String>, String, String, Boolean, Map<String, Boolean>) -> Unit,
     onInspect: (MediaTaskItem) -> Unit,
     onAddMorePhotos: () -> Unit,
@@ -1191,7 +1214,7 @@ private fun GalleryGridArea(
                                 if (state.isGallerySelectionMode) {
                                     onToggleSelect(item)
                                 } else {
-                                    onInspect(item)
+                                    onSelectSingle(item)
                                 }
                             },
                             onInfoClick = { onInspect(item) }
@@ -2972,28 +2995,6 @@ private fun InspectorDetailPane(
                 Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
                 Spacer(Modifier.width(8.dp))
                 Text(stringResource(R.string.retry))
-            }
-        } else if (item.isConvertible && item.status != TaskStatus.Converting) {
-            val isAlreadyTarget = item.alreadyMatchesTarget(targetFormat)
-            Button(
-                onClick = { onRetry(item.id) },
-                enabled = !isProcessing && !isAlreadyTarget,
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Icon(
-                    painter = painterResource(R.drawable.ic_livmo_mark),
-                    contentDescription = null,
-                    modifier = Modifier.size(18.dp)
-                )
-                Spacer(Modifier.width(8.dp))
-                Text(
-                    when {
-                        isAlreadyTarget && isZh -> "已是目标格式（无需转换）"
-                        isAlreadyTarget -> "Already target format"
-                        isZh -> "转换此照片"
-                        else -> "Convert this photo"
-                    }
-                )
             }
         }
 

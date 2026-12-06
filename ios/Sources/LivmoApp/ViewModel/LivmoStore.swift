@@ -230,7 +230,8 @@ final class LivmoStore: ObservableObject {
     }
 
     var selectedItem: MediaTaskItem? {
-        currentList.first(where: { $0.id == selectedItemID }) ?? currentList.first
+        guard let selectedItemID else { return nil }
+        return currentList.first(where: { $0.id == selectedItemID })
     }
 
     func resolvedConvertLabel(for items: [MediaTaskItem]) -> String {
@@ -409,6 +410,7 @@ final class LivmoStore: ObservableObject {
     func setGallerySelectionMode(_ enabled: Bool) {
         isGallerySelectionMode = enabled
         if !enabled {
+            selectedItemID = nil
             for idx in galleryItems.indices where galleryItems[idx].selected {
                 galleryItems[idx].selected = false
             }
@@ -1347,9 +1349,6 @@ final class LivmoStore: ObservableObject {
         }
         if updated != galleryItems {
             galleryItems = updated
-        }
-        if activeTab == .gallery && selectedItemID == nil {
-            selectedItemID = galleryItems.first?.id
         }
     }
 
