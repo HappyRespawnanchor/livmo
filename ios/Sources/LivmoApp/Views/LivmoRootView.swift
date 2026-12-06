@@ -129,7 +129,7 @@ private struct RootToolbarModifier: ViewModifier {
     private var brandBadge: some View {
         HStack(spacing: 6) {
             if !isRegularWidth {
-                Image(systemName: "photo.circle.fill")
+                LivmoMarkView(size: 20)
                     .foregroundStyle(Color.livmoAccent)
                 Text(L10n.appName)
                     .font(.headline)
@@ -287,6 +287,7 @@ struct LivmoConversionDock: View {
                     .padding(.vertical, 6)
                     .background(Color.livmoAccent.opacity(0.14), in: Capsule())
                 }
+                .tint(.primary)
 
                 Spacer(minLength: 2)
 
@@ -414,6 +415,7 @@ struct LivmoConversionDock: View {
 }
 
 struct InspectorPaneView: View {
+    @EnvironmentObject private var store: LivmoStore
     let item: MediaTaskItem?
     var onRetry: (() -> Void)? = nil
     @State private var showLegacyShare = false
@@ -469,6 +471,21 @@ struct InspectorPaneView: View {
                                 .padding(.vertical, 6)
                         }
                         .livmoGlassButtonStyle()
+                    } else if item.isConvertible, let onRetry {
+                        let targetLabel = store.resolvedConvertLabel(for: [item])
+                        Button(action: onRetry) {
+                            Label(
+                                item.status == .converting
+                                    ? L10n.s("正在转换…", "Converting…")
+                                    : L10n.s("转换为\(targetLabel)", "Convert to \(targetLabel)"),
+                                systemImage: "arrow.triangle.2.circlepath"
+                            )
+                            .foregroundStyle(.white)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 6)
+                        }
+                        .livmoGlassButtonStyle(prominent: true)
+                        .disabled(store.isProcessing || item.alreadyMatchesTarget(store.targetFormat))
                     }
 
                     if !item.outputURLs.isEmpty {
@@ -990,6 +1007,68 @@ extension View {
             self.buttonStyle(.bordered)
         }
         #endif
+    }
+}
+
+struct LivmoMarkView: View {
+    var size: CGFloat = 24
+
+    var body: some View {
+        Canvas { context, canvasSize in
+            let s = min(canvasSize.width, canvasSize.height) / 512.0
+            let center = CGPoint(x: canvasSize.width / 2.0, y: canvasSize.height / 2.0)
+
+            var t = CGAffineTransform.identity
+            t = t.translatedBy(x: center.x, y: center.y)
+            t = t.scaledBy(x: s * 1.16, y: s * 1.16)
+            t = t.translatedBy(x: -256, y: -256)
+
+            let arcStroke = StrokeStyle(lineWidth: 26 * s * 1.16, lineCap: .round, lineJoin: .round)
+            let frameStroke = StrokeStyle(lineWidth: 18 * s * 1.16, lineCap: .round, lineJoin: .round)
+
+            func drawOrbital(rotated180: Bool) {
+                var tx = t
+                if rotated180 {
+                    tx = tx.translatedBy(x: 256, y: 256).rotated(by: .pi).translatedBy(x: -256, y: -256)
+                }
+                var arc = Path()
+                arc.addArc(
+                    center: CGPoint(x: 256, y: 256),
+                    radius: 148,
+                    startAngle: .degrees(-144.8),
+                    endAngle: .degrees(-22.2),
+                    clockwise: false
+                )
+                context.stroke(arc.applying(tx), with: .foreground, style: arcStroke)
+
+                var arrow = Path()
+                arrow.move(to: CGPoint(x: 363, y: 184))
+                arrow.addLine(to: CGPoint(x: 393, y: 200))
+                arrow.addLine(to: CGPoint(x: 404, y: 168))
+                context.stroke(arrow.applying(tx), with: .foreground, style: arcStroke)
+            }
+
+            drawOrbital(rotated180: false)
+            drawOrbital(rotated180: true)
+
+            let frameRect = CGRect(x: 180, y: 180, width: 152, height: 152)
+            let framePath = Path(roundedRect: frameRect, cornerRadius: 34)
+            context.stroke(framePath.applying(t), with: .foreground, style: frameStroke)
+
+            let sunPath = Path(ellipseIn: CGRect(x: 271, y: 209, width: 30, height: 30))
+            context.fill(sunPath.applying(t), with: .foreground)
+
+            var ridge = Path()
+            ridge.move(to: CGPoint(x: 209, y: 292))
+            ridge.addLine(to: CGPoint(x: 240, y: 255))
+            ridge.addQuadCurve(to: CGPoint(x: 255, y: 255), control: CGPoint(x: 247.5, y: 249))
+            ridge.addLine(to: CGPoint(x: 270, y: 273))
+            ridge.addLine(to: CGPoint(x: 281, y: 261))
+            ridge.addQuadCurve(to: CGPoint(x: 295, y: 262), control: CGPoint(x: 288, y: 256))
+            ridge.addLine(to: CGPoint(x: 303, y: 272))
+            context.stroke(ridge.applying(t), with: .foreground, style: frameStroke)
+        }
+        .frame(width: size, height: size)
     }
 }
 

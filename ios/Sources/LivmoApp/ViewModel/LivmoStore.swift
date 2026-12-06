@@ -1002,176 +1002,136 @@ final class LivmoStore: ObservableObject {
             var batchGalleryOuts: [URL] = []
             transcoder.resetGainMapLossCount()
 
-            for (index, item) in targets.enumerated() {
-                if Task.isCancelled {
-                    cancelled = true
-                    break
+            enum BatchItemOutcome: Sendable {
+                case skipped(id: String, message: String)
+                case succeeded(id: String, assetIdentifier: String?, outputs: [URL], message: String)
+                case failed(id: String, message: String)
+                case cancelled(id: String)
+            }
+
+            let maxConcurrent = 2
+            var nextIndex = 0
+
+            await withTaskGroup(of: BatchItemOutcome.self) { group in
+                @MainActor
+                func enqueueNext() {
+                    while nextIndex < targets.count {
+                        if Task.isCancelled { return }
+                        let idx = nextIndex
+                        nextIndex += 1
+                        let item = targets[idx]
+
+                        let resolvedTarget: TargetFormat
+                        switch selectedTargetFormat {
+                        case .auto:
+                            resolvedTarget = item.isMotionPhoto ? .livePhoto : .motionPhoto
+                        default:
+                            resolvedTarget = selectedTargetFormat
+                        }
+
+                        if item.alreadyMatchesTarget(resolvedTarget) {
+                            skipCount += 1
+                            let skipMsg = L10n.s(
+                                "已是\(resolvedTarget.shortLabel)，无需重复转换",
+                                "Already \(resolvedTarget.shortLabel); skipped"
+                            )
+                            updateItem(id: item.id, isGallery: isGallery) {
+                                $0.status = isGallery ? .ready : .skipped
+                                $0.selected = false
+                                $0.message = skipMsg
+                            }
+                            convertDone = okCount + skipCount + failCount
+                            continue
+                        }
+
+                        updateItem(id: item.id, isGallery: isGallery) {
+                            $0.status = .converting
+                            $0.message = nil
+                        }
+
+                        let itemOutDir = outRootDir.appendingPathComponent("\(idx)", isDirectory: true)
+                        let itemTmpDir = tmpDir.appendingPathComponent("\(idx)", isDirectory: true)
+                        let reportProgress: @Sendable (Double) -> Void = { [weak self] progress in
+                            Task { @MainActor [weak self] in
+                                let pct = Int((min(max(progress, 0), 1) * 100).rounded())
+                                self?.convertStageText = L10n.s(
+                                    "正在从 iCloud 下载… \(pct)%",
+                                    "Downloading from iCloud… \(pct)%"
+                                )
+                            }
+                        }
+                        group.addTask {
+                            do {
+                                try FileManager.default.createDirectory(at: itemOutDir, withIntermediateDirectories: true)
+                                try FileManager.default.createDirectory(at: itemTmpDir, withIntermediateDirectories: true)
+                                let (outs, msg) = try await Self.executeSingleConversion(
+                                    item: item,
+                                    resolvedTarget: resolvedTarget,
+                                    itemOutDir: itemOutDir,
+                                    itemTmpDir: itemTmpDir,
+                                    mode: mode,
+                                    transcoder: tc,
+                                    saveToPhotos: saveToPhotos,
+                                    onDownloadProgress: reportProgress
+                                )
+                                return .succeeded(id: item.id, assetIdentifier: item.assetIdentifier, outputs: outs, message: msg)
+                            } catch is CancellationError {
+                                return .cancelled(id: item.id)
+                            } catch {
+                                return .failed(id: item.id, message: Self.humanizeError(error))
+                            }
+                        }
+                        return
+                    }
                 }
 
-                let resolvedTarget: TargetFormat
-                switch selectedTargetFormat {
-                case .auto:
-                    resolvedTarget = item.isMotionPhoto ? .livePhoto : .motionPhoto
-                default:
-                    resolvedTarget = selectedTargetFormat
+                for _ in 0..<maxConcurrent {
+                    enqueueNext()
                 }
 
-                if item.alreadyMatchesTarget(resolvedTarget) {
-                    skipCount += 1
-                    let skipMsg = L10n.s(
-                        "已是\(resolvedTarget.shortLabel)，无需重复转换",
-                        "Already \(resolvedTarget.shortLabel); skipped"
-                    )
-                    updateItem(id: item.id, isGallery: isGallery) {
-                        $0.status = isGallery ? .ready : .skipped
-                        $0.selected = false
-                        $0.message = skipMsg
+                for await outcome in group {
+                    convertStageText = nil
+                    switch outcome {
+                    case .skipped:
+                        break
+                    case .succeeded(let id, let assetID, let outs, let msg):
+                        okCount += 1
+                        if isGallery {
+                            batchGalleryOuts.append(contentsOf: outs)
+                            if saveToPhotos, let assetID {
+                                convertedAssetIds.append(assetID)
+                            }
+                        }
+                        updateItem(id: id, isGallery: isGallery) {
+                            $0.status = .done
+                            $0.selected = false
+                            $0.outputURLs = outs
+                            $0.message = msg
+                        }
+                    case .failed(let id, let readable):
+                        failCount += 1
+                        failedIds.append(id)
+                        updateItem(id: id, isGallery: isGallery) {
+                            $0.status = .failed
+                            $0.message = readable
+                        }
+                    case .cancelled(let id):
+                        cancelled = true
+                        updateItem(id: id, isGallery: isGallery) {
+                            $0.status = .ready
+                        }
                     }
                     convertDone = okCount + skipCount + failCount
-                    continue
-                }
-
-                updateItem(id: item.id, isGallery: isGallery) {
-                    $0.status = .converting
-                    $0.message = nil
-                }
-
-                let itemOutDir = outRootDir.appendingPathComponent("\(index)", isDirectory: true)
-                try? FileManager.default.createDirectory(at: itemOutDir, withIntermediateDirectories: true)
-
-                do {
-                    let resolvedInputURL: URL
-                    let resolvedVideoURL: URL?
-
-                    if let localURL = item.inputURL {
-                        resolvedInputURL = localURL
-                        resolvedVideoURL = item.pairedVideoURL
-                    } else if let assetID = item.assetIdentifier {
-                        let (img, vid) = try await PhotosGalleryService.exportAssetFiles(
-                            localIdentifier: assetID,
-                            workingDir: tmpDir,
-                            onProgress: { [weak store = self] progress in
-                                Task { @MainActor in
-                                    let pct = Int((min(max(progress, 0), 1) * 100).rounded())
-                                    store?.convertStageText = L10n.s(
-                                        "正在从 iCloud 下载… \(pct)%",
-                                        "Downloading from iCloud… \(pct)%"
-                                    )
-                                }
-                            }
-                        )
-                        convertStageText = nil
-                        resolvedInputURL = img
-                        resolvedVideoURL = vid
+                    if !Task.isCancelled && !cancelled {
+                        enqueueNext()
                     } else {
-                        throw FfiError.Message(message: L10n.s("缺少源文件", "Missing input source"))
-                    }
-
-                    let outs: [URL]
-                    let msg: String
-
-                    switch resolvedTarget {
-                    case .livePhoto:
-                        let res = try convertMotionToLive(
-                            inputPath: resolvedInputURL.path,
-                            outputDir: itemOutDir.path,
-                            overwrite: true,
-                            assetId: nil,
-                            mode: mode,
-                            transcoder: tc
-                        )
-                        let imgOut = URL(fileURLWithPath: res.imagePath)
-                        let vidOut = URL(fileURLWithPath: res.videoPath)
-                        outs = [imgOut, vidOut]
-                        if saveToPhotos {
-                            try await PhotosGalleryService.saveLivePhotoToLibrary(
-                                imageURL: imgOut,
-                                videoURL: vidOut,
-                                assetId: res.assetId,
-                                stillImageTimeUs: item.presentationTimestampUs ?? 0
-                            )
-                        }
-                        msg = L10n.s("已转为苹果实况照片", "Converted to Apple Live Photo")
-                    case .motionPhoto:
-                        let res = try convertLiveToMotion(
-                            imagePath: resolvedInputURL.path,
-                            videoPath: resolvedVideoURL?.path,
-                            outputDir: itemOutDir.path,
-                            overwrite: true,
-                            mode: mode,
-                            transcoder: tc
-                        )
-                        let motionOut = URL(fileURLWithPath: res.outputPath)
-                        outs = [motionOut]
-                        if saveToPhotos {
-                            try await PhotosGalleryService.saveMotionPhotoToLibrary(imageURL: motionOut)
-                        }
-                        msg = L10n.s("已转为谷歌动态照片", "Converted to Google Motion Photo")
-                    case .huaweiLive:
-                        let res = try convertToHuaweiLive(
-                            imagePath: resolvedInputURL.path,
-                            videoPath: resolvedVideoURL?.path,
-                            outputDir: itemOutDir.path,
-                            overwrite: true,
-                            mode: mode,
-                            transcoder: tc
-                        )
-                        let huaweiOut = URL(fileURLWithPath: res.outputPath)
-                        outs = [huaweiOut]
-                        if saveToPhotos {
-                            try await PhotosGalleryService.saveMotionPhotoToLibrary(imageURL: huaweiOut)
-                        }
-                        msg = L10n.s("已转为华为动态照片", "Converted to Huawei Dynamic Photo")
-                    case .vivoLive:
-                        let res = try convertToVivoLive(
-                            imagePath: resolvedInputURL.path,
-                            videoPath: resolvedVideoURL?.path,
-                            outputDir: itemOutDir.path,
-                            overwrite: true,
-                            mode: mode,
-                            transcoder: tc
-                        )
-                        let vivoOut = URL(fileURLWithPath: res.outputPath)
-                        outs = [vivoOut]
-                        if saveToPhotos {
-                            try await PhotosGalleryService.saveMotionPhotoToLibrary(imageURL: vivoOut)
-                        }
-                        msg = L10n.s("已转为 vivo 动态照片", "Converted to vivo Live Photo")
-                    case .auto:
-                        fatalError("Unreachable")
-                    }
-
-                    okCount += 1
-                    if isGallery {
-                        batchGalleryOuts.append(contentsOf: outs)
-                        if saveToPhotos, let assetID = item.assetIdentifier {
-                            convertedAssetIds.append(assetID)
-                        }
-                    }
-                    updateItem(id: item.id, isGallery: isGallery) {
-                        $0.status = .done
-                        $0.selected = false
-                        $0.outputURLs = outs
-                        $0.message = msg
-                    }
-                } catch is CancellationError {
-                    convertStageText = nil
-                    cancelled = true
-                    updateItem(id: item.id, isGallery: isGallery) {
-                        $0.status = .ready
-                    }
-                    break
-                } catch {
-                    convertStageText = nil
-                    failCount += 1
-                    failedIds.append(item.id)
-                    let readable = Self.humanizeError(error)
-                    updateItem(id: item.id, isGallery: isGallery) {
-                        $0.status = .failed
-                        $0.message = readable
+                        group.cancelAll()
                     }
                 }
-                convertDone = okCount + skipCount + failCount
+            }
+
+            if Task.isCancelled {
+                cancelled = true
             }
 
             if isGallery {
@@ -1206,7 +1166,112 @@ final class LivmoStore: ObservableObject {
         }
     }
 
-    private static func humanizeError(_ error: Error) -> String {
+    nonisolated private static func executeSingleConversion(
+        item: MediaTaskItem,
+        resolvedTarget: TargetFormat,
+        itemOutDir: URL,
+        itemTmpDir: URL,
+        mode: FfiConvertMode,
+        transcoder: FfiTranscoder?,
+        saveToPhotos: Bool,
+        onDownloadProgress: @escaping @Sendable (Double) -> Void
+    ) async throws -> ([URL], String) {
+        let resolvedInputURL: URL
+        let resolvedVideoURL: URL?
+
+        if let localURL = item.inputURL {
+            resolvedInputURL = localURL
+            resolvedVideoURL = item.pairedVideoURL
+        } else if let assetID = item.assetIdentifier {
+            let (img, vid) = try await PhotosGalleryService.exportAssetFiles(
+                localIdentifier: assetID,
+                workingDir: itemTmpDir,
+                onProgress: onDownloadProgress
+            )
+            resolvedInputURL = img
+            resolvedVideoURL = vid
+        } else {
+            throw FfiError.Message(message: L10n.s("缺少源文件", "Missing input source"))
+        }
+
+        let outs: [URL]
+        let msg: String
+
+        switch resolvedTarget {
+        case .livePhoto:
+            let res = try convertMotionToLive(
+                inputPath: resolvedInputURL.path,
+                outputDir: itemOutDir.path,
+                overwrite: true,
+                assetId: nil,
+                mode: mode,
+                transcoder: transcoder
+            )
+            let imgOut = URL(fileURLWithPath: res.imagePath)
+            let vidOut = URL(fileURLWithPath: res.videoPath)
+            outs = [imgOut, vidOut]
+            if saveToPhotos {
+                try await PhotosGalleryService.saveLivePhotoToLibrary(
+                    imageURL: imgOut,
+                    videoURL: vidOut,
+                    assetId: res.assetId,
+                    stillImageTimeUs: item.presentationTimestampUs ?? 0
+                )
+            }
+            msg = L10n.s("已转为苹果实况照片", "Converted to Apple Live Photo")
+        case .motionPhoto:
+            let res = try convertLiveToMotion(
+                imagePath: resolvedInputURL.path,
+                videoPath: resolvedVideoURL?.path,
+                outputDir: itemOutDir.path,
+                overwrite: true,
+                mode: mode,
+                transcoder: transcoder
+            )
+            let motionOut = URL(fileURLWithPath: res.outputPath)
+            outs = [motionOut]
+            if saveToPhotos {
+                try await PhotosGalleryService.saveMotionPhotoToLibrary(imageURL: motionOut)
+            }
+            msg = L10n.s("已转为谷歌动态照片", "Converted to Google Motion Photo")
+        case .huaweiLive:
+            let res = try convertToHuaweiLive(
+                imagePath: resolvedInputURL.path,
+                videoPath: resolvedVideoURL?.path,
+                outputDir: itemOutDir.path,
+                overwrite: true,
+                mode: mode,
+                transcoder: transcoder
+            )
+            let huaweiOut = URL(fileURLWithPath: res.outputPath)
+            outs = [huaweiOut]
+            if saveToPhotos {
+                try await PhotosGalleryService.saveMotionPhotoToLibrary(imageURL: huaweiOut)
+            }
+            msg = L10n.s("已转为华为动态照片", "Converted to Huawei Dynamic Photo")
+        case .vivoLive:
+            let res = try convertToVivoLive(
+                imagePath: resolvedInputURL.path,
+                videoPath: resolvedVideoURL?.path,
+                outputDir: itemOutDir.path,
+                overwrite: true,
+                mode: mode,
+                transcoder: transcoder
+            )
+            let vivoOut = URL(fileURLWithPath: res.outputPath)
+            outs = [vivoOut]
+            if saveToPhotos {
+                try await PhotosGalleryService.saveMotionPhotoToLibrary(imageURL: vivoOut)
+            }
+            msg = L10n.s("已转为 vivo 动态照片", "Converted to vivo Live Photo")
+        case .auto:
+            fatalError("Unreachable")
+        }
+
+        return (outs, msg)
+    }
+
+    nonisolated private static func humanizeError(_ error: Error) -> String {
         if let ffiErr = error as? FfiError {
             switch ffiErr {
             case .Message(let msg):

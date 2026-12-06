@@ -220,8 +220,7 @@ struct ImportTabView: View {
             Circle()
                 .fill(Color.livmoAccent.opacity(0.16))
                 .frame(width: size, height: size)
-            Image(systemName: "sparkles")
-                .font(.system(size: iconSize, weight: .semibold))
+            LivmoMarkView(size: iconSize + 6)
                 .foregroundStyle(Color.livmoAccent)
         }
     }

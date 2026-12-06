@@ -30,6 +30,7 @@ struct SettingsView: View {
                                 .foregroundStyle(.secondary)
                         }
                     }
+                    .tint(Color.livmoAccent)
                     Toggle(isOn: $store.autoSaveToGallery) {
                         VStack(alignment: .leading, spacing: 2) {
                             Text(L10n.autoSaveGallery)
@@ -38,6 +39,7 @@ struct SettingsView: View {
                                 .foregroundStyle(.secondary)
                         }
                     }
+                    .tint(Color.livmoAccent)
                     SettingsMenuRow(
                         title: L10n.targetFormatTitle,
                         selection: Binding(
@@ -97,6 +99,7 @@ struct SettingsView: View {
                                 }
                                 Spacer()
                                 Image(systemName: "arrow.clockwise")
+                                    .foregroundStyle(.secondary)
                             }
                         }
                     }
@@ -130,8 +133,7 @@ struct SettingsView: View {
                             RoundedRectangle(cornerRadius: 12)
                                 .fill(Color.livmoAccent.opacity(0.16))
                                 .frame(width: 44, height: 44)
-                            Image(systemName: "photo.circle.fill")
-                                .font(.title2)
+                            LivmoMarkView(size: 26)
                                 .foregroundStyle(Color.livmoAccent)
                         }
                         VStack(alignment: .leading, spacing: 2) {
@@ -142,7 +144,7 @@ struct SettingsView: View {
                                 .foregroundStyle(.secondary)
                             Text(L10n.licenseMit)
                                 .font(.caption2)
-                                .foregroundStyle(Color.livmoAccent)
+                                .foregroundStyle(.secondary)
                         }
                     }
                     .padding(.vertical, 4)
@@ -164,9 +166,9 @@ struct SettingsView: View {
             .toolbar {
                 ToolbarItem(placement: .navigationBarTrailing) {
                     Button(L10n.s("完成", "Done")) { dismiss() }
+                        .tint(Color.livmoAccent)
                 }
             }
-            .tint(Color.livmoAccent)
             .onAppear { store.refreshCacheSize() }
         }
     }
@@ -201,6 +203,7 @@ private struct SettingsMenuRow<Value: Hashable>: View {
                 }
             }
             .pickerStyle(.menu)
+            .tint(.secondary)
         } else {
             HStack {
                 Text(title)
@@ -226,6 +229,7 @@ private struct SettingsMenuRow<Value: Hashable>: View {
                             .foregroundStyle(.secondary)
                     }
                 }
+                .tint(.primary)
             }
         }
     }

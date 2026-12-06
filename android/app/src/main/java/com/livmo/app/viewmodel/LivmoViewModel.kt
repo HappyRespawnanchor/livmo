@@ -21,12 +21,20 @@ import com.livmo.app.media.ScannedDynamicMedia
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
+import java.util.Collections
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import uniffi.livmo_ffi.FfiConvertMode
 import uniffi.livmo_ffi.FfiInspectReport
 import uniffi.livmo_ffi.FfiMediaKind
@@ -930,200 +938,211 @@ class LivmoViewModel(application: Application) : AndroidViewModel(application) {
             val batchTs = System.currentTimeMillis()
             val outRootDir = File(workRoot, "out_$batchTs").apply { mkdirs() }
             val convertTempDir = File(workRoot, "convert_tmp_$batchTs").apply { mkdirs() }
-            var okCount = 0
-            var skipCount = 0
-            var failCount = 0
-            val failedIds = mutableListOf<String>()
-            val convertedOriginalUris = mutableListOf<Uri>()
-            var cancelled = false
-            val batchGalleryOuts = mutableListOf<String>()
+            val okCount = AtomicInteger(0)
+            val skipCount = AtomicInteger(0)
+            val failCount = AtomicInteger(0)
+            val failedIds = Collections.synchronizedList(mutableListOf<String>())
+            val convertedOriginalUris = Collections.synchronizedList(mutableListOf<Uri>())
+            val cancelled = AtomicBoolean(false)
+            val batchGalleryOuts = Collections.synchronizedList(mutableListOf<String>())
             transcoder.resetGainMapLossCount()
+            val semaphore = Semaphore(permits = 2)
 
             try {
-                for ((index, item) in targets.withIndex()) {
-                    if (!isActive) {
-                        cancelled = true
-                        break
-                    }
-                    val resolvedTarget = when (selectedTargetFormat) {
-                        TargetFormat.Auto -> if (item.report.kind == FfiMediaKind.MOTION_PHOTO) {
-                            TargetFormat.LivePhoto
-                        } else {
-                            TargetFormat.MotionPhoto
-                        }
-                        else -> selectedTargetFormat
-                    }
-
-                    if (item.alreadyMatchesTarget(resolvedTarget)) {
-                        skipCount++
-                        val skipMsg = if (isZh) "已是目标格式，已跳过" else "Already target format; skipped"
-                        updateItem(item.id, isGallery) {
-                            it.copy(
-                                status = if (isGallery) TaskStatus.Ready else TaskStatus.Skipped,
-                                selected = false,
-                                message = skipMsg,
-                            )
-                        }
-                        _uiState.update { it.copy(convertDone = okCount + skipCount + failCount) }
-                        continue
-                    }
-
-                    updateItem(item.id, isGallery) { it.copy(status = TaskStatus.Converting, message = null) }
-                    val itemOutDir = File(outRootDir, "$index").apply { mkdirs() }
-                    try {
-                        val outputPaths = mutableListOf<String>()
-                        val savedUris = mutableListOf<Uri>()
-                        val infoMsg: String
-
-                        val resolvedInputPath = if (item.inputPath.isNotEmpty() && File(item.inputPath).canRead()) {
-                            item.inputPath
-                        } else {
-                            val uri = item.contentUri ?: error("Missing media URI for ${item.displayName}")
-                            GalleryStorage.importUriToCache(ctx, uri, convertTempDir).absolutePath
-                        }
-
-                        val resolvedVideoPath = when {
-                            item.pairedVideoPath != null && File(item.pairedVideoPath).canRead() -> item.pairedVideoPath
-                            item.pairedVideoUri != null ->
-                                GalleryStorage.importUriToCache(ctx, item.pairedVideoUri, convertTempDir).absolutePath
-                            else -> item.pairedVideoPath
-                        }
-                        val sourceDateTakenMs = if (saveGallery) {
-                            GalleryStorage.resolveDateTakenMs(ctx, item.contentUri, resolvedInputPath)
-                        } else {
-                            null
-                        }
-
-                        when (resolvedTarget) {
-                            TargetFormat.LivePhoto -> {
-                                val res = convertMotionToLive(
-                                    inputPath = resolvedInputPath,
-                                    outputDir = itemOutDir.absolutePath,
-                                    overwrite = true,
-                                    assetId = null,
-                                    mode = mode,
-                                    transcoder = tc,
-                                )
-                                outputPaths += listOf(res.imagePath, res.videoPath)
-                                if (saveGallery) {
-                                    savedUris += GalleryStorage.saveImageToGallery(ctx, File(res.imagePath), sourceDateTakenMs)
-                                    savedUris += GalleryStorage.saveVideoToGallery(ctx, File(res.videoPath), sourceDateTakenMs)
+                coroutineScope {
+                    targets.mapIndexed { index, item ->
+                        async(Dispatchers.IO) {
+                            semaphore.withPermit {
+                                if (!isActive) {
+                                    cancelled.set(true)
+                                    return@withPermit
                                 }
-                                infoMsg = if (isZh) "已转为苹果实况照片（照片 + 视频）" else "Converted to Apple Live Photo"
-                            }
-                            TargetFormat.MotionPhoto -> {
-                                val res = convertLiveToMotion(
-                                    imagePath = resolvedInputPath,
-                                    videoPath = resolvedVideoPath,
-                                    outputDir = itemOutDir.absolutePath,
-                                    overwrite = true,
-                                    mode = mode,
-                                    transcoder = tc,
-                                )
-                                outputPaths += res.outputPath
-                                if (saveGallery) {
-                                    savedUris += GalleryStorage.saveImageToGallery(ctx, File(res.outputPath), sourceDateTakenMs)
+                                val resolvedTarget = when (selectedTargetFormat) {
+                                    TargetFormat.Auto -> if (item.report.kind == FfiMediaKind.MOTION_PHOTO) {
+                                        TargetFormat.LivePhoto
+                                    } else {
+                                        TargetFormat.MotionPhoto
+                                    }
+                                    else -> selectedTargetFormat
                                 }
-                                infoMsg = if (isZh) "已转为谷歌动态照片" else "Converted to Google Motion Photo"
-                            }
-                            TargetFormat.HuaweiLive -> {
-                                val res = convertToHuaweiLive(
-                                    imagePath = resolvedInputPath,
-                                    videoPath = resolvedVideoPath,
-                                    outputDir = itemOutDir.absolutePath,
-                                    overwrite = true,
-                                    mode = mode,
-                                    transcoder = tc,
-                                )
-                                outputPaths += res.outputPath
-                                if (saveGallery) {
-                                    savedUris += GalleryStorage.saveImageToGallery(ctx, File(res.outputPath), sourceDateTakenMs)
-                                }
-                                infoMsg = if (isZh) "已转为华为动态照片" else "Converted to Huawei Dynamic Photo"
-                            }
-                            TargetFormat.VivoLive -> {
-                                val res = convertToVivoLive(
-                                    imagePath = resolvedInputPath,
-                                    videoPath = resolvedVideoPath,
-                                    outputDir = itemOutDir.absolutePath,
-                                    overwrite = true,
-                                    mode = mode,
-                                    transcoder = tc,
-                                )
-                                outputPaths += res.outputPath
-                                if (saveGallery) {
-                                    savedUris += GalleryStorage.saveImageToGallery(ctx, File(res.outputPath), sourceDateTakenMs)
-                                }
-                                infoMsg = if (isZh) "已转为 vivo 动态照片" else "Converted to vivo Live Photo"
-                            }
-                            TargetFormat.Auto -> error("Unreachable")
-                        }
 
-                        okCount++
-                        if (isGallery) {
-                            batchGalleryOuts += outputPaths
-                            if (saveGallery) {
-                                item.contentUri?.let { convertedOriginalUris += it }
-                                item.pairedVideoUri?.let { convertedOriginalUris += it }
+                                if (item.alreadyMatchesTarget(resolvedTarget)) {
+                                    val skipNow = skipCount.incrementAndGet()
+                                    val skipMsg = if (isZh) "已是目标格式，已跳过" else "Already target format; skipped"
+                                    updateItem(item.id, isGallery) {
+                                        it.copy(
+                                            status = if (isGallery) TaskStatus.Ready else TaskStatus.Skipped,
+                                            selected = false,
+                                            message = skipMsg,
+                                        )
+                                    }
+                                    _uiState.update { it.copy(convertDone = okCount.get() + skipNow + failCount.get()) }
+                                    return@withPermit
+                                }
+
+                                updateItem(item.id, isGallery) { it.copy(status = TaskStatus.Converting, message = null) }
+                                val itemOutDir = File(outRootDir, "$index").apply { mkdirs() }
+                                val itemTempDir = File(convertTempDir, "$index").apply { mkdirs() }
+                                try {
+                                    val outputPaths = mutableListOf<String>()
+                                    val savedUris = mutableListOf<Uri>()
+                                    val infoMsg: String
+
+                                    val resolvedInputPath = if (item.inputPath.isNotEmpty() && File(item.inputPath).canRead()) {
+                                        item.inputPath
+                                    } else {
+                                        val uri = item.contentUri ?: error("Missing media URI for ${item.displayName}")
+                                        GalleryStorage.importUriToCache(ctx, uri, itemTempDir).absolutePath
+                                    }
+
+                                    val resolvedVideoPath = when {
+                                        item.pairedVideoPath != null && File(item.pairedVideoPath).canRead() -> item.pairedVideoPath
+                                        item.pairedVideoUri != null ->
+                                            GalleryStorage.importUriToCache(ctx, item.pairedVideoUri, itemTempDir).absolutePath
+                                        else -> item.pairedVideoPath
+                                    }
+                                    val sourceDateTakenMs = if (saveGallery) {
+                                        GalleryStorage.resolveDateTakenMs(ctx, item.contentUri, resolvedInputPath)
+                                    } else {
+                                        null
+                                    }
+
+                                    when (resolvedTarget) {
+                                        TargetFormat.LivePhoto -> {
+                                            val res = convertMotionToLive(
+                                                inputPath = resolvedInputPath,
+                                                outputDir = itemOutDir.absolutePath,
+                                                overwrite = true,
+                                                assetId = null,
+                                                mode = mode,
+                                                transcoder = tc,
+                                            )
+                                            outputPaths += listOf(res.imagePath, res.videoPath)
+                                            if (saveGallery) {
+                                                savedUris += GalleryStorage.saveImageToGallery(ctx, File(res.imagePath), sourceDateTakenMs)
+                                                savedUris += GalleryStorage.saveVideoToGallery(ctx, File(res.videoPath), sourceDateTakenMs)
+                                            }
+                                            infoMsg = if (isZh) "已转为苹果实况照片（照片 + 视频）" else "Converted to Apple Live Photo"
+                                        }
+                                        TargetFormat.MotionPhoto -> {
+                                            val res = convertLiveToMotion(
+                                                imagePath = resolvedInputPath,
+                                                videoPath = resolvedVideoPath,
+                                                outputDir = itemOutDir.absolutePath,
+                                                overwrite = true,
+                                                mode = mode,
+                                                transcoder = tc,
+                                            )
+                                            outputPaths += res.outputPath
+                                            if (saveGallery) {
+                                                savedUris += GalleryStorage.saveImageToGallery(ctx, File(res.outputPath), sourceDateTakenMs)
+                                            }
+                                            infoMsg = if (isZh) "已转为谷歌动态照片" else "Converted to Google Motion Photo"
+                                        }
+                                        TargetFormat.HuaweiLive -> {
+                                            val res = convertToHuaweiLive(
+                                                imagePath = resolvedInputPath,
+                                                videoPath = resolvedVideoPath,
+                                                outputDir = itemOutDir.absolutePath,
+                                                overwrite = true,
+                                                mode = mode,
+                                                transcoder = tc,
+                                            )
+                                            outputPaths += res.outputPath
+                                            if (saveGallery) {
+                                                savedUris += GalleryStorage.saveImageToGallery(ctx, File(res.outputPath), sourceDateTakenMs)
+                                            }
+                                            infoMsg = if (isZh) "已转为华为动态照片" else "Converted to Huawei Dynamic Photo"
+                                        }
+                                        TargetFormat.VivoLive -> {
+                                            val res = convertToVivoLive(
+                                                imagePath = resolvedInputPath,
+                                                videoPath = resolvedVideoPath,
+                                                outputDir = itemOutDir.absolutePath,
+                                                overwrite = true,
+                                                mode = mode,
+                                                transcoder = tc,
+                                            )
+                                            outputPaths += res.outputPath
+                                            if (saveGallery) {
+                                                savedUris += GalleryStorage.saveImageToGallery(ctx, File(res.outputPath), sourceDateTakenMs)
+                                            }
+                                            infoMsg = if (isZh) "已转为 vivo 动态照片" else "Converted to vivo Live Photo"
+                                        }
+                                        TargetFormat.Auto -> error("Unreachable")
+                                    }
+
+                                    okCount.incrementAndGet()
+                                    if (isGallery) {
+                                        batchGalleryOuts.addAll(outputPaths)
+                                        if (saveGallery) {
+                                            item.contentUri?.let { convertedOriginalUris.add(it) }
+                                            item.pairedVideoUri?.let { convertedOriginalUris.add(it) }
+                                        }
+                                    }
+                                    updateItem(item.id, isGallery) {
+                                        it.copy(
+                                            status = TaskStatus.Done,
+                                            selected = false,
+                                            outputFiles = outputPaths,
+                                            savedGalleryUris = savedUris,
+                                            message = infoMsg,
+                                        )
+                                    }
+                                } catch (e: CancellationException) {
+                                    cancelled.set(true)
+                                    updateItem(item.id, isGallery) { it.copy(status = TaskStatus.Ready) }
+                                    throw e
+                                } catch (t: Throwable) {
+                                    failCount.incrementAndGet()
+                                    failedIds.add(item.id)
+                                    val rawMsg = t.message ?: t.javaClass.simpleName
+                                    val readable = if (rawMsg.contains("HEIC still images require HEIC->JPEG transcoding")) {
+                                        if (isZh) {
+                                            "该照片为 HEIC 格式，转为安卓动态照片需开启底部「兼容模式」（仅图片转 JPEG，视频流仍无损直拷）"
+                                        } else {
+                                            "HEIC image requires enabling \"Compat\" mode below (converts HEIC to JPEG while copying video bit-exact)"
+                                        }
+                                    } else {
+                                        rawMsg
+                                    }
+                                    updateItem(item.id, isGallery) {
+                                        it.copy(
+                                            status = TaskStatus.Failed,
+                                            message = readable,
+                                        )
+                                    }
+                                } finally {
+                                    _uiState.update { it.copy(convertDone = okCount.get() + skipCount.get() + failCount.get()) }
+                                }
                             }
                         }
-                        updateItem(item.id, isGallery) {
-                            it.copy(
-                                status = TaskStatus.Done,
-                                selected = false,
-                                outputFiles = outputPaths,
-                                savedGalleryUris = savedUris,
-                                message = infoMsg,
-                            )
-                        }
-                    } catch (e: CancellationException) {
-                        cancelled = true
-                        updateItem(item.id, isGallery) { it.copy(status = TaskStatus.Ready) }
-                        throw e
-                    } catch (t: Throwable) {
-                        failCount++
-                        failedIds.add(item.id)
-                        val rawMsg = t.message ?: t.javaClass.simpleName
-                        val readable = if (rawMsg.contains("HEIC still images require HEIC->JPEG transcoding")) {
-                            if (isZh) {
-                                "该照片为 HEIC 格式，转为安卓动态照片需开启底部「兼容模式」（仅图片转 JPEG，视频流仍无损直拷）"
-                            } else {
-                                "HEIC image requires enabling \"Compat\" mode below (converts HEIC to JPEG while copying video bit-exact)"
-                            }
-                        } else {
-                            rawMsg
-                        }
-                        updateItem(item.id, isGallery) {
-                            it.copy(
-                                status = TaskStatus.Failed,
-                                message = readable,
-                            )
-                        }
-                    } finally {
-                        _uiState.update { it.copy(convertDone = okCount + skipCount + failCount) }
-                    }
+                    }.awaitAll()
                 }
             } finally {
                 convertTempDir.deleteRecursively()
                 conversionJob = null
             }
 
-            if (!cancelled) {
+            if (!cancelled.get()) {
+                val ok = okCount.get()
+                val skip = skipCount.get()
+                val fail = failCount.get()
                 val hdrLostCount = transcoder.consumeGainMapLossCount()
-                val missingGpsPerm = isGallery && okCount > 0 && !hasMediaLocationPermission(ctx)
+                val missingGpsPerm = isGallery && ok > 0 && !hasMediaLocationPermission(ctx)
                 val banner = if (isZh) {
                     buildString {
-                        append("转换完成：成功 $okCount 张")
-                        if (skipCount > 0) append("，跳过同格式 $skipCount 张")
-                        if (failCount > 0) append("，失败 $failCount 张")
+                        append("转换完成：成功 $ok 张")
+                        if (skip > 0) append("，跳过同格式 $skip 张")
+                        if (fail > 0) append("，失败 $fail 张")
                         if (hdrLostCount > 0) append("；$hdrLostCount 张照片的 HDR 高动态光影效果因当前安卓版本低于 14，转换后已退回普通亮度")
                         if (missingGpsPerm) append("；未授予媒体位置权限，转换后照片可能不含拍摄地点（可在系统设置开启或改用「选文件」）")
                     }
                 } else {
                     buildString {
-                        append("Finished: $okCount succeeded")
-                        if (skipCount > 0) append(", $skipCount skipped")
-                        if (failCount > 0) append(", $failCount failed")
+                        append("Finished: $ok succeeded")
+                        if (skip > 0) append(", $skip skipped")
+                        if (fail > 0) append(", $fail failed")
                         if (hdrLostCount > 0) append("; $hdrLostCount photo(s) fell back to standard brightness because HDR preservation requires Android 14+")
                         if (missingGpsPerm) append("; media location permission is off, so GPS metadata may be stripped (enable in Settings or use Files)")
                     }
@@ -1134,14 +1153,14 @@ class LivmoViewModel(application: Application) : AndroidViewModel(application) {
                         convertDone = 0,
                         convertTotal = 0,
                         statusBanner = banner,
-                        statusBannerIsError = failCount > 0,
+                        statusBannerIsError = fail > 0,
                         lastFailedIds = failedIds.toList(),
                         lastFailedIsGallery = isGallery,
                         lastConvertedOriginalUris = convertedOriginalUris.distinct(),
-                        recentGalleryOutputs = if (isGallery) batchGalleryOuts else it.recentGalleryOutputs,
+                        recentGalleryOutputs = if (isGallery) batchGalleryOuts.toList() else it.recentGalleryOutputs,
                     )
                 }
-                if (saveGallery && okCount > 0 && _uiState.value.hasGalleryPermission) {
+                if (saveGallery && ok > 0 && _uiState.value.hasGalleryPermission) {
                     scanGallery(isUserRefresh = false)
                 }
             }

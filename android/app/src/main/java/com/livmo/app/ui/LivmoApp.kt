@@ -1823,10 +1823,10 @@ private fun ImportQueueArea(
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(
-                        imageVector = Icons.Rounded.AutoAwesome,
+                        painter = painterResource(R.drawable.ic_livmo_mark),
                         contentDescription = null,
                         tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                        modifier = Modifier.size(if (isCompactHeight) 24.dp else 30.dp)
+                        modifier = Modifier.size(if (isCompactHeight) 26.dp else 32.dp)
                     )
                 }
                 Spacer(Modifier.height(if (isCompactHeight) 10.dp else 14.dp))
@@ -2951,6 +2951,19 @@ private fun InspectorDetailPane(
                 Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
                 Spacer(Modifier.width(8.dp))
                 Text(stringResource(R.string.retry))
+            }
+        } else if (item.isConvertible && item.status != TaskStatus.Converting) {
+            Button(
+                onClick = { onRetry(item.id) },
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Icon(
+                    painter = painterResource(R.drawable.ic_livmo_mark),
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(Modifier.width(8.dp))
+                Text(if (isZh) "转换此照片" else "Convert this photo")
             }
         }
 
