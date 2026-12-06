@@ -23,6 +23,20 @@ import java.util.TimeZone
  */
 object GalleryStorage {
 
+    fun openOriginalFileDescriptor(context: Context, uri: Uri): android.os.ParcelFileDescriptor? {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q &&
+            uri.authority == MediaStore.AUTHORITY &&
+            ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_MEDIA_LOCATION) ==
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            runCatching {
+                val originalUri = MediaStore.setRequireOriginal(uri)
+                context.contentResolver.openFileDescriptor(originalUri, "r")?.let { return it }
+            }
+        }
+        return context.contentResolver.openFileDescriptor(uri, "r")
+    }
+
     fun openOriginalInputStream(context: Context, uri: Uri): InputStream? {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q &&
             uri.authority == MediaStore.AUTHORITY &&

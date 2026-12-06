@@ -44,6 +44,36 @@ pub fn has_vivo_live_photo_mp4_pair(mp4_data: &[u8]) -> bool {
     })
 }
 
+/// Extract the legacy vivo two-file Live Photo pairing ID (`"com.android.camera.livephoto":"<id>"`)
+/// from the tail of either the `.jpg` or its companion `.mp4`.
+///
+/// Returns `None` for single-file Motion Photos whose tag starts with `"motionphoto"`.
+pub fn extract_vivo_live_photo_id(data: &[u8]) -> Option<String> {
+    let tail = if data.len() > 4096 {
+        &data[data.len() - 4096..]
+    } else {
+        data
+    };
+    const KEY: &[u8] = b"\"com.android.camera.livephoto\"";
+    let key_pos = tail.windows(KEY.len()).position(|w| w == KEY)?;
+    let rest = &tail[key_pos + KEY.len()..];
+    let colon_pos = rest.iter().position(|&b| b == b':')?;
+    let mut after = &rest[colon_pos + 1..];
+    while after.first().is_some_and(|&b| b == b' ' || b == b'\t') {
+        after = &after[1..];
+    }
+    if after.first() != Some(&b'"') {
+        return None;
+    }
+    let val_bytes = &after[1..];
+    let end_quote = val_bytes.iter().position(|&b| b == b'"')?;
+    let id = std::str::from_utf8(&val_bytes[..end_quote]).ok()?.trim();
+    if id.is_empty() || id.starts_with("motionphoto") {
+        return None;
+    }
+    Some(id.to_string())
+}
+
 /// Build vivo's proprietary `uuid` (`vivoMediaExtInfo`) box to append to an embedded Motion Photo MP4.
 ///
 /// Layout observed on OriginOS (vivo S60 / X-series):

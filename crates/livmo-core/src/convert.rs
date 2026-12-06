@@ -23,7 +23,10 @@ use crate::types::{
     ConvertMode, ConvertOptions, ImageFormat, InspectReport, LivePhotoOutput, MediaKind,
     MediaTranscoder, MotionPhotoOutput, MotionPhotoVersion,
 };
-use crate::vivo::{build_vivo_ext_info_box, has_vivo_ext_info_box, has_vivo_live_photo_mp4_pair};
+use crate::vivo::{
+    build_vivo_ext_info_box, extract_vivo_live_photo_id, has_vivo_ext_info_box,
+    has_vivo_live_photo_mp4_pair,
+};
 use crate::xmp::{
     build_gainmap_only_xmp, build_motion_photo_xmp_with_gainmap,
     build_vivo_motion_photo_xmp_with_gainmap, parse_motion_photo_xmp, strip_motion_photo_xmp,
@@ -797,6 +800,7 @@ pub fn find_live_photo_video_pair(image_path: &Path) -> Option<PathBuf> {
 
     // Fallback: case-insensitive scan of directory entries matching `<stem>.mov` (or old vivo `<stem>.mp4`).
     let mut sibling_movs = Vec::new();
+    let mut sibling_mp4s = Vec::new();
     let mut sibling_mp4_match: Option<PathBuf> = None;
     if let Ok(entries) = fs::read_dir(parent) {
         for entry in entries.flatten() {
@@ -812,11 +816,13 @@ pub fn find_live_photo_video_pair(image_path: &Path) -> Option<PathBuf> {
                     return Some(p);
                 }
                 sibling_movs.push(p);
-            } else if ext.eq_ignore_ascii_case("mp4")
-                && p.file_stem().and_then(|s| s.to_str()) == Some(stem)
-                && sibling_mp4_match.is_none()
-            {
-                sibling_mp4_match = Some(p);
+            } else if ext.eq_ignore_ascii_case("mp4") {
+                if p.file_stem().and_then(|s| s.to_str()) == Some(stem)
+                    && sibling_mp4_match.is_none()
+                {
+                    sibling_mp4_match = Some(p.clone());
+                }
+                sibling_mp4s.push(p);
             }
         }
     }
@@ -854,6 +860,21 @@ pub fn find_live_photo_video_pair(image_path: &Path) -> Option<PathBuf> {
         && has_vivo_live_photo_mp4_pair(&bytes)
     {
         return Some(mp4);
+    }
+
+    // Fallback for renamed legacy vivo pairs: match by `com.android.camera.livephoto` ID.
+    if !sibling_mp4s.is_empty()
+        && let Ok(img_bytes) = fs::read(image_path)
+        && let Some(img_vivo_id) = extract_vivo_live_photo_id(&img_bytes)
+    {
+        sibling_mp4s.sort();
+        for mp4 in sibling_mp4s {
+            if let Ok(bytes) = fs::read(&mp4)
+                && extract_vivo_live_photo_id(&bytes).as_deref() == Some(img_vivo_id.as_str())
+            {
+                return Some(mp4);
+            }
+        }
     }
 
     None

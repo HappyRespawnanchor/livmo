@@ -49,16 +49,24 @@ data class GalleryIndexSnapshot(
  */
 object GalleryIndexCache {
 
-    private const val CACHE_VERSION = 1
-    private const val CACHE_FILE_NAME = "gallery_index_v1.json"
+    private const val CACHE_VERSION = 2
+    private const val CACHE_FILE_NAME = "gallery_index_v2.json"
+    private const val LEGACY_CACHE_FILE_NAME = "gallery_index_v1.json"
     private val ioLock = Any()
+
+    fun cacheFileSizeBytes(context: Context): Long = synchronized(ioLock) {
+        val file = File(context.filesDir, CACHE_FILE_NAME)
+        if (file.exists()) file.length() else 0L
+    }
 
     fun clear(context: Context) = synchronized(ioLock) {
         File(context.filesDir, CACHE_FILE_NAME).delete()
         File(context.filesDir, "$CACHE_FILE_NAME.tmp").delete()
+        File(context.filesDir, LEGACY_CACHE_FILE_NAME).delete()
     }
 
     fun load(context: Context): GalleryIndexSnapshot = synchronized(ioLock) {
+        File(context.filesDir, LEGACY_CACHE_FILE_NAME).delete()
         val file = File(context.filesDir, CACHE_FILE_NAME)
         if (!file.exists()) return GalleryIndexSnapshot()
 
@@ -174,12 +182,19 @@ object GalleryIndexCache {
 
     fun buildDynamicMediaList(snapshot: GalleryIndexSnapshot): List<ScannedDynamicMedia> {
         val movsByStem = HashMap<String, CachedVideoEntry>(snapshot.videos.size)
+        val movsByBareStem = HashMap<String, CachedVideoEntry>(snapshot.videos.size)
         val movsByAssetId = HashMap<String, CachedVideoEntry>(snapshot.videos.size)
 
         for (video in snapshot.videos.values) {
             if (video.assetId == GalleryScanner.NON_VIVO_MP4_MARKER) continue
             if (video.stemKey.isNotEmpty()) {
                 movsByStem.putIfAbsent(video.stemKey, video)
+            }
+            if (video.displayName.lowercase().endsWith(".mov")) {
+                val bare = video.displayName.substringBeforeLast('.').lowercase()
+                if (bare.isNotEmpty()) {
+                    movsByBareStem.putIfAbsent(bare, video)
+                }
             }
             val aid = video.assetId?.lowercase()
             if (!aid.isNullOrEmpty() && video.assetId != GalleryScanner.VIVO_MP4_PAIR_MARKER) {
@@ -197,7 +212,9 @@ object GalleryIndexCache {
                 FfiMediaKind.LIVE_PHOTO_IMAGE, FfiMediaKind.STILL_IMAGE -> {
                     val uuidMatch = img.assetId?.lowercase()?.let { movsByAssetId[it] }
                     val stemMatch = if (img.stemKey.isNotEmpty()) movsByStem[img.stemKey] else null
-                    val paired = uuidMatch ?: stemMatch
+                    val bareStem = img.displayName.substringBeforeLast('.').lowercase()
+                    val bareStemMatch = if (bareStem.isNotEmpty()) movsByBareStem[bareStem] else null
+                    val paired = uuidMatch ?: stemMatch ?: bareStemMatch
                     if (paired != null) {
                         results += img.toScannedDynamicMedia(kind = kind, paired = paired)
                     }

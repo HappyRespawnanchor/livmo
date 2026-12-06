@@ -382,7 +382,7 @@ private struct ModernPhotosPickerButton: View {
         PhotosPicker(
             selection: $pickedItems,
             maxSelectionCount: 50,
-            matching: .images,
+            matching: .any(of: [.images, .videos]),
             preferredItemEncoding: .current,
             photoLibrary: .shared()
         ) {
@@ -411,7 +411,7 @@ private struct LegacyPhotosPickerSheet: UIViewControllerRepresentable {
     func makeUIViewController(context: Context) -> PHPickerViewController {
         var config = PHPickerConfiguration(photoLibrary: .shared())
         config.selectionLimit = 50
-        config.filter = .images
+        config.filter = .any(of: [.images, .videos])
         // Preserve exact original bytes on iOS 15+ so trailing Motion Photo / Huawei `LIVE_` MP4 streams are never stripped.
         config.preferredAssetRepresentationMode = .current
         let picker = PHPickerViewController(configuration: config)
@@ -461,9 +461,17 @@ private struct LegacyPhotosPickerSheet: UIViewControllerRepresentable {
                     continue
                 }
 
-                guard provider.hasItemConformingToTypeIdentifier(UTType.image.identifier) else { continue }
+                let typeIdentifier: String?
+                if provider.hasItemConformingToTypeIdentifier(UTType.image.identifier) {
+                    typeIdentifier = UTType.image.identifier
+                } else if provider.hasItemConformingToTypeIdentifier(UTType.movie.identifier) {
+                    typeIdentifier = UTType.movie.identifier
+                } else {
+                    typeIdentifier = nil
+                }
+                guard let typeIdentifier else { continue }
                 group.enter()
-                provider.loadFileRepresentation(forTypeIdentifier: UTType.image.identifier) { srcURL, _ in
+                provider.loadFileRepresentation(forTypeIdentifier: typeIdentifier) { srcURL, _ in
                     defer { group.leave() }
                     guard let srcURL else { return }
                     let dest = Self.uniqueDestination(in: tmpDir, filename: srcURL.lastPathComponent)

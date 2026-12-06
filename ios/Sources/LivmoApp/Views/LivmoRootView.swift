@@ -436,6 +436,7 @@ struct InspectorPaneView: View {
 
     private func supportsDynamicPreview(_ item: MediaTaskItem) -> Bool {
         item.isMotionPhoto || item.isLivePhoto || item.pairedVideoURL != nil ||
+            item.pairedVideoIdentifier != nil ||
             item.kind == .livePhotoVideo || item.kind == .video
     }
 
@@ -443,7 +444,7 @@ struct InspectorPaneView: View {
         if let item {
             let resolvedFileSize = item.fileSize > 0 ? item.fileSize : (galleryDetails?.fileSize ?? 0)
             let resolvedVideoSize = item.videoLength ?? galleryDetails?.pairedVideoSize
-            let resolvedPairedName = item.pairedVideoURL?.lastPathComponent ?? galleryDetails?.pairedVideoName
+            let resolvedPairedName = item.pairedVideoURL?.lastPathComponent ?? item.pairedVideoName ?? galleryDetails?.pairedVideoName
 
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
@@ -877,6 +878,14 @@ struct DynamicPreviewPlayerCard: View {
         }
 
         try FileManager.default.createDirectory(at: workingDir, withIntermediateDirectories: true)
+
+        if let pairedID = item.pairedVideoIdentifier,
+           let exportedPairedVideo = try await PhotosGalleryService.exportVideoFile(
+               localIdentifier: pairedID,
+               workingDir: workingDir
+           ) {
+            return exportedPairedVideo
+        }
 
         if let assetID = item.assetIdentifier {
             let (exportedPrimary, exportedPaired) = try await PhotosGalleryService.exportAssetFiles(

@@ -77,6 +77,7 @@ data class MediaTaskItem(
     val report: FfiInspectReport,
     val pairedVideoPath: String? = null,
     val pairedVideoUri: Uri? = null,
+    val vivoPairId: String? = null,
     val status: TaskStatus = TaskStatus.Ready,
     val outputFiles: List<String> = emptyList(),
     val savedGalleryUris: List<Uri> = emptyList(),
@@ -94,12 +95,17 @@ data class MediaTaskItem(
     val isHuaweiLive: Boolean
         get() = report.kind == FfiMediaKind.MOTION_PHOTO && report.motionVersion == "huawei_live"
 
+    val isNewVivoLive: Boolean
+        get() = report.kind == FfiMediaKind.MOTION_PHOTO && report.motionVersion == "vivo_live"
+
     val isVivoLivePair: Boolean
-        get() = !isMotionPhoto && report.motionVersion == "vivo_live" &&
+        get() = !isMotionPhoto &&
+            (report.motionVersion == "vivo_live" ||
+                pairedVideoPath?.lowercase(Locale.ROOT)?.endsWith(".mp4") == true) &&
             (pairedVideoPath != null || pairedVideoUri != null)
 
     val isVivoLive: Boolean
-        get() = (report.kind == FfiMediaKind.MOTION_PHOTO && report.motionVersion == "vivo_live") || isVivoLivePair
+        get() = isNewVivoLive || isVivoLivePair
 
     val isGoogleMotion: Boolean
         get() = report.kind == FfiMediaKind.MOTION_PHOTO && !isHuaweiLive && !isVivoLive
@@ -112,10 +118,32 @@ data class MediaTaskItem(
     fun alreadyMatchesTarget(target: TargetFormat): Boolean = when (target) {
         TargetFormat.Auto -> false
         TargetFormat.LivePhoto -> isLivePhoto && !isMotionPhoto &&
-            pairedVideoPath?.lowercase()?.endsWith(".mp4") != true
+            pairedVideoPath?.lowercase(Locale.ROOT)?.endsWith(".mp4") != true
         TargetFormat.MotionPhoto -> isGoogleMotion && report.imageFormat == "jpeg"
         TargetFormat.HuaweiLive -> isHuaweiLive
-        TargetFormat.VivoLive -> isMotionPhoto && report.motionVersion == "vivo_live"
+        TargetFormat.VivoLive -> isNewVivoLive
+    }
+}
+
+fun isVivoDevice(
+    manufacturer: String = Build.MANUFACTURER.orEmpty(),
+    brand: String = Build.BRAND.orEmpty(),
+): Boolean {
+    val m = manufacturer.lowercase(Locale.ROOT)
+    val b = brand.lowercase(Locale.ROOT)
+    return m.contains("vivo") || b.contains("vivo") || m.contains("iqoo") || b.contains("iqoo")
+}
+
+fun resolveTargetFormat(
+    selectedTarget: TargetFormat,
+    item: MediaTaskItem,
+    vivoDevice: Boolean = isVivoDevice(),
+): TargetFormat {
+    if (selectedTarget != TargetFormat.Auto) return selectedTarget
+    return if (vivoDevice) {
+        if (item.isNewVivoLive) TargetFormat.LivePhoto else TargetFormat.VivoLive
+    } else {
+        if (item.isGoogleMotion) TargetFormat.LivePhoto else TargetFormat.MotionPhoto
     }
 }
 
@@ -480,8 +508,7 @@ class LivmoViewModel(application: Application) : AndroidViewModel(application) {
         val workBytes = workRoot.walkTopDown()
             .filter { it.isFile }
             .sumOf { it.length() }
-        val indexFile = File(getApplication<Application>().filesDir, "gallery_index_v1.json")
-        val indexBytes = if (indexFile.exists()) indexFile.length() else 0L
+        val indexBytes = GalleryIndexCache.cacheFileSizeBytes(getApplication())
         return workBytes + indexBytes
     }
 
@@ -675,7 +702,15 @@ class LivmoViewModel(application: Application) : AndroidViewModel(application) {
             _uiState.update { it.copy(isProcessing = true, statusBanner = null) }
             val batchDir = File(workRoot, "import_${System.currentTimeMillis()}").apply { mkdirs() }
 
-            val inspected = mutableListOf<Triple<Uri, File, FfiInspectReport>>()
+            data class ImportedFileInfo(
+                val uri: Uri,
+                val file: File,
+                val report: FfiInspectReport,
+                val vivoPairId: String?,
+                val isVivoMp4: Boolean,
+            )
+
+            val inspected = mutableListOf<ImportedFileInfo>()
             val failedItems = mutableListOf<MediaTaskItem>()
 
             for (uri in uris) {
@@ -727,13 +762,21 @@ class LivmoViewModel(application: Application) : AndroidViewModel(application) {
                     )
                     continue
                 }
-                inspected += Triple(uri, file, report)
+                val vivoId = GalleryScanner.extractVivoLivePhotoId(file)
+                val isVivoMp4 = file.extension.equals("mp4", ignoreCase = true) &&
+                    (vivoId != null || GalleryScanner.isVivoLiveMp4File(file))
+                inspected += ImportedFileInfo(uri, file, report, vivoId, isVivoMp4)
             }
 
             fun stemOf(name: String): String = name.substringBeforeLast('.').lowercase()
 
+            fun isVivoVideoPair(videoPath: String?, imgVivoId: String?, vidVivoId: String?, vidIsVivoMp4: Boolean): Boolean {
+                if (vidIsVivoMp4 || imgVivoId != null || vidVivoId != null) return true
+                return videoPath?.lowercase(Locale.ROOT)?.endsWith(".mp4") == true
+            }
+
             val newVideos = inspected.filter {
-                it.third.kind == FfiMediaKind.LIVE_PHOTO_VIDEO || it.third.kind == FfiMediaKind.VIDEO
+                it.report.kind == FfiMediaKind.LIVE_PHOTO_VIDEO || it.report.kind == FfiMediaKind.VIDEO
             }
             val consumedNewVideos = mutableSetOf<String>()
             val consumedExistingIds = mutableSetOf<String>()
@@ -741,7 +784,8 @@ class LivmoViewModel(application: Application) : AndroidViewModel(application) {
             val updatedExisting = existingItems.toMutableList()
             val pending = mutableListOf<MediaTaskItem>()
 
-            for ((uri, file, report) in inspected) {
+            for (info in inspected) {
+                val (uri, file, report, imgVivoId, _) = info
                 when (report.kind) {
                     FfiMediaKind.MOTION_PHOTO -> {
                         pending += MediaTaskItem(
@@ -755,18 +799,30 @@ class LivmoViewModel(application: Application) : AndroidViewModel(application) {
                         val imgStem = stemOf(file.name)
                         val imgAssetId = report.assetId
 
-                        // 1) Match video in same batch (stem, assetId, or core helper)
-                        val batchVideo = newVideos.firstOrNull { (_, vf, vr) ->
-                            vf.absolutePath !in consumedNewVideos &&
-                                (stemOf(vf.name) == imgStem ||
-                                    (imgAssetId != null && vr.assetId != null && imgAssetId.equals(vr.assetId, ignoreCase = true)))
+                        // 1) Match video in same batch (Apple assetId, vivo livephoto ID, stem, or core helper)
+                        val batchVideo = newVideos.firstOrNull { v ->
+                            v.file.absolutePath !in consumedNewVideos &&
+                                ((imgAssetId != null && v.report.assetId != null && imgAssetId.equals(v.report.assetId, ignoreCase = true)) ||
+                                    (imgVivoId != null && v.vivoPairId != null && imgVivoId == v.vivoPairId) ||
+                                    stemOf(v.file.name) == imgStem)
                         }
-                        var pairPath: String? = batchVideo?.second?.absolutePath
+                        var pairPath: String? = batchVideo?.file?.absolutePath
+                        var matchedVivoVideo = batchVideo != null &&
+                            isVivoVideoPair(pairPath, imgVivoId, batchVideo.vivoPairId, batchVideo.isVivoMp4)
                         if (pairPath != null) {
                             consumedNewVideos += pairPath
                         } else {
                             pairPath = findLivePhotoPair(file.absolutePath)
-                            if (pairPath != null) consumedNewVideos += pairPath
+                            if (pairPath != null) {
+                                consumedNewVideos += pairPath
+                                val pFile = File(pairPath)
+                                matchedVivoVideo = isVivoVideoPair(
+                                    pairPath,
+                                    imgVivoId,
+                                    GalleryScanner.extractVivoLivePhotoId(pFile),
+                                    GalleryScanner.isVivoLiveMp4File(pFile),
+                                )
+                            }
                         }
 
                         // 2) Cross-match against previously imported standalone video in importItems
@@ -774,27 +830,40 @@ class LivmoViewModel(application: Application) : AndroidViewModel(application) {
                             val existingVid = updatedExisting.firstOrNull { ex ->
                                 ex.id !in consumedExistingIds &&
                                     (ex.report.kind == FfiMediaKind.LIVE_PHOTO_VIDEO || ex.report.kind == FfiMediaKind.VIDEO) &&
-                                    (stemOf(ex.displayName) == imgStem ||
-                                        (imgAssetId != null && ex.report.assetId != null && imgAssetId.equals(ex.report.assetId, ignoreCase = true)))
+                                    ((imgAssetId != null && ex.report.assetId != null && imgAssetId.equals(ex.report.assetId, ignoreCase = true)) ||
+                                        (imgVivoId != null && ex.vivoPairId != null && imgVivoId == ex.vivoPairId) ||
+                                        stemOf(ex.displayName) == imgStem)
                             }
                             if (existingVid != null) {
                                 pairPath = existingVid.inputPath
+                                matchedVivoVideo = isVivoVideoPair(
+                                    pairPath,
+                                    imgVivoId,
+                                    existingVid.vivoPairId,
+                                    GalleryScanner.isVivoLiveMp4File(File(existingVid.inputPath)),
+                                )
                                 consumedExistingIds += existingVid.id
                             }
                         }
 
+                        val effectiveReport = if (pairPath != null && matchedVivoVideo && report.motionVersion == null) {
+                            report.copy(motionVersion = "vivo_live")
+                        } else {
+                            report
+                        }
+
                         val msg = if (pairPath == null) {
                             if (isZh) {
-                                if (report.kind == FfiMediaKind.LIVE_PHOTO_IMAGE) {
-                                    "苹果实况照片，请通过“选文件”补充对应的 .mov 视频"
-                                } else {
-                                    "普通静态照片；如为苹果实况照片，请补充对应的 .mov 视频"
+                                when {
+                                    imgVivoId != null -> "旧版 vivo 动态照片，请同时选入对应的 .mp4 视频以自动配对"
+                                    report.kind == FfiMediaKind.LIVE_PHOTO_IMAGE -> "苹果实况照片，请通过“选文件”补充对应的 .mov 视频"
+                                    else -> "普通静态照片；如为实况/旧版 vivo 动态照片，请补充对应的 .mov / .mp4 视频"
                                 }
                             } else {
-                                if (report.kind == FfiMediaKind.LIVE_PHOTO_IMAGE) {
-                                    "Apple Live Photo — also pick its matching .mov video via Files"
-                                } else {
-                                    "Still photo; for Apple Live Photos also pick its .mov via Files"
+                                when {
+                                    imgVivoId != null -> "Legacy vivo Live Photo — also pick its matching .mp4 video to pair"
+                                    report.kind == FfiMediaKind.LIVE_PHOTO_IMAGE -> "Apple Live Photo — also pick its matching .mov video via Files"
+                                    else -> "Still photo; for Apple or legacy vivo Live Photos also pick its .mov / .mp4 video"
                                 }
                             }
                         } else {
@@ -804,8 +873,9 @@ class LivmoViewModel(application: Application) : AndroidViewModel(application) {
                             contentUri = uri,
                             inputPath = file.absolutePath,
                             displayName = file.name,
-                            report = report,
+                            report = effectiveReport,
                             pairedVideoPath = pairPath,
+                            vivoPairId = imgVivoId,
                             status = if (pairPath != null) TaskStatus.Ready else TaskStatus.Skipped,
                             message = msg,
                         )
@@ -815,7 +885,8 @@ class LivmoViewModel(application: Application) : AndroidViewModel(application) {
             }
 
             // Try pairing remaining new videos with previously imported unpaired images
-            for ((uri, file, report) in newVideos) {
+            for (vInfo in newVideos) {
+                val (uri, file, report, vidVivoId, vidIsVivoMp4) = vInfo
                 if (file.absolutePath in consumedNewVideos) continue
                 val vidStem = stemOf(file.name)
                 val vidAssetId = report.assetId
@@ -824,29 +895,47 @@ class LivmoViewModel(application: Application) : AndroidViewModel(application) {
                         ex.pairedVideoPath == null &&
                         ex.pairedVideoUri == null &&
                         (ex.report.kind == FfiMediaKind.LIVE_PHOTO_IMAGE || ex.report.kind == FfiMediaKind.STILL_IMAGE) &&
-                        (stemOf(ex.displayName) == vidStem ||
-                            (vidAssetId != null && ex.report.assetId != null && vidAssetId.equals(ex.report.assetId, ignoreCase = true)))
+                        ((vidAssetId != null && ex.report.assetId != null && vidAssetId.equals(ex.report.assetId, ignoreCase = true)) ||
+                            (vidVivoId != null && ex.vivoPairId != null && vidVivoId == ex.vivoPairId) ||
+                            stemOf(ex.displayName) == vidStem)
                 }
                 if (matchIdx >= 0) {
                     val target = updatedExisting[matchIdx]
+                    val isVivoPair = isVivoVideoPair(file.absolutePath, target.vivoPairId, vidVivoId, vidIsVivoMp4)
+                    val updatedReport = if (isVivoPair && target.report.motionVersion == null) {
+                        target.report.copy(motionVersion = "vivo_live")
+                    } else {
+                        target.report
+                    }
                     updatedExisting[matchIdx] = target.copy(
+                        report = updatedReport,
                         pairedVideoPath = file.absolutePath,
                         pairedVideoUri = uri,
+                        vivoPairId = target.vivoPairId ?: vidVivoId,
                         status = TaskStatus.Ready,
                         message = null,
                     )
                     consumedNewVideos += file.absolutePath
                 } else {
                     val msg = if (isZh) {
-                        "单独的视频文件，请再选入对应的照片文件以自动配对"
+                        if (vidVivoId != null || vidIsVivoMp4) {
+                            "旧版 vivo 动态视频，请再选入对应的照片文件以自动配对"
+                        } else {
+                            "单独的视频文件，请再选入对应的照片文件以自动配对"
+                        }
                     } else {
-                        "Standalone video — pick its matching photo to pair automatically"
+                        if (vidVivoId != null || vidIsVivoMp4) {
+                            "Legacy vivo Live video — pick its matching photo to pair automatically"
+                        } else {
+                            "Standalone video — pick its matching photo to pair automatically"
+                        }
                     }
                     pending += MediaTaskItem(
                         contentUri = uri,
                         inputPath = file.absolutePath,
                         displayName = file.name,
                         report = report,
+                        vivoPairId = vidVivoId,
                         status = TaskStatus.Skipped,
                         message = msg,
                     )
@@ -963,14 +1052,7 @@ class LivmoViewModel(application: Application) : AndroidViewModel(application) {
                                     cancelled.set(true)
                                     return@withPermit
                                 }
-                                val resolvedTarget = when (selectedTargetFormat) {
-                                    TargetFormat.Auto -> if (item.report.kind == FfiMediaKind.MOTION_PHOTO) {
-                                        TargetFormat.LivePhoto
-                                    } else {
-                                        TargetFormat.MotionPhoto
-                                    }
-                                    else -> selectedTargetFormat
-                                }
+                                val resolvedTarget = resolveTargetFormat(selectedTargetFormat, item)
 
                                 if (item.alreadyMatchesTarget(resolvedTarget)) {
                                     val skipNow = skipCount.incrementAndGet()

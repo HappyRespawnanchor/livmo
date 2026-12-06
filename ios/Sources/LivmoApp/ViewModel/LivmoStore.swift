@@ -71,6 +71,9 @@ struct MediaTaskItem: Identifiable, Equatable {
     let videoLength: UInt64?
     let presentationTimestampUs: Int64?
     var pairedVideoURL: URL?
+    var pairedVideoIdentifier: String? = nil
+    var pairedVideoName: String? = nil
+    var vivoPairId: String? = nil
     var status: ConversionStatus = .ready
     var outputURLs: [URL] = []
     var message: String? = nil
@@ -84,12 +87,18 @@ struct MediaTaskItem: Identifiable, Equatable {
         kind == .motionPhoto && motionVersion == "huawei_live"
     }
 
+    var isNewVivoLive: Bool {
+        kind == .motionPhoto && motionVersion == "vivo_live"
+    }
+
     var isVivoLivePair: Bool {
-        !isMotionPhoto && pairedVideoURL?.pathExtension.lowercased() == "mp4"
+        !isMotionPhoto &&
+            (pairedVideoURL != nil || pairedVideoIdentifier != nil) &&
+            (motionVersion == "vivo_live" || pairedVideoURL?.pathExtension.lowercased() == "mp4")
     }
 
     var isVivoLive: Bool {
-        (kind == .motionPhoto && motionVersion == "vivo_live") || isVivoLivePair
+        isNewVivoLive || isVivoLivePair
     }
 
     var isGoogleMotion: Bool {
@@ -97,7 +106,8 @@ struct MediaTaskItem: Identifiable, Equatable {
     }
 
     var isLivePhoto: Bool {
-        (kind == .livePhotoImage || kind == .stillImage) && !isVivoLivePair && (pairedVideoURL != nil || assetIdentifier != nil)
+        (kind == .livePhotoImage || kind == .stillImage) && !isVivoLivePair &&
+            (pairedVideoURL != nil || pairedVideoIdentifier != nil || assetIdentifier != nil)
     }
 
     var isConvertible: Bool {
@@ -115,7 +125,7 @@ struct MediaTaskItem: Identifiable, Equatable {
         case .huaweiLive:
             return isHuaweiLive
         case .vivoLive:
-            return kind == .motionPhoto && motionVersion == "vivo_live"
+            return isNewVivoLive
         }
     }
 
@@ -127,7 +137,8 @@ struct MediaTaskItem: Identifiable, Equatable {
             lhs.videoOffset == rhs.videoOffset &&
             lhs.outputURLs == rhs.outputURLs &&
             lhs.message == rhs.message &&
-            lhs.pairedVideoURL == rhs.pairedVideoURL
+            lhs.pairedVideoURL == rhs.pairedVideoURL &&
+            lhs.pairedVideoIdentifier == rhs.pairedVideoIdentifier
     }
 }
 
@@ -238,16 +249,21 @@ final class LivmoStore: ObservableObject {
         return currentList.first(where: { $0.id == selectedItemID })
     }
 
+    static func resolveTargetFormat(_ selectedTarget: TargetFormat, for item: MediaTaskItem) -> TargetFormat {
+        if selectedTarget != .auto {
+            return selectedTarget
+        }
+        return item.isLivePhoto ? .motionPhoto : .livePhoto
+    }
+
     func resolvedConvertLabel(for items: [MediaTaskItem]) -> String {
         if targetFormat != .auto {
             return targetFormat.shortLabel
         }
         guard !items.isEmpty else { return L10n.targetFormatAuto }
-        if items.allSatisfy(\.isMotionPhoto) {
-            return L10n.targetFormatLive
-        }
-        if items.allSatisfy(\.isLivePhoto) {
-            return L10n.targetFormatMotion
+        let resolved = Set(items.map { Self.resolveTargetFormat(targetFormat, for: $0) })
+        if resolved.count == 1, let single = resolved.first {
+            return single.shortLabel
         }
         return L10n.targetFormatAuto
     }
@@ -514,6 +530,7 @@ final class LivmoStore: ObservableObject {
             try? FileManager.default.createDirectory(at: batchDir, withIntermediateDirectories: true)
 
             var pending: [MediaTaskItem] = []
+            var copiedForPairing: [(URL, FfiInspectReport, String?)] = []
 
             for pickerItem in items {
                 // 1) If user allowed gallery access and item is linked to a PHAsset, grab original photo + paired MOV.
@@ -575,62 +592,34 @@ final class LivmoStore: ObservableObject {
                     continue
                 }
 
+                // 2b) If user allowed gallery access and item is a standalone video PHAsset (e.g. legacy vivo .mp4), preserve its original filename.
+                if hasGalleryPermission,
+                   let assetId = pickerItem.itemIdentifier,
+                   let vidURL = try? await PhotosGalleryService.exportVideoFile(localIdentifier: assetId, workingDir: batchDir),
+                   let (report, vivoId) = try? await Task.detached(priority: .userInitiated, operation: {
+                       let rep = try inspectFile(path: vidURL.path)
+                       let vId = Self.extractVivoLivePhotoId(from: vidURL)
+                       return (rep, vId)
+                   }).value
+                {
+                    copiedForPairing.append((vidURL, report, vivoId))
+                    continue
+                }
+
                 guard let data = try? await pickerItem.loadTransferable(type: Data.self) else { continue }
                 let fallbackExt = inferPickerExtension(pickerItem)
-                let ext = Self.inferImageExtension(from: data, fallback: fallbackExt)
-                let filename = "photo_\(UUID().uuidString.prefix(8)).\(ext)"
+                let ext = Self.inferMediaExtension(from: data, fallback: fallbackExt)
+                let prefix = (ext == "mp4" || ext == "mov") ? "video" : "photo"
+                let filename = "\(prefix)_\(UUID().uuidString.prefix(8)).\(ext)"
                 let fileURL = batchDir.appendingPathComponent(filename)
                 do {
-                    let report = try await Task.detached(priority: .userInitiated) {
+                    let (report, vivoId) = try await Task.detached(priority: .userInitiated) {
                         try data.write(to: fileURL, options: .atomic)
-                        return try inspectFile(path: fileURL.path)
+                        let rep = try inspectFile(path: fileURL.path)
+                        let vId = Self.extractVivoLivePhotoId(from: fileURL)
+                        return (rep, vId)
                     }.value
-                    switch report.kind {
-                    case .motionPhoto:
-                        pending.append(
-                            MediaTaskItem(
-                                id: UUID().uuidString,
-                                assetIdentifier: nil,
-                                inputURL: fileURL,
-                                displayName: filename,
-                                kind: report.kind,
-                                imageFormat: report.imageFormat,
-                                motionVersion: report.motionVersion,
-                                fileSize: report.fileSize,
-                                assetId: report.assetId,
-                                videoOffset: report.videoOffset,
-                                videoLength: report.videoLength,
-                                presentationTimestampUs: report.presentationTimestampUs,
-                                pairedVideoURL: nil,
-                                status: .ready
-                            )
-                        )
-                    case .livePhotoImage, .stillImage:
-                        let msg = report.kind == .livePhotoImage
-                            ? L10n.s("苹果实况照片静态帧，请切到“相册”页扫描，或用“选文件”同时选入对应 .mov", "Apple Live Photo still — use the Gallery tab or pick its matching .mov via Files")
-                            : L10n.s("普通静态照片（不含动态视频）；如为苹果实况照片请同时选入 .mov", "Ordinary still photo; for Apple Live Photos also pick its .mov via Files")
-                        pending.append(
-                            MediaTaskItem(
-                                id: UUID().uuidString,
-                                assetIdentifier: nil,
-                                inputURL: fileURL,
-                                displayName: filename,
-                                kind: report.kind,
-                                imageFormat: report.imageFormat,
-                                motionVersion: report.motionVersion,
-                                fileSize: report.fileSize,
-                                assetId: report.assetId,
-                                videoOffset: report.videoOffset,
-                                videoLength: report.videoLength,
-                                presentationTimestampUs: report.presentationTimestampUs,
-                                pairedVideoURL: nil,
-                                status: .skipped,
-                                message: msg
-                            )
-                        )
-                    default:
-                        break
-                    }
+                    copiedForPairing.append((fileURL, report, vivoId))
                 } catch {
                     pending.append(
                         MediaTaskItem(
@@ -654,8 +643,14 @@ final class LivmoStore: ObservableObject {
                 }
             }
 
-            importItems.append(contentsOf: pending)
-            if selectedItemID == nil { selectedItemID = importItems.first?.id }
+            if !pending.isEmpty {
+                importItems.append(contentsOf: pending)
+            }
+            if !copiedForPairing.isEmpty {
+                mergeImportedFiles(copiedForPairing, failedItems: [])
+            } else if selectedItemID == nil {
+                selectedItemID = importItems.first?.id
+            }
             isProcessing = false
         }
     }
@@ -669,7 +664,7 @@ final class LivmoStore: ObservableObject {
             try? FileManager.default.createDirectory(at: batchDir, withIntermediateDirectories: true)
 
             let (copied, failedItems) = await Task.detached(priority: .userInitiated) {
-                var copiedOut: [(URL, FfiInspectReport)] = []
+                var copiedOut: [(URL, FfiInspectReport, String?)] = []
                 var failedOut: [MediaTaskItem] = []
                 for url in urls {
                     let accessed = url.startAccessingSecurityScopedResource()
@@ -678,7 +673,8 @@ final class LivmoStore: ObservableObject {
                     do {
                         try FileManager.default.copyItem(at: url, to: dest)
                         let report = try inspectFile(path: dest.path)
-                        copiedOut.append((dest, report))
+                        let vivoId = Self.extractVivoLivePhotoId(from: dest)
+                        copiedOut.append((dest, report, vivoId))
                     } catch {
                         failedOut.append(
                             MediaTaskItem(
@@ -707,138 +703,176 @@ final class LivmoStore: ObservableObject {
                 return (copiedOut, failedOut)
             }.value
 
-            func stemOf(_ url: URL) -> String {
-                url.deletingPathExtension().lastPathComponent.lowercased()
-            }
-
-            let newVideos = copied.filter { $0.1.kind == .livePhotoVideo || $0.1.kind == .video }
-            var pairedVideos = Set<String>()
-            var consumedExistingIDs = Set<String>()
-            var updatedExisting = importItems
-            var pending: [MediaTaskItem] = []
-
-            for (fileURL, report) in copied {
-                switch report.kind {
-                case .motionPhoto:
-                    pending.append(
-                        MediaTaskItem(
-                            id: UUID().uuidString,
-                            assetIdentifier: nil,
-                            inputURL: fileURL,
-                            displayName: fileURL.lastPathComponent,
-                            kind: report.kind,
-                            imageFormat: report.imageFormat,
-                            motionVersion: report.motionVersion,
-                            fileSize: report.fileSize,
-                            assetId: report.assetId,
-                            videoOffset: report.videoOffset,
-                            videoLength: report.videoLength,
-                            presentationTimestampUs: report.presentationTimestampUs,
-                            pairedVideoURL: nil,
-                            status: .ready
-                        )
-                    )
-                case .livePhotoImage, .stillImage:
-                    let imgStem = stemOf(fileURL)
-                    let imgAssetID = report.assetId
-
-                    var pairURL: URL? = newVideos.first(where: { vf, vr in
-                        !pairedVideos.contains(vf.path) &&
-                            (stemOf(vf) == imgStem ||
-                                (imgAssetID != nil && vr.assetId != nil && imgAssetID?.caseInsensitiveCompare(vr.assetId!) == .orderedSame))
-                    })?.0
-                    if let p = pairURL {
-                        pairedVideos.insert(p.path)
-                    } else if let pairPath = findLivePhotoPair(imagePath: fileURL.path) {
-                        pairURL = URL(fileURLWithPath: pairPath)
-                        pairedVideos.insert(pairPath)
-                    }
-
-                    if pairURL == nil,
-                       let existingVid = updatedExisting.first(where: { ex in
-                           !consumedExistingIDs.contains(ex.id) &&
-                               (ex.kind == .livePhotoVideo || ex.kind == .video) &&
-                               ex.inputURL != nil &&
-                               (ex.inputURL.map(stemOf) == imgStem ||
-                                   (imgAssetID != nil && ex.assetId != nil && imgAssetID?.caseInsensitiveCompare(ex.assetId!) == .orderedSame))
-                       }),
-                       let exURL = existingVid.inputURL
-                    {
-                        pairURL = exURL
-                        consumedExistingIDs.insert(existingVid.id)
-                    }
-
-                    let msg: String? = pairURL == nil ? (
-                        report.kind == .livePhotoImage
-                            ? L10n.s("苹果实况照片，请通过“选文件”补充对应的 .mov 视频", "Apple Live Photo — also pick its matching .mov video via Files")
-                            : L10n.s("普通静态照片；如为苹果实况照片，请补充对应的 .mov 视频", "Still photo; for Apple Live Photos also pick its .mov via Files")
-                    ) : nil
-                    pending.append(
-                        MediaTaskItem(
-                            id: UUID().uuidString,
-                            assetIdentifier: nil,
-                            inputURL: fileURL,
-                            displayName: fileURL.lastPathComponent,
-                            kind: report.kind,
-                            imageFormat: report.imageFormat,
-                            motionVersion: report.motionVersion,
-                            fileSize: report.fileSize,
-                            assetId: report.assetId,
-                            videoOffset: report.videoOffset,
-                            videoLength: report.videoLength,
-                            presentationTimestampUs: report.presentationTimestampUs,
-                            pairedVideoURL: pairURL,
-                            status: pairURL == nil ? .skipped : .ready,
-                            message: msg
-                        )
-                    )
-                default:
-                    break
-                }
-            }
-
-            for (fileURL, report) in newVideos {
-                if pairedVideos.contains(fileURL.path) { continue }
-                let vidStem = stemOf(fileURL)
-                let vidAssetID = report.assetId
-                if let matchIdx = updatedExisting.firstIndex(where: { ex in
-                    !ex.isMotionPhoto &&
-                        ex.pairedVideoURL == nil &&
-                        (ex.kind == .livePhotoImage || ex.kind == .stillImage) &&
-                        (ex.inputURL.map(stemOf) == vidStem ||
-                            (vidAssetID != nil && ex.assetId != nil && vidAssetID?.caseInsensitiveCompare(ex.assetId!) == .orderedSame))
-                }) {
-                    updatedExisting[matchIdx].pairedVideoURL = fileURL
-                    updatedExisting[matchIdx].status = .ready
-                    updatedExisting[matchIdx].message = nil
-                    pairedVideos.insert(fileURL.path)
-                } else {
-                    pending.append(
-                        MediaTaskItem(
-                            id: UUID().uuidString,
-                            assetIdentifier: nil,
-                            inputURL: fileURL,
-                            displayName: fileURL.lastPathComponent,
-                            kind: report.kind,
-                            imageFormat: report.imageFormat,
-                            motionVersion: report.motionVersion,
-                            fileSize: report.fileSize,
-                            assetId: report.assetId,
-                            videoOffset: report.videoOffset,
-                            videoLength: report.videoLength,
-                            presentationTimestampUs: report.presentationTimestampUs,
-                            pairedVideoURL: nil,
-                            status: .skipped,
-                            message: L10n.s("单独的视频文件，请再选入对应的照片文件以自动配对", "Standalone video — pick its matching photo to pair automatically")
-                        )
-                    )
-                }
-            }
-
-            importItems = updatedExisting.filter { !consumedExistingIDs.contains($0.id) } + pending + failedItems
-            if selectedItemID == nil { selectedItemID = importItems.first?.id }
+            mergeImportedFiles(copied, failedItems: failedItems)
             isProcessing = false
         }
+    }
+
+    private func mergeImportedFiles(
+        _ copied: [(URL, FfiInspectReport, String?)],
+        failedItems: [MediaTaskItem]
+    ) {
+        func stemOf(_ url: URL) -> String {
+            url.deletingPathExtension().lastPathComponent.lowercased()
+        }
+
+        func isVivoPair(videoURL: URL?, imgVivoId: String?, vidVivoId: String?) -> Bool {
+            if imgVivoId != nil || vidVivoId != nil { return true }
+            return videoURL?.pathExtension.lowercased() == "mp4"
+        }
+
+        let newVideos = copied.filter { $0.1.kind == .livePhotoVideo || $0.1.kind == .video }
+        var pairedVideos = Set<String>()
+        var consumedExistingIDs = Set<String>()
+        var updatedExisting = importItems
+        var pending: [MediaTaskItem] = []
+
+        for (fileURL, report, imgVivoId) in copied {
+            switch report.kind {
+            case .motionPhoto:
+                pending.append(
+                    MediaTaskItem(
+                        id: UUID().uuidString,
+                        assetIdentifier: nil,
+                        inputURL: fileURL,
+                        displayName: fileURL.lastPathComponent,
+                        kind: report.kind,
+                        imageFormat: report.imageFormat,
+                        motionVersion: report.motionVersion,
+                        fileSize: report.fileSize,
+                        assetId: report.assetId,
+                        videoOffset: report.videoOffset,
+                        videoLength: report.videoLength,
+                        presentationTimestampUs: report.presentationTimestampUs,
+                        pairedVideoURL: nil,
+                        status: .ready
+                    )
+                )
+            case .livePhotoImage, .stillImage:
+                let imgStem = stemOf(fileURL)
+                let imgAssetID = report.assetId
+
+                let batchMatch = newVideos.first(where: { vf, vr, vVivoId in
+                    !pairedVideos.contains(vf.path) &&
+                        ((imgAssetID != nil && vr.assetId != nil && imgAssetID?.caseInsensitiveCompare(vr.assetId!) == .orderedSame) ||
+                            (imgVivoId != nil && vVivoId != nil && imgVivoId == vVivoId) ||
+                            stemOf(vf) == imgStem)
+                })
+                var pairURL: URL? = batchMatch?.0
+                var matchedVivo = batchMatch != nil && isVivoPair(videoURL: pairURL, imgVivoId: imgVivoId, vidVivoId: batchMatch?.2)
+                if let p = pairURL {
+                    pairedVideos.insert(p.path)
+                } else if let pairPath = findLivePhotoPair(imagePath: fileURL.path) {
+                    let pURL = URL(fileURLWithPath: pairPath)
+                    pairURL = pURL
+                    pairedVideos.insert(pairPath)
+                    matchedVivo = isVivoPair(videoURL: pURL, imgVivoId: imgVivoId, vidVivoId: Self.extractVivoLivePhotoId(from: pURL))
+                }
+
+                if pairURL == nil,
+                   let existingVid = updatedExisting.first(where: { ex in
+                       !consumedExistingIDs.contains(ex.id) &&
+                           (ex.kind == .livePhotoVideo || ex.kind == .video) &&
+                           ex.inputURL != nil &&
+                           ((imgAssetID != nil && ex.assetId != nil && imgAssetID?.caseInsensitiveCompare(ex.assetId!) == .orderedSame) ||
+                               (imgVivoId != nil && ex.vivoPairId != nil && imgVivoId == ex.vivoPairId) ||
+                               ex.inputURL.map(stemOf) == imgStem)
+                   }),
+                   let exURL = existingVid.inputURL
+                {
+                    pairURL = exURL
+                    matchedVivo = isVivoPair(videoURL: exURL, imgVivoId: imgVivoId, vidVivoId: existingVid.vivoPairId)
+                    consumedExistingIDs.insert(existingVid.id)
+                }
+
+                let effectiveMotionVersion = (pairURL != nil && matchedVivo && report.motionVersion == nil)
+                    ? "vivo_live"
+                    : report.motionVersion
+
+                let msg: String? = pairURL == nil ? (
+                    imgVivoId != nil
+                        ? L10n.s("旧版 vivo 动态照片，请同时选入对应的 .mp4 视频以自动配对", "Legacy vivo Live Photo — also pick its matching .mp4 video to pair")
+                        : (report.kind == .livePhotoImage
+                            ? L10n.s("苹果实况照片，请通过“选文件”补充对应的 .mov 视频", "Apple Live Photo — also pick its matching .mov video via Files")
+                            : L10n.s("普通静态照片；如为实况/旧版 vivo 动态照片，请补充对应的 .mov / .mp4 视频", "Still photo; for Apple or legacy vivo Live Photos also pick its .mov / .mp4 video"))
+                ) : nil
+                pending.append(
+                    MediaTaskItem(
+                        id: UUID().uuidString,
+                        assetIdentifier: nil,
+                        inputURL: fileURL,
+                        displayName: fileURL.lastPathComponent,
+                        kind: report.kind,
+                        imageFormat: report.imageFormat,
+                        motionVersion: effectiveMotionVersion,
+                        fileSize: report.fileSize,
+                        assetId: report.assetId,
+                        videoOffset: report.videoOffset,
+                        videoLength: report.videoLength,
+                        presentationTimestampUs: report.presentationTimestampUs,
+                        pairedVideoURL: pairURL,
+                        vivoPairId: imgVivoId,
+                        status: pairURL == nil ? .skipped : .ready,
+                        message: msg
+                    )
+                )
+            default:
+                break
+            }
+        }
+
+        for (fileURL, report, vidVivoId) in newVideos {
+            if pairedVideos.contains(fileURL.path) { continue }
+            let vidStem = stemOf(fileURL)
+            let vidAssetID = report.assetId
+            if let matchIdx = updatedExisting.firstIndex(where: { ex in
+                !ex.isMotionPhoto &&
+                    ex.pairedVideoURL == nil &&
+                    (ex.kind == .livePhotoImage || ex.kind == .stillImage) &&
+                    ((vidAssetID != nil && ex.assetId != nil && vidAssetID?.caseInsensitiveCompare(ex.assetId!) == .orderedSame) ||
+                        (vidVivoId != nil && ex.vivoPairId != nil && vidVivoId == ex.vivoPairId) ||
+                        ex.inputURL.map(stemOf) == vidStem)
+            }) {
+                let matchedVivo = isVivoPair(videoURL: fileURL, imgVivoId: updatedExisting[matchIdx].vivoPairId, vidVivoId: vidVivoId)
+                updatedExisting[matchIdx].pairedVideoURL = fileURL
+                if matchedVivo && updatedExisting[matchIdx].motionVersion == nil {
+                    updatedExisting[matchIdx].motionVersion = "vivo_live"
+                }
+                if updatedExisting[matchIdx].vivoPairId == nil {
+                    updatedExisting[matchIdx].vivoPairId = vidVivoId
+                }
+                updatedExisting[matchIdx].status = .ready
+                updatedExisting[matchIdx].message = nil
+                pairedVideos.insert(fileURL.path)
+            } else {
+                let msg = vidVivoId != nil
+                    ? L10n.s("旧版 vivo 动态视频，请再选入对应的照片文件以自动配对", "Legacy vivo Live video — pick its matching photo to pair automatically")
+                    : L10n.s("单独的视频文件，请再选入对应的照片文件以自动配对", "Standalone video — pick its matching photo to pair automatically")
+                pending.append(
+                    MediaTaskItem(
+                        id: UUID().uuidString,
+                        assetIdentifier: nil,
+                        inputURL: fileURL,
+                        displayName: fileURL.lastPathComponent,
+                        kind: report.kind,
+                        imageFormat: report.imageFormat,
+                        motionVersion: report.motionVersion,
+                        fileSize: report.fileSize,
+                        assetId: report.assetId,
+                        videoOffset: report.videoOffset,
+                        videoLength: report.videoLength,
+                        presentationTimestampUs: report.presentationTimestampUs,
+                        pairedVideoURL: nil,
+                        vivoPairId: vidVivoId,
+                        status: .skipped,
+                        message: msg
+                    )
+                )
+            }
+        }
+
+        importItems = updatedExisting.filter { !consumedExistingIDs.contains($0.id) } + pending + failedItems
+        if selectedItemID == nil { selectedItemID = importItems.first?.id }
     }
 
     func removeImportItem(_ id: String) {
@@ -1010,7 +1044,7 @@ final class LivmoStore: ObservableObject {
 
             enum BatchItemOutcome: Sendable {
                 case skipped(id: String, message: String)
-                case succeeded(id: String, assetIdentifier: String?, outputs: [URL], message: String)
+                case succeeded(id: String, assetIdentifier: String?, pairedVideoIdentifier: String?, outputs: [URL], message: String)
                 case failed(id: String, message: String)
                 case cancelled(id: String)
             }
@@ -1027,13 +1061,7 @@ final class LivmoStore: ObservableObject {
                         nextIndex += 1
                         let item = targets[idx]
 
-                        let resolvedTarget: TargetFormat
-                        switch selectedTargetFormat {
-                        case .auto:
-                            resolvedTarget = item.isMotionPhoto ? .livePhoto : .motionPhoto
-                        default:
-                            resolvedTarget = selectedTargetFormat
-                        }
+                        let resolvedTarget = Self.resolveTargetFormat(selectedTargetFormat, for: item)
 
                         if item.alreadyMatchesTarget(resolvedTarget) {
                             skipCount += 1
@@ -1058,9 +1086,10 @@ final class LivmoStore: ObservableObject {
                         let itemOutDir = outRootDir.appendingPathComponent("\(idx)", isDirectory: true)
                         let itemTmpDir = tmpDir.appendingPathComponent("\(idx)", isDirectory: true)
                         let reportProgress: @Sendable (Double) -> Void = { [weak self] progress in
-                            Task { @MainActor [weak self] in
+                            let store = self
+                            Task { @MainActor in
                                 let pct = Int((min(max(progress, 0), 1) * 100).rounded())
-                                self?.convertStageText = L10n.s(
+                                store?.convertStageText = L10n.s(
                                     "正在从 iCloud 下载… \(pct)%",
                                     "Downloading from iCloud… \(pct)%"
                                 )
@@ -1080,7 +1109,7 @@ final class LivmoStore: ObservableObject {
                                     saveToPhotos: saveToPhotos,
                                     onDownloadProgress: reportProgress
                                 )
-                                return .succeeded(id: item.id, assetIdentifier: item.assetIdentifier, outputs: outs, message: msg)
+                                return .succeeded(id: item.id, assetIdentifier: item.assetIdentifier, pairedVideoIdentifier: item.pairedVideoIdentifier, outputs: outs, message: msg)
                             } catch is CancellationError {
                                 return .cancelled(id: item.id)
                             } catch {
@@ -1100,12 +1129,13 @@ final class LivmoStore: ObservableObject {
                     switch outcome {
                     case .skipped:
                         break
-                    case .succeeded(let id, let assetID, let outs, let msg):
+                            case .succeeded(let id, let assetID, let pairedAssetID, let outs, let msg):
                         okCount += 1
                         if isGallery {
                             batchGalleryOuts.append(contentsOf: outs)
-                            if saveToPhotos, let assetID {
-                                convertedAssetIds.append(assetID)
+                            if saveToPhotos {
+                                if let assetID { convertedAssetIds.append(assetID) }
+                                if let pairedAssetID { convertedAssetIds.append(pairedAssetID) }
                             }
                         }
                         updateItem(id: id, isGallery: isGallery) {
@@ -1195,7 +1225,17 @@ final class LivmoStore: ObservableObject {
                 onProgress: onDownloadProgress
             )
             resolvedInputURL = img
-            resolvedVideoURL = vid
+            if let vid {
+                resolvedVideoURL = vid
+            } else if let pairedID = item.pairedVideoIdentifier {
+                resolvedVideoURL = try await PhotosGalleryService.exportVideoFile(
+                    localIdentifier: pairedID,
+                    workingDir: itemTmpDir,
+                    onProgress: onDownloadProgress
+                )
+            } else {
+                resolvedVideoURL = nil
+            }
         } else {
             throw FfiError.Message(message: L10n.s("缺少源文件", "Missing input source"))
         }
@@ -1351,7 +1391,7 @@ final class LivmoStore: ObservableObject {
                 assetIdentifier: asset.id,
                 inputURL: nil,
                 displayName: asset.displayName,
-                kind: asset.isMotionPhoto ? .motionPhoto : .livePhotoImage,
+                kind: asset.isMotionPhoto ? .motionPhoto : (asset.isLivePhoto ? .livePhotoImage : .stillImage),
                 imageFormat: asset.imageFormat,
                 motionVersion: asset.motionVersion,
                 fileSize: asset.fileSize,
@@ -1360,6 +1400,8 @@ final class LivmoStore: ObservableObject {
                 videoLength: asset.videoLength,
                 presentationTimestampUs: asset.presentationTimestampUs,
                 pairedVideoURL: nil,
+                pairedVideoIdentifier: asset.pairedVideoIdentifier,
+                pairedVideoName: asset.pairedVideoName,
                 status: prev?.status ?? .ready,
                 outputURLs: prev?.outputURLs ?? [],
                 message: prev?.message,
@@ -1410,23 +1452,61 @@ final class LivmoStore: ObservableObject {
         }
     }
 
+    nonisolated static func extractVivoLivePhotoId(from url: URL) -> String? {
+        guard let handle = try? FileHandle(forReadingFrom: url) else { return nil }
+        defer { try? handle.close() }
+        let fileSize = (try? handle.seekToEnd()) ?? 0
+        guard fileSize > 0 else { return nil }
+        let tailLen = min(fileSize, 4096)
+        try? handle.seek(toOffset: fileSize - tailLen)
+        guard let data = try? handle.read(upToCount: Int(tailLen)), !data.isEmpty else { return nil }
+        return extractVivoLivePhotoId(from: data)
+    }
+
+    nonisolated static func extractVivoLivePhotoId(from data: Data) -> String? {
+        guard let text = String(data: data, encoding: .isoLatin1),
+              let keyRange = text.range(of: "\"com.android.camera.livephoto\"") else {
+            return nil
+        }
+        let afterKey = text[keyRange.upperBound...]
+        guard let colonIdx = afterKey.firstIndex(of: ":") else { return nil }
+        let afterColon = afterKey[afterKey.index(after: colonIdx)...].drop(while: { $0 == " " || $0 == "\t" })
+        guard afterColon.first == "\"" else { return nil }
+        let valueStart = afterColon.index(after: afterColon.startIndex)
+        guard let valueEnd = afterColon[valueStart...].firstIndex(of: "\"") else { return nil }
+        let id = String(afterColon[valueStart..<valueEnd]).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !id.isEmpty, !id.hasPrefix("motionphoto") else { return nil }
+        return id
+    }
+
     @available(iOS 16.0, *)
-    nonisolated private static func inferImageExtension(from data: Data, fallback: String) -> String {
+    nonisolated private static func inferMediaExtension(from data: Data, fallback: String) -> String {
         if data.count >= 2, data[data.startIndex] == 0xFF, data[data.startIndex + 1] == 0xD8 {
             return "jpg"
         }
         if data.count >= 12,
            let ftyp = String(data: data.subdata(in: 4..<8), encoding: .ascii),
            ftyp == "ftyp",
-           let brand = String(data: data.subdata(in: 8..<12), encoding: .ascii)?.lowercased(),
-           ["heic", "heix", "mif1", "msf1", "hevc"].contains(brand) {
-            return "heic"
+           let brand = String(data: data.subdata(in: 8..<12), encoding: .ascii)?.lowercased() {
+            if ["heic", "heix", "mif1", "msf1", "hevc"].contains(brand) {
+                return "heic"
+            }
+            if brand.hasPrefix("qt") {
+                return "mov"
+            }
+            return "mp4"
         }
         return fallback
     }
 
     @available(iOS 16.0, *)
     private func inferPickerExtension(_ item: PhotosPickerItem) -> String {
+        if item.supportedContentTypes.contains(where: { $0.conforms(to: .quickTimeMovie) }) {
+            return "mov"
+        }
+        if item.supportedContentTypes.contains(where: { $0.conforms(to: .movie) || $0.conforms(to: .mpeg4Movie) }) {
+            return "mp4"
+        }
         if item.supportedContentTypes.contains(.heic) || item.supportedContentTypes.contains(.heif) {
             return "heic"
         }

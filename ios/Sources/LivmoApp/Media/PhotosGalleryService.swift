@@ -30,6 +30,18 @@ struct ScannedGalleryAsset: Identifiable, Hashable {
     let videoOffset: UInt64?
     let videoLength: UInt64?
     let presentationTimestampUs: Int64?
+    var pairedVideoIdentifier: String? = nil
+    var pairedVideoName: String? = nil
+}
+
+struct CachedGalleryVideoEntry: Codable {
+    let localIdentifier: String
+    let modifiedTimestamp: TimeInterval
+    let displayName: String
+    let stem: String
+    let fileSize: UInt64
+    let isVivoLiveMp4: Bool
+    let vivoPairId: String?
 }
 
 struct CachedGalleryEntry: Codable {
@@ -48,9 +60,10 @@ struct CachedGalleryEntry: Codable {
 }
 
 struct GalleryIndexFile: Codable {
-    static let currentVersion = 2
+    static let currentVersion = 4
     var version: Int = currentVersion
     var entries: [String: CachedGalleryEntry] = [:]
+    var videos: [String: CachedGalleryVideoEntry] = [:]
 }
 
 final class GalleryIndexStore: @unchecked Sendable {
@@ -61,12 +74,14 @@ final class GalleryIndexStore: @unchecked Sendable {
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
             ?? FileManager.default.temporaryDirectory
         try? FileManager.default.createDirectory(at: base, withIntermediateDirectories: true)
-        // Clean up legacy v1 cache file if present
-        let legacyURL = base.appendingPathComponent("gallery_index_v1.json")
-        if FileManager.default.fileExists(atPath: legacyURL.path) {
-            try? FileManager.default.removeItem(at: legacyURL)
+        // Clean up legacy cache files if present
+        for legacyName in ["gallery_index_v1.json", "gallery_index_v2.json", "gallery_index_v3.json"] {
+            let legacyURL = base.appendingPathComponent(legacyName)
+            if FileManager.default.fileExists(atPath: legacyURL.path) {
+                try? FileManager.default.removeItem(at: legacyURL)
+            }
         }
-        return base.appendingPathComponent("gallery_index_v2.json")
+        return base.appendingPathComponent("gallery_index_v4.json")
     }()
 
     var cacheFileSizeBytes: Int64 {
@@ -229,6 +244,24 @@ enum PhotosGalleryService {
         return try await exportResources(resources, workingDir: workingDir, allowNetwork: true, onProgress: onProgress)
     }
 
+    static func exportVideoFile(
+        localIdentifier: String,
+        workingDir: URL,
+        onProgress: (@Sendable (Double) -> Void)? = nil
+    ) async throws -> URL? {
+        let fetchResult = PHAsset.fetchAssets(withLocalIdentifiers: [localIdentifier], options: nil)
+        guard let asset = fetchResult.firstObject, asset.mediaType == .video else { return nil }
+        let resources = PHAssetResource.assetResources(for: asset)
+        guard let videoRes = resources.first(where: { $0.type == .fullSizeVideo })
+            ?? resources.first(where: { $0.type == .video })
+        else { return nil }
+        let rawName = sanitizeFilename(videoRes.originalFilename, fallback: "video.mp4")
+        let dest = uniqueURL(in: workingDir, filename: rawName)
+        try? FileManager.default.removeItem(at: dest)
+        try await writeAssetResource(videoRes, to: dest, allowNetwork: true, onProgress: onProgress)
+        return dest
+    }
+
     static func exportLivePhotoFiles(
         _ livePhoto: PHLivePhoto,
         workingDir: URL,
@@ -295,12 +328,17 @@ enum PhotosGalleryService {
         let fetchResult = PHAsset.fetchAssets(with: .image, options: options)
 
         var currentIds = Set<String>(minimumCapacity: fetchResult.count)
+        var allImageStems = Set<String>()
         var pendingMotionCheck: [PHAsset] = []
         var instantCount = 0
 
         fetchResult.enumerateObjects { asset, _, _ in
             let id = asset.localIdentifier
             currentIds.insert(id)
+            if let rawName = asset.value(forKey: "filename") as? String {
+                let stem = URL(fileURLWithPath: rawName).deletingPathExtension().lastPathComponent.lowercased()
+                if !stem.isEmpty { allImageStems.insert(stem) }
+            }
             let modTs = asset.modificationDate?.timeIntervalSince1970 ?? asset.creationDate?.timeIntervalSince1970 ?? 0
 
             if let cached = index.entries[id], abs(cached.modifiedTimestamp - modTs) < 0.001 {
@@ -378,10 +416,57 @@ enum PhotosGalleryService {
             pendingMotionCheck.append(asset)
         }
 
-        // Prune deleted assets
+        // Prune deleted image assets
         let beforeCount = index.entries.count
         index.entries = index.entries.filter { currentIds.contains($0.key) }
-        let pruned = index.entries.count != beforeCount
+        var pruned = index.entries.count != beforeCount
+
+        // Scan small .mp4 video assets sharing a stem with an image for legacy vivo two-file Live Photos
+        let videoFetch = PHAsset.fetchAssets(with: .video, options: nil)
+        var currentVideoIds = Set<String>()
+        var pendingVideoCheck: [(PHAsset, String, String, TimeInterval)] = []
+
+        videoFetch.enumerateObjects { asset, _, _ in
+            guard asset.duration <= 15.0,
+                  let rawName = asset.value(forKey: "filename") as? String,
+                  rawName.lowercased().hasSuffix(".mp4")
+            else { return }
+            let stem = URL(fileURLWithPath: rawName).deletingPathExtension().lastPathComponent.lowercased()
+            guard !stem.isEmpty, allImageStems.contains(stem) else { return }
+
+            let id = asset.localIdentifier
+            currentVideoIds.insert(id)
+            let modTs = asset.modificationDate?.timeIntervalSince1970 ?? asset.creationDate?.timeIntervalSince1970 ?? 0
+            if let cached = index.videos[id], abs(cached.modifiedTimestamp - modTs) < 0.001 {
+                return
+            }
+            pendingVideoCheck.append((asset, rawName, stem, modTs))
+        }
+
+        let beforeVideoCount = index.videos.count
+        index.videos = index.videos.filter { currentVideoIds.contains($0.key) }
+        if index.videos.count != beforeVideoCount {
+            pruned = true
+        }
+
+        if !pendingVideoCheck.isEmpty {
+            let checkedVideos = await withTaskGroup(of: CachedGalleryVideoEntry?.self) { group in
+                for (asset, rawName, stem, modTs) in pendingVideoCheck {
+                    group.addTask {
+                        await inspectVideoAssetForVivoPair(asset: asset, displayName: rawName, stem: stem, modTs: modTs)
+                    }
+                }
+                var out: [CachedGalleryVideoEntry] = []
+                for await entry in group {
+                    if let entry { out.append(entry) }
+                }
+                return out
+            }
+            for entry in checkedVideos {
+                index.videos[entry.localIdentifier] = entry
+                pruned = true
+            }
+        }
 
         if pendingMotionCheck.isEmpty {
             if pruned || instantCount > 0 {
@@ -589,7 +674,7 @@ enum PhotosGalleryService {
 
     private static func precheckMotionSignature(resource: PHAssetResource, isHeic: Bool) async -> PrecheckResult {
         let headLimit = 131_072
-        let tailLimit = 256
+        let tailLimit = 4096
         let options = PHAssetResourceRequestOptions()
         options.isNetworkAccessAllowed = false
 
@@ -678,30 +763,136 @@ enum PhotosGalleryService {
         }
     }
 
-    private static func buildDynamicList(from index: GalleryIndexFile) -> [ScannedGalleryAsset] {
-        index.entries.values
-            .filter { $0.kindName == "motion" || $0.kindName == "live" }
-            .sorted {
-                if $0.creationTimestamp != $1.creationTimestamp {
-                    return $0.creationTimestamp > $1.creationTimestamp
+    private static func inspectVideoAssetForVivoPair(
+        asset: PHAsset,
+        displayName: String,
+        stem: String,
+        modTs: TimeInterval
+    ) async -> CachedGalleryVideoEntry? {
+        let resources = PHAssetResource.assetResources(for: asset)
+        guard let videoRes = resources.first(where: { $0.type == .fullSizeVideo })
+            ?? resources.first(where: { $0.type == .video })
+        else { return nil }
+        let size = (videoRes.value(forKey: "fileSize") as? NSNumber)?.uint64Value ?? 0
+        if size > 67_108_864 {
+            return CachedGalleryVideoEntry(
+                localIdentifier: asset.localIdentifier,
+                modifiedTimestamp: modTs,
+                displayName: displayName,
+                stem: stem,
+                fileSize: size,
+                isVivoLiveMp4: false,
+                vivoPairId: nil
+            )
+        }
+
+        let tailLimit = 4096
+        let options = PHAssetResourceRequestOptions()
+        options.isNetworkAccessAllowed = false
+
+        let tailData: Data? = await withCheckedContinuation { continuation in
+            let lock = NSLock()
+            var tail = Data()
+            tail.reserveCapacity(tailLimit * 2)
+            var finished = false
+            PHAssetResourceManager.default().requestData(for: videoRes, options: options) { chunk in
+                lock.lock()
+                if !finished {
+                    if chunk.count >= tailLimit {
+                        tail = Data(chunk.suffix(tailLimit))
+                    } else {
+                        tail.append(chunk)
+                        if tail.count > tailLimit {
+                            tail.removeFirst(tail.count - tailLimit)
+                        }
+                    }
                 }
-                return $0.localIdentifier > $1.localIdentifier
+                lock.unlock()
+            } completionHandler: { error in
+                lock.lock()
+                if finished {
+                    lock.unlock()
+                    return
+                }
+                finished = true
+                let result = error == nil ? tail : nil
+                lock.unlock()
+                continuation.resume(returning: result)
             }
-            .map { entry in
-                ScannedGalleryAsset(
-                    id: entry.localIdentifier,
-                    displayName: entry.displayName,
-                    dateAdded: entry.creationTimestamp,
-                    isMotionPhoto: entry.kindName == "motion",
-                    isLivePhoto: entry.kindName == "live",
-                    imageFormat: entry.imageFormat,
-                    motionVersion: entry.motionVersion,
-                    fileSize: entry.fileSize,
-                    assetId: entry.assetId,
-                    videoOffset: entry.videoOffset,
-                    videoLength: entry.videoLength,
-                    presentationTimestampUs: entry.presentationTimestampUs
-                )
+        }
+
+        guard let tailData else { return nil }
+        let hasExt = tailData.range(of: Data("vivoMediaExtInfo".utf8)) != nil
+        let hasLiveTag = tailData.range(of: Data("live_photo".utf8)) != nil
+            || tailData.range(of: Data("com.android.camera.livephoto".utf8)) != nil
+        let isVivo = hasExt && hasLiveTag
+        let pairId = isVivo ? LivmoStore.extractVivoLivePhotoId(from: tailData) : nil
+
+        return CachedGalleryVideoEntry(
+            localIdentifier: asset.localIdentifier,
+            modifiedTimestamp: modTs,
+            displayName: displayName,
+            stem: stem,
+            fileSize: size,
+            isVivoLiveMp4: isVivo,
+            vivoPairId: pairId
+        )
+    }
+
+    private static func buildDynamicList(from index: GalleryIndexFile) -> [ScannedGalleryAsset] {
+        var vivoMp4ByStem: [String: CachedGalleryVideoEntry] = [:]
+        for video in index.videos.values where video.isVivoLiveMp4 && !video.stem.isEmpty {
+            if vivoMp4ByStem[video.stem] == nil {
+                vivoMp4ByStem[video.stem] = video
+            }
+        }
+
+        return index.entries.values
+            .compactMap { entry -> ScannedGalleryAsset? in
+                if entry.kindName == "motion" || entry.kindName == "live" {
+                    return ScannedGalleryAsset(
+                        id: entry.localIdentifier,
+                        displayName: entry.displayName,
+                        dateAdded: entry.creationTimestamp,
+                        isMotionPhoto: entry.kindName == "motion",
+                        isLivePhoto: entry.kindName == "live",
+                        imageFormat: entry.imageFormat,
+                        motionVersion: entry.motionVersion,
+                        fileSize: entry.fileSize,
+                        assetId: entry.assetId,
+                        videoOffset: entry.videoOffset,
+                        videoLength: entry.videoLength,
+                        presentationTimestampUs: entry.presentationTimestampUs
+                    )
+                }
+                if entry.kindName == "still" {
+                    let stem = URL(fileURLWithPath: entry.displayName).deletingPathExtension().lastPathComponent.lowercased()
+                    if let pairedMp4 = vivoMp4ByStem[stem] {
+                        return ScannedGalleryAsset(
+                            id: entry.localIdentifier,
+                            displayName: entry.displayName,
+                            dateAdded: entry.creationTimestamp,
+                            isMotionPhoto: false,
+                            isLivePhoto: false,
+                            imageFormat: entry.imageFormat ?? inferImageFormat(uti: nil, filename: entry.displayName),
+                            motionVersion: "vivo_live",
+                            fileSize: entry.fileSize,
+                            assetId: entry.assetId,
+                            videoOffset: nil,
+                            videoLength: pairedMp4.fileSize > 0 ? pairedMp4.fileSize : nil,
+                            presentationTimestampUs: nil,
+                            pairedVideoIdentifier: pairedMp4.localIdentifier,
+                            pairedVideoName: pairedMp4.displayName
+                        )
+                    }
+                }
+                return nil
+            }
+            .sorted {
+                if $0.dateAdded != $1.dateAdded {
+                    return $0.dateAdded > $1.dateAdded
+                }
+                return $0.id > $1.id
             }
     }
 

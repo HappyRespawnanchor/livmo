@@ -77,4 +77,64 @@ final class MediaTaskItemTests: XCTestCase {
         XCTAssertTrue(item.alreadyMatchesTarget(.livePhoto))
         XCTAssertFalse(item.alreadyMatchesTarget(.vivoLive))
     }
+
+    func testSmartAutoTargetOnIOS() {
+        let apple = MediaTaskItem(
+            id: "a",
+            assetIdentifier: "asset-a",
+            inputURL: nil,
+            displayName: "a.heic",
+            kind: .livePhotoImage,
+            imageFormat: "heic",
+            motionVersion: nil,
+            fileSize: 1024,
+            assetId: nil,
+            videoOffset: nil,
+            videoLength: nil,
+            presentationTimestampUs: nil,
+            pairedVideoURL: nil
+        )
+        let google = MediaTaskItem(
+            id: "g",
+            assetIdentifier: nil,
+            inputURL: URL(fileURLWithPath: "/tmp/g.jpg"),
+            displayName: "g.jpg",
+            kind: .motionPhoto,
+            imageFormat: "jpeg",
+            motionVersion: "v1",
+            fileSize: 1024,
+            assetId: nil,
+            videoOffset: 512,
+            videoLength: 512,
+            presentationTimestampUs: 0,
+            pairedVideoURL: nil
+        )
+        let legacyVivo = MediaTaskItem(
+            id: "vl",
+            assetIdentifier: nil,
+            inputURL: URL(fileURLWithPath: "/tmp/vl.jpg"),
+            displayName: "vl.jpg",
+            kind: .stillImage,
+            imageFormat: "jpeg",
+            motionVersion: "vivo_live",
+            fileSize: 1024,
+            assetId: nil,
+            videoOffset: nil,
+            videoLength: nil,
+            presentationTimestampUs: nil,
+            pairedVideoURL: URL(fileURLWithPath: "/tmp/vl.mp4")
+        )
+
+        XCTAssertEqual(LivmoStore.resolveTargetFormat(.auto, for: apple), .motionPhoto)
+        XCTAssertEqual(LivmoStore.resolveTargetFormat(.auto, for: google), .livePhoto)
+        XCTAssertEqual(LivmoStore.resolveTargetFormat(.auto, for: legacyVivo), .livePhoto)
+    }
+
+    func testExtractLegacyVivoPairingId() {
+        let legacy = Data(#"{"com.android.camera.livephoto":"179654396250095440d400000000"}"#.utf8)
+        XCTAssertEqual(LivmoStore.extractVivoLivePhotoId(from: legacy), "179654396250095440d400000000")
+
+        let newVivo = Data(#"{"com.android.camera.livephoto":"motionphoto00010000000000000"}"#.utf8)
+        XCTAssertNil(LivmoStore.extractVivoLivePhotoId(from: newVivo))
+    }
 }

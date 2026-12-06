@@ -1964,8 +1964,8 @@ private fun targetFormatLabel(fmt: TargetFormat): String = when (fmt) {
 private fun resolvedTargetLabel(targetFormat: TargetFormat, items: List<MediaTaskItem>): String {
     if (targetFormat != TargetFormat.Auto) return targetFormatLabel(targetFormat)
     if (items.isEmpty()) return stringResource(R.string.target_format_auto)
-    if (items.all { it.isMotionPhoto }) return stringResource(R.string.target_format_live)
-    if (items.all { it.isLivePhoto }) return stringResource(R.string.target_format_motion)
+    val resolved = items.map { com.livmo.app.viewmodel.resolveTargetFormat(targetFormat, it) }.distinct()
+    if (resolved.size == 1) return targetFormatLabel(resolved.first())
     return stringResource(R.string.target_format_auto)
 }
 

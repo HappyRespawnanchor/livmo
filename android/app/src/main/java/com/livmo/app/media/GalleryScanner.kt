@@ -63,7 +63,7 @@ object GalleryScanner {
     private const val PROGRESS_CHUNK_SIZE = 48
     private const val CHECKPOINT_INTERVAL = 300
     private const val PRECHECK_HEAD_BYTES = 131_072
-    private const val PRECHECK_TAIL_BYTES = 256
+    private const val PRECHECK_TAIL_BYTES = 4096
     private const val VIVO_MP4_TAIL_BYTES = 4096
     private const val MAX_VIVO_MP4_BYTES = 67_108_864L // 64 MiB
 
@@ -73,6 +73,7 @@ object GalleryScanner {
     private val VIVO_EXT_BYTES = "vivoMediaExtInfo".toByteArray(Charsets.US_ASCII)
     private val VIVO_LIVE_PHOTO_BYTES = "live_photo".toByteArray(Charsets.US_ASCII)
     private val VIVO_CAM_LIVEPHOTO_BYTES = "com.android.camera.livephoto".toByteArray(Charsets.US_ASCII)
+    private val VIVO_LIVEPHOTO_ID_REGEX = Regex("\"com\\.android\\.camera\\.livephoto\"\\s*:\\s*\"([^\"]+)\"")
 
     private val HEAD_SIGNATURES = listOf(
         "MotionPhoto",
@@ -206,10 +207,15 @@ object GalleryScanner {
 
         // Quick lookup sets for counting Live Photo pairings as image chunks complete
         val movStems = HashSet<String>(videoMap.size)
+        val movBareStems = HashSet<String>(videoMap.size)
         val movAssetIds = HashSet<String>(videoMap.size)
         for (video in videoMap.values) {
             if (video.assetId == NON_VIVO_MP4_MARKER) continue
             if (video.stemKey.isNotEmpty()) movStems += video.stemKey
+            if (video.displayName.lowercase().endsWith(".mov")) {
+                val bare = video.displayName.substringBeforeLast('.').lowercase()
+                if (bare.isNotEmpty()) movBareStems += bare
+            }
             val aid = video.assetId?.lowercase()
             if (!aid.isNullOrEmpty() && video.assetId != VIVO_MP4_PAIR_MARKER) {
                 movAssetIds += aid
@@ -265,7 +271,7 @@ object GalleryScanner {
                 if (cached != null && cached.dateModified == dateModified && cached.size == size) {
                     val entry = if (cached.stemKey == stemKey) cached else cached.copy(stemKey = stemKey)
                     imageMap[imgId] = entry
-                    if (isDynamicEntry(entry, movStems, movAssetIds)) {
+                    if (isDynamicEntry(entry, movStems, movBareStems, movAssetIds)) {
                         dynamicCount.incrementAndGet()
                     }
                 } else {
@@ -313,10 +319,10 @@ object GalleryScanner {
                 }.awaitAll()
             }
             // Recount dynamicCount if any already-cached still images now pair with a newly detected vivo .mp4
-            if (movStems.isNotEmpty()) {
+            if (movStems.isNotEmpty() || movBareStems.isNotEmpty()) {
                 var recounted = 0
                 for (entry in imageMap.values) {
-                    if (isDynamicEntry(entry, movStems, movAssetIds)) recounted++
+                    if (isDynamicEntry(entry, movStems, movBareStems, movAssetIds)) recounted++
                 }
                 dynamicCount.set(recounted)
             }
@@ -358,8 +364,13 @@ object GalleryScanner {
                                 MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
                                 row.mediaId
                             )
+                            val bareStem = row.displayName.substringBeforeLast('.').lowercase()
+                            val lowerName = row.displayName.lowercase()
+                            val isHeicCandidate = lowerName.endsWith(".heic") || lowerName.endsWith(".heif")
                             val (readablePath, report) = if (
                                 movStems.contains(row.stemKey) ||
+                                (bareStem.isNotEmpty() && movBareStems.contains(bareStem)) ||
+                                (movAssetIds.isNotEmpty() && isHeicCandidate) ||
                                 precheckDynamicSignature(context, uri, row.dataPath)
                             ) {
                                 inspectMediaSafely(
@@ -412,7 +423,7 @@ object GalleryScanner {
                                 )
                             }
                             imageMap[row.mediaId] = entry
-                            if (isDynamicEntry(entry, movStems, movAssetIds)) {
+                            if (isDynamicEntry(entry, movStems, movBareStems, movAssetIds)) {
                                 dynamicCount.incrementAndGet()
                                 true
                             } else {
@@ -458,14 +469,17 @@ object GalleryScanner {
     private fun isDynamicEntry(
         entry: CachedImageEntry,
         movStems: Set<String>,
+        movBareStems: Set<String>,
         movAssetIds: Set<String>,
     ): Boolean {
         return when (entry.kindName) {
             FfiMediaKind.MOTION_PHOTO.name -> true
             FfiMediaKind.LIVE_PHOTO_IMAGE.name, FfiMediaKind.STILL_IMAGE.name -> {
                 val aid = entry.assetId?.lowercase()
+                val bareStem = entry.displayName.substringBeforeLast('.').lowercase()
                 (!aid.isNullOrEmpty() && movAssetIds.contains(aid)) ||
-                    (entry.stemKey.isNotEmpty() && movStems.contains(entry.stemKey))
+                    (entry.stemKey.isNotEmpty() && movStems.contains(entry.stemKey)) ||
+                    (bareStem.isNotEmpty() && movBareStems.contains(bareStem))
             }
             else -> false
         }
@@ -496,6 +510,7 @@ object GalleryScanner {
                 return runCatching {
                     RandomAccessFile(f, "r").use { raf ->
                         val len = raf.length()
+                        if (len <= 0L) return@use true
                         val headLen = minOf(len, PRECHECK_HEAD_BYTES.toLong()).toInt()
                         val head = ByteArray(headLen)
                         raf.readFully(head)
@@ -514,15 +529,17 @@ object GalleryScanner {
         }
 
         return runCatching {
-            context.contentResolver.openFileDescriptor(uri, "r")?.use { pfd ->
+            GalleryStorage.openOriginalFileDescriptor(context, uri)?.use { pfd ->
                 FileInputStream(pfd.fileDescriptor).channel.use { ch ->
                     val len = ch.size()
+                    if (len <= 0L) return@use true
                     val headLen = minOf(len, PRECHECK_HEAD_BYTES.toLong()).toInt()
                     val headBuf = ByteBuffer.allocate(headLen)
                     while (headBuf.hasRemaining()) {
                         if (ch.read(headBuf) <= 0) break
                     }
                     val head = headBuf.array().copyOf(headBuf.position())
+                    if (head.isEmpty()) return@use true
                     if (containsAnySignature(head, HEAD_SIGNATURES)) return@use true
                     if (len <= PRECHECK_HEAD_BYTES) {
                         return@use containsAnySignature(head, TAIL_SIGNATURES)
@@ -534,6 +551,7 @@ object GalleryScanner {
                         if (ch.read(tailBuf) <= 0) break
                     }
                     val tail = tailBuf.array().copyOf(tailBuf.position())
+                    if (tail.isEmpty()) return@use true
                     containsAnySignature(tail, TAIL_SIGNATURES)
                 }
             } ?: true
@@ -608,6 +626,46 @@ object GalleryScanner {
         return -1
     }
 
+    internal fun extractVivoLivePhotoId(file: File): String? {
+        if (!file.isFile || !file.canRead()) return null
+        return runCatching {
+            RandomAccessFile(file, "r").use { raf ->
+                val len = raf.length()
+                if (len <= 0L) return@use null
+                val tailLen = minOf(len, VIVO_MP4_TAIL_BYTES.toLong()).toInt()
+                val tail = ByteArray(tailLen)
+                raf.seek(len - tailLen)
+                raf.readFully(tail)
+                extractVivoLivePhotoIdFromBytes(tail)
+            }
+        }.getOrNull()
+    }
+
+    internal fun extractVivoLivePhotoIdFromBytes(bytes: ByteArray): String? {
+        if (indexOfBytes(bytes, VIVO_CAM_LIVEPHOTO_BYTES) < 0) return null
+        val text = String(bytes, Charsets.ISO_8859_1)
+        val match = VIVO_LIVEPHOTO_ID_REGEX.find(text)?.groupValues?.getOrNull(1)?.trim()
+        if (match.isNullOrEmpty() || match.startsWith("motionphoto")) return null
+        return match
+    }
+
+    internal fun isVivoLiveMp4File(file: File): Boolean {
+        if (!file.isFile || !file.canRead()) return false
+        return runCatching {
+            RandomAccessFile(file, "r").use { raf ->
+                val len = raf.length()
+                if (len <= 0L) return@use false
+                val tailLen = minOf(len, VIVO_MP4_TAIL_BYTES.toLong()).toInt()
+                val tail = ByteArray(tailLen)
+                raf.seek(len - tailLen)
+                raf.readFully(tail)
+                indexOfBytes(tail, VIVO_EXT_BYTES) >= 0 &&
+                    (indexOfBytes(tail, VIVO_LIVE_PHOTO_BYTES) >= 0 ||
+                        indexOfBytes(tail, VIVO_CAM_LIVEPHOTO_BYTES) >= 0)
+            }
+        }.getOrDefault(false)
+    }
+
     private fun inspectMediaSafely(
         context: Context,
         uri: Uri,
@@ -617,7 +675,9 @@ object GalleryScanner {
     ): Pair<String?, FfiInspectReport?> {
         if (!dataPath.isNullOrBlank() && File(dataPath).canRead()) {
             val report = runCatching { inspectFile(dataPath) }.getOrNull()
-            return dataPath to report
+            if (report != null) {
+                return dataPath to report
+            }
         }
 
         var tempFile: File? = null
