@@ -26,7 +26,10 @@ let package = Package(
             name: "LivmoApp",
             dependencies: ["LivmoFFI"],
             exclude: [
-                "Resources",
+                "Resources/Assets.xcassets",
+            ],
+            resources: [
+                .process("Resources/Localizations"),
             ],
             linkerSettings: [
                 .linkedFramework("AVFoundation"),

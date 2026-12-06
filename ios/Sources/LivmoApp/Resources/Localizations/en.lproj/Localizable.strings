@@ -1,0 +1,27 @@
+"Convert Target Format" = "Convert Target Format";
+"Smart Auto (Live ↔ Motion)" = "Smart Auto (Live ↔ Motion)";
+"Apple Live Photo" = "Apple Live Photo";
+"Google Motion Photo" = "Google Motion Photo";
+"Huawei Dynamic Photo" = "Huawei Dynamic Photo";
+"vivo Live (New)" = "vivo Live (New)";
+
+"Convert Live / Motion Photo" = "Convert Live / Motion Photo";
+"Automatically detect and convert photos or files between Apple Live Photos and Android Motion Photos (Google / Huawei / vivo)." = "Automatically detect and convert photos or files between Apple Live Photos and Android Motion Photos (Google / Huawei / vivo).";
+"Photos or Files" = "Photos or Files";
+"Target Format" = "Target Format";
+"Compatibility Mode (Transcode HEIC / LPCM)" = "Compatibility Mode (Transcode HEIC / LPCM)";
+"Save to Photos" = "Save to Photos";
+
+"Create Apple Live Photo" = "Create Apple Live Photo";
+"Combine a still photo and a video clip (MP4 / MOV) into an Apple Live Photo." = "Combine a still photo and a video clip (MP4 / MOV) into an Apple Live Photo.";
+"Cover Photo" = "Cover Photo";
+"Video Clip (MP4 / MOV)" = "Video Clip (MP4 / MOV)";
+"Compatibility Mode (Transcode Audio)" = "Compatibility Mode (Transcode Audio)";
+
+"Extract Motion Video" = "Extract Motion Video";
+"Losslessly extract the embedded MP4 video from Google, Huawei, vivo, or Samsung Motion Photos." = "Losslessly extract the embedded MP4 video from Google, Huawei, vivo, or Samsung Motion Photos.";
+"Motion Photos" = "Motion Photos";
+
+"Convert Live/Motion" = "Convert Live/Motion";
+"Create Live Photo" = "Create Live Photo";
+"Extract Video" = "Extract Video";

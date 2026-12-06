@@ -52,10 +52,6 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
 
-    kotlinOptions {
-        jvmTarget = "17"
-    }
-
     buildFeatures {
         compose = true
         buildConfig = true
@@ -86,4 +82,54 @@ dependencies {
 
     testImplementation("junit:junit:4.13.2")
     debugImplementation("androidx.compose.ui:ui-tooling")
+}
+
+kotlin {
+    compilerOptions {
+        jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17)
+    }
+}
+
+val repoRootDir = rootProject.projectDir.parentFile
+val skipRustSync = providers.gradleProperty("skipRustSync").orNull?.toBoolean() == true ||
+    System.getenv("LIVMO_SKIP_RUST_SYNC")?.toBoolean() == true
+
+tasks.register<Exec>("syncRustFfi") {
+    group = "build"
+    description = "Sync precompiled Rust FFI libraries and UniFFI Kotlin bindings when Rust sources change."
+    onlyIf {
+        if (skipRustSync) return@onlyIf false
+        val hasCargo = File(System.getProperty("user.home"), ".cargo/bin/cargo").canExecute() ||
+            System.getenv("PATH")?.split(File.pathSeparator)?.any { File(it, "cargo").canExecute() } == true
+        val sdkDir = System.getenv("ANDROID_HOME")
+            ?: System.getenv("ANDROID_SDK_ROOT")
+            ?: File(System.getProperty("user.home"), "Android/Sdk").absolutePath
+        val hasNdk = !System.getenv("ANDROID_NDK_HOME").isNullOrBlank() ||
+            (File(sdkDir, "ndk").listFiles()?.any { it.isDirectory } == true)
+        hasCargo && hasNdk
+    }
+    inputs.files(
+        File(repoRootDir, "Cargo.toml"),
+        File(repoRootDir, "Cargo.lock"),
+        File(repoRootDir, "scripts/build-android-rust.sh"),
+        File(repoRootDir, "crates/livmo-ffi/Cargo.toml"),
+        fileTree(File(repoRootDir, "crates/livmo-core/src")),
+        fileTree(File(repoRootDir, "crates/livmo-ffi/src")),
+    )
+    outputs.files(
+        file("src/main/jniLibs/arm64-v8a/liblivmo_ffi.so"),
+        file("src/main/jniLibs/armeabi-v7a/liblivmo_ffi.so"),
+        file("src/main/jniLibs/x86_64/liblivmo_ffi.so"),
+        file("src/main/jniLibs/x86/liblivmo_ffi.so"),
+        file("src/main/java/uniffi/livmo_ffi/livmo_ffi.kt"),
+    )
+    workingDir = repoRootDir
+    if (gradle.startParameter.isOffline) {
+        environment("CARGO_EXTRA_FLAGS", "--offline")
+    }
+    commandLine("bash", File(repoRootDir, "scripts/build-android-rust.sh").absolutePath)
+}
+
+tasks.named("preBuild") {
+    dependsOn("syncRustFfi")
 }

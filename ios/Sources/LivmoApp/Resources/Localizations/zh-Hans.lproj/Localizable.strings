@@ -1,0 +1,27 @@
+"Convert Target Format" = "转换目标格式";
+"Smart Auto (Live ↔ Motion)" = "自动互转（动态 ↔ 实况）";
+"Apple Live Photo" = "苹果实况照片 (Live Photo)";
+"Google Motion Photo" = "谷歌动态照片 (Motion Photo)";
+"Huawei Dynamic Photo" = "华为动态照片";
+"vivo Live (New)" = "新版 vivo 动态";
+
+"Convert Live / Motion Photo" = "转换动态 / 实况照片";
+"Automatically detect and convert photos or files between Apple Live Photos and Android Motion Photos (Google / Huawei / vivo)." = "输入照片或文件，自动识别并转换为苹果实况照片或安卓动态照片（Google / 华为 / vivo）。";
+"Photos or Files" = "照片或文件";
+"Target Format" = "目标格式";
+"Compatibility Mode (Transcode HEIC / LPCM)" = "兼容模式（自动转码 HEIC / LPCM）";
+"Save to Photos" = "自动存入系统相册";
+
+"Create Apple Live Photo" = "合成苹果实况照片";
+"Combine a still photo and a video clip (MP4 / MOV) into an Apple Live Photo." = "将一张静态照片与一段视频（MP4 / MOV）合成为苹果实况照片。";
+"Cover Photo" = "封面照片";
+"Video Clip (MP4 / MOV)" = "动态视频 (MP4 / MOV)";
+"Compatibility Mode (Transcode Audio)" = "兼容模式（自动转码非兼容音频）";
+
+"Extract Motion Video" = "提取动态照片视频";
+"Losslessly extract the embedded MP4 video from Google, Huawei, vivo, or Samsung Motion Photos." = "从谷歌 / 华为 / vivo / 三星动态照片中无损提取内嵌 MP4 视频。";
+"Motion Photos" = "动态照片";
+
+"Convert Live/Motion" = "转换动态/实况";
+"Create Live Photo" = "合成实况照片";
+"Extract Video" = "提取动态视频";

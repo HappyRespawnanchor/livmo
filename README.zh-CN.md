@@ -23,8 +23,8 @@
 
 ## 核心特性
 
-- **纯 Rust 无损封装引擎（`livmo-core`）**：直接字节级重封装 MP4 ↔ QuickTime `.mov`（`ftyp qt  ` ↔ `ftyp isom`）、保留原 EXIF/GPS 与注入 Apple MakerNote Tag `17`（`0x0011`）、兼容 Motion Photo v1（`GCamera:MotionPhoto` + `Container:Directory`）、旧版 `MicroVideo`（`GCamera:MicroVideoOffset`）以及三星 SEF 尾部动态照片——**无损模式下零外部运行时依赖**。
-- **选择性兼容模式（`-c` / 原生硬件转码）**：**视频流（`H.264` / `HEVC`）始终位精确直拷、绝不重编码画质**；仅当检测到安卓无法播放的 `HEIC` 静照或苹果 `LPCM` 音轨时，才按需调用平台原生编解码器转成 `JPEG`（画质 95，保留 EXIF 方向）与 `AAC`（CLI 调用 `ffmpeg`，Android 调用 `ImageDecoder` + `MediaCodec`/`MediaMuxer`，iOS 调用 `ImageIO` + `AVAssetReader`/`AVAssetWriter`）。
+- **纯 Rust 无损封装引擎（`livmo-core`）**：直接字节级重封装 MP4 ↔ QuickTime `.mov`（`ftyp qt  ` ↔ `ftyp isom`）、保留原 EXIF/GPS 与注入 Apple MakerNote Tag `17`（`0x0011`）、兼容 Motion Photo v1（`GCamera:MotionPhoto` + `Container:Directory`）、旧版 `MicroVideo`（`GCamera:MicroVideoOffset`）、三星 SEF、华为/荣耀以及 vivo/iQOO（新版单文件与旧版 `.jpg` + `.mp4` 双文件）动态照片——**无损模式下零外部运行时依赖**。
+- **选择性兼容模式（`-c` / 原生硬件转码）**：**视频流（`H.264` / `HEVC`）始终位精确直拷、绝不重编码画质**；仅当检测到安卓无法播放的 `HEIC` 静照或苹果 `LPCM` 音轨时，才按需调用平台原生编解码器转成 `JPEG`（归一化 EXIF 方向，Android 14+ / iOS 18+ 保留 HDR GainMap）与 `AAC`（CLI 调用 `ffmpeg` / `sips` / `heif-convert`，Android 调用 `ImageDecoder` + `MediaCodec`/`MediaMuxer`，iOS 调用 `ImageIO` + `AVAssetReader`/`AVAssetWriter`）。
 - **全平台一套核**：同一个 Rust 核心驱动 **命令行 CLI**（Linux / macOS / Windows）、**Android App**（Jetpack Compose Material 3 Expressive）与 **iOS / iPadOS App**（SwiftUI + iOS 26 液态玻璃 Liquid Glass）。
 
 ---
@@ -34,8 +34,8 @@
 | 版本 | 技术栈 | 系统要求 | 核心能力 |
 | :--- | :--- | :--- | :--- |
 | **CLI (`livmo`)** | Rust (`clap` + `rayon` + `walkdir`) | Linux / macOS / Windows | 目录多线程并发批处理、`inspect --json` 元数据检查、`livmo ./目录` 简写、POSIX 语言环境变量自动中英文、可选 `-c` 借助 `ffmpeg` 兼容转换 |
-| **Android (`com.livmo.app`)** | Kotlin + Jetpack Compose MD3E + UniFFI | Android 10+（`minSdk 29`，`targetSdk 37`） | 零权限系统照片选择器与文件导入、按需授权后的增量相册扫描（支持下拉刷新 + `LruCache` 缩略图 + Android 14+ 部分授权）、导出至 `Pictures/Livmo` 与 `Movies/Livmo`、应用内实时语言与主题切换、开源许可声明 |
-| **iOS / iPadOS (`com.livmo.app`)** | SwiftUI + PhotoKit + UniFFI (`Swift 5.9+`) | iOS 16+（iOS 26+ 开启原生液态玻璃） | `PhotosPicker` 与「文件」导入、按需相册增量扫描（苹果实况图走零 IO 快路径 + 安卓动态图增量解析）、`PHAssetCreationRequest` 写入系统可长按播放的**真·实况照片**、原生分享、实时语言与主题切换、提供无签名 `.ipa` 适配 LiveContainer / AltStore |
+| **Android (`com.livmo.app`)** | Kotlin + Jetpack Compose MD3E + UniFFI | Android 10+（`minSdk 29`，`targetSdk 37`） | 零权限系统照片选择器、文件/拖拽/系统分享导入、按需授权后的增量相册扫描（下拉刷新 + 横滑连选 + `ACCESS_MEDIA_LOCATION` GPS 保留 + Android 14+ 部分授权）、内置动态预览播放器、智能机型目标规则、导出至 `Pictures/Livmo` 与 `Movies/Livmo`、应用内实时语言与主题切换、开源许可声明 |
+| **iOS / iPadOS (`com.livmo.app`)** | SwiftUI + PhotoKit + UniFFI (`Swift 5.9+`) | iOS 15+（iOS 26+ 开启原生液态玻璃） | `PhotosPicker`、「文件」、拖拽导入、`LivmoShareExtension`（含 `PHLivePhoto` 提取回退）与 `AppIntents` 快捷指令、按需相册增量扫描（实况图零 IO 快路径 + 安卓动态图/旧版 vivo 双文件识别）、内置动态预览播放器、`PHAssetCreationRequest` 写入系统**真·实况照片**、原生分享、实时语言与主题切换、提供无签名 `.ipa` 适配 LiveContainer / AltStore |
 
 ---
 
@@ -65,8 +65,8 @@ flowchart TB
 livmo/
 ├── .github/workflows/
 │   ├── cli.yml               # 自动测试、clippy 与构建 Linux/macOS/Windows CLI 产物
-│   ├── android.yml           # 自动交叉编译 Android Rust JNI 库并构建 Debug APK
-│   ├── ios.yml               # 基于 macos-26 自动构建 XCFramework、生成 Xcode 工程并产出无签名 IPA
+│   ├── android.yml           # 自动交叉编译 Android Rust JNI 库、运行单元测试并构建 Release APK
+│   ├── ios.yml               # 基于 xcode-27 自动构建 XCFramework、运行 LivmoAppTests 并产出无签名 IPA
 │   └── release.yml           # 推送 v* 标签时自动发布三端产物到 GitHub Releases
 ├── assets/
 │   ├── logo.svg              # 定稿 P1 翡翠环箭相框矢量 Logo
@@ -78,8 +78,8 @@ livmo/
 ├── android/                  # Android Gradle / Jetpack Compose MD3E 工程
 ├── ios/                      # SwiftPM / xtool.yml / XcodeGen (project.yml) SwiftUI 工程
 └── scripts/
-    ├── build-android-rust.sh # 交叉编译 arm64-v8a & x86_64 liblivmo_ffi.so 与 Kotlin 绑定
-    └── build-ios-rust.sh     # 交叉编译 aarch64-apple-ios liblivmo_ffi.a 与 LivmoFFI.xcframework
+    ├── build-android-rust.sh # 交叉编译全 4 架构 liblivmo_ffi.so 与 Kotlin 绑定（Gradle syncRustFfi 自动增量同步）
+    └── build-ios-rust.sh     # 交叉编译真机/模拟器 liblivmo_ffi.a、LivmoFFI.xcframework 与 Swift 绑定
 ```
 
 ### 转换原理细节
@@ -146,13 +146,14 @@ cargo build --release -p livmo-cli
 
 **构建命令**：
 ```bash
-# 1. 交叉编译 Rust JNI 动态库（arm64-v8a / x86_64）并刷新 Kotlin UniFFI 绑定
+# 1. 交叉编译 Rust JNI 动态库（全 4 架构）并刷新 Kotlin UniFFI 绑定
+#    （Gradle preBuild 前也会通过 syncRustFfi 自动增量检查同步）
 chmod +x scripts/build-android-rust.sh
 ./scripts/build-android-rust.sh
 
-# 2. 编译 Debug APK
-gradle -p android assembleDebug
-# 产物路径：android/app/build/outputs/apk/debug/app-debug.apk
+# 2. 运行单元测试并编译 Release APK（或 assembleDebug）
+gradle -p android testReleaseUnitTest assembleRelease
+# 产物路径：android/app/build/outputs/apk/release/app-release.apk
 ```
 
 ### 3. 构建 iOS IPA（macOS / GitHub Actions / `xtool`）
@@ -178,11 +179,10 @@ cp -R build/Livmo.xcarchive/Products/Applications/*.app build/ipa/Payload/
 (cd build/ipa && zip -r ../Livmo-ios-unsigned.ipa Payload)
 ```
 
-**方式 B — Linux 下通过 `xtool` 交叉编译（需自备 Swift 6 与完整官方 `Xcode.xip`）**：
+**方式 B — Linux 下通过 `xtool` 进行 Swift 编译与可用性检查（仅语法检查，正式 `.ipa` 请使用方式 A / CI）**：
 ```bash
 ./scripts/build-ios-rust.sh
-xtool sdk install /path/to/Xcode.xip --slim
-cd ios && xtool dev build --configuration release --ipa
+cd ios && xtool dev build
 ```
 
 ---

@@ -13,6 +13,7 @@ if [ -x "$HOME/.cargo/bin/cargo" ]; then
 fi
 
 BUILD_SIM="${BUILD_IOS_SIM:-0}"
+EXTRA_FLAGS="${CARGO_EXTRA_FLAGS:-}"
 for arg in "$@"; do
   case "$arg" in
     --sim) BUILD_SIM=1 ;;
@@ -22,7 +23,7 @@ done
 mkdir -p "$FRAMEWORKS_DIR" "$HEADERS_DIR" "$IOS_DIR/Sources/LivmoFFI"
 
 echo "Building livmo-ffi staticlib for aarch64-apple-ios..."
-cargo rustc --release -p livmo-ffi --lib --crate-type staticlib --target aarch64-apple-ios --manifest-path "$ROOT/Cargo.toml"
+cargo rustc --release $EXTRA_FLAGS -p livmo-ffi --lib --crate-type staticlib --target aarch64-apple-ios --manifest-path "$ROOT/Cargo.toml"
 
 if [ "$BUILD_SIM" = "1" ]; then
   SIM_TARGET="aarch64-apple-ios-sim"
@@ -30,11 +31,11 @@ if [ "$BUILD_SIM" = "1" ]; then
     SIM_TARGET="x86_64-apple-ios"
   fi
   echo "Building livmo-ffi staticlib for simulator ($SIM_TARGET)..."
-  cargo rustc --release -p livmo-ffi --lib --crate-type staticlib --target "$SIM_TARGET" --manifest-path "$ROOT/Cargo.toml"
+  cargo rustc --release $EXTRA_FLAGS -p livmo-ffi --lib --crate-type staticlib --target "$SIM_TARGET" --manifest-path "$ROOT/Cargo.toml"
 fi
 
 echo "Regenerating UniFFI Swift bindings..."
-cargo build -p livmo-ffi --manifest-path "$ROOT/Cargo.toml"
+cargo build $EXTRA_FLAGS -p livmo-ffi --manifest-path "$ROOT/Cargo.toml"
 HOST_LIB="$ROOT/target/debug/liblivmo_ffi.dylib"
 if [ ! -f "$HOST_LIB" ]; then
   HOST_LIB="$ROOT/target/debug/liblivmo_ffi.so"

@@ -23,8 +23,8 @@
 
 ## Highlights
 
-- **Pure-Rust Lossless Remuxer (`livmo-core`)**: Bit-exact MP4 ↔ QuickTime `.mov` (`ftyp qt  ` ↔ `ftyp isom`) remuxing, EXIF/MakerNote Tag `17` (`0x0011`) preservation & injection, Motion Photo v1 (`GCamera:MotionPhoto` + `Container:Directory`) & legacy `MicroVideo` (`GCamera:MicroVideoOffset`) + Samsung SEF trailer support — **zero external dependencies** in lossless mode.
-- **Selective Compatibility Mode (`-c` / Native Platform Codecs)**: Video streams (`H.264` / `HEVC`) are **always copied bit-exact without re-encoding**. Only incompatible still-image formats (`HEIC` → `JPEG`) or incompatible audio tracks (`LPCM` → `AAC`) are selectively adapted via `ffmpeg` (CLI), `ImageDecoder` + `MediaCodec`/`MediaMuxer` (Android), or `ImageIO` + `AVAssetReader`/`AVAssetWriter` (iOS).
+- **Pure-Rust Lossless Remuxer (`livmo-core`)**: Bit-exact MP4 ↔ QuickTime `.mov` (`ftyp qt  ` ↔ `ftyp isom`) remuxing, EXIF/GPS/MakerNote Tag `17` (`0x0011`) preservation & injection, Motion Photo v1 (`GCamera:MotionPhoto` + `Container:Directory`), legacy `MicroVideo` (`GCamera:MicroVideoOffset`), Samsung SEF trailer, Huawei/Honor, and vivo/iQOO (single-file & legacy `.jpg` + `.mp4` pair) support — **zero external dependencies** in lossless mode.
+- **Selective Compatibility Mode (`-c` / Native Platform Codecs)**: Video streams (`H.264` / `HEVC`) are **always copied bit-exact without re-encoding**. Only incompatible still-image formats (`HEIC` → `JPEG`, normalizing EXIF orientation and preserving HDR GainMap on Android 14+ / iOS 18+) or incompatible audio tracks (`LPCM` → `AAC`) are selectively adapted via `ffmpeg` / `sips` / `heif-convert` (CLI), `ImageDecoder` + `MediaCodec`/`MediaMuxer` (Android), or `ImageIO` + `AVAssetReader`/`AVAssetWriter` (iOS).
 - **Cross-Platform Delivery**: Single Rust core shared across **CLI** (Linux / macOS / Windows), **Android** (Jetpack Compose Material 3 Expressive), and **iOS / iPadOS** (SwiftUI + iOS 26 Liquid Glass).
 
 ---
@@ -34,8 +34,8 @@
 | Platform | Tech Stack | Minimum OS / Target | Key Capabilities |
 | :--- | :--- | :--- | :--- |
 | **CLI (`livmo`)** | Rust (`clap` + `rayon` + `walkdir`) | Linux / macOS / Windows | Parallel batch directory conversion, `inspect --json`, shorthand `livmo ./dir`, POSIX locale auto-i18n (`zh`/`en`), optional `-c` via `ffmpeg` |
-| **Android (`com.livmo.app`)** | Kotlin + Jetpack Compose MD3E + UniFFI | Android 10+ (`minSdk 29`, `targetSdk 37`) | Zero-permission Photo Picker & SAF import, on-demand incremental MediaStore scanner with pull-to-refresh & `LruCache`, MediaStore export to `Pictures/Livmo` & `Movies/Livmo`, live language (`System`/`zh`/`en`) & Material theme switching |
-| **iOS / iPadOS (`com.livmo.app`)** | SwiftUI + PhotoKit + UniFFI (`Swift 5.9+`) | iOS 16+ (Liquid Glass on iOS 26+) | `PhotosPicker` & Files import, incremental `PHAsset` scanner (`photoLive` zero-I/O fast path + Motion Photo inspection), native Live Photo saving via `PHAssetCreationRequest`, `ShareLink`, live language & theme switching, unsigned `.ipa` for LiveContainer / AltStore |
+| **Android (`com.livmo.app`)** | Kotlin + Jetpack Compose MD3E + UniFFI | Android 10+ (`minSdk 29`, `targetSdk 37`) | Zero-permission Photo Picker, Files, Drag & Drop & System Share import, on-demand incremental MediaStore scanner (pull-to-refresh, swipe-to-select, `ACCESS_MEDIA_LOCATION` GPS preservation), in-app dynamic preview player, smart vendor-aware target rules, MediaStore export to `Pictures/Livmo` & `Movies/Livmo`, live language (`System`/`zh`/`en`) & Material theme switching |
+| **iOS / iPadOS (`com.livmo.app`)** | SwiftUI + PhotoKit + UniFFI (`Swift 5.9+`) | iOS 15+ (Liquid Glass on iOS 26+) | `PhotosPicker`, Files, Drag & Drop, `LivmoShareExtension` (with `PHLivePhoto` fallback) & `AppIntents` Shortcuts, incremental `PHAsset` scanner (`photoLive` zero-I/O fast path + Motion Photo / legacy vivo inspection), in-app dynamic preview player, native Live Photo saving via `PHAssetCreationRequest`, `ShareLink`, live language & theme switching, unsigned `.ipa` for LiveContainer / AltStore |
 
 ---
 
@@ -65,8 +65,8 @@ flowchart TB
 livmo/
 ├── .github/workflows/
 │   ├── cli.yml              # CI: Rust test + clippy + Linux/macOS/Windows CLI binaries
-│   ├── android.yml          # CI: Rust Android JNI libs + Gradle Debug APK
-│   ├── ios.yml              # CI: macos-26 Rust XCFramework + XcodeGen + unsigned iOS IPA
+│   ├── android.yml          # CI: Rust Android JNI libs + unit tests + Gradle Release APK
+│   ├── ios.yml              # CI: xcode-27 Rust XCFramework + XcodeGen + LivmoAppTests + unsigned iOS IPA
 │   └── release.yml          # Tag v* Release: publishes CLI, Android APK & iOS IPA
 ├── assets/
 │   ├── logo.svg             # Official P1 logo vector
@@ -78,8 +78,8 @@ livmo/
 ├── android/                 # Android Studio / Gradle project (Kotlin, Compose MD3E)
 ├── ios/                     # SwiftPM / xtool.yml / XcodeGen (project.yml) SwiftUI app
 └── scripts/
-    ├── build-android-rust.sh # Cross-compile arm64-v8a & x86_64 liblivmo_ffi.so + Kotlin bindings
-    └── build-ios-rust.sh     # Cross-compile aarch64-apple-ios liblivmo_ffi.a + LivmoFFI.xcframework
+    ├── build-android-rust.sh # Cross-compile 4-ABI liblivmo_ffi.so + Kotlin bindings (auto-synced by Gradle syncRustFfi)
+    └── build-ios-rust.sh     # Cross-compile arm64/sim liblivmo_ffi.a + LivmoFFI.xcframework + Swift bindings
 ```
 
 ### Core Conversion Pipeline (`livmo-core`)
@@ -148,12 +148,13 @@ cargo build --release -p livmo-cli
 **Build steps:**
 ```bash
 # 1. Cross-compile Rust JNI libraries (.so) & regenerate UniFFI Kotlin bindings
+#    (Also auto-triggered incrementally before preBuild by Gradle's syncRustFfi task)
 chmod +x scripts/build-android-rust.sh
 ./scripts/build-android-rust.sh
 
-# 2. Build Debug APK (or assembleRelease with signing config)
-gradle -p android assembleDebug
-# Output: android/app/build/outputs/apk/debug/app-debug.apk
+# 2. Run unit tests & build Release APK (or assembleDebug)
+gradle -p android testReleaseUnitTest assembleRelease
+# Output: android/app/build/outputs/apk/release/app-release.apk
 ```
 
 ### 3. iOS IPA (`macos` / GitHub Actions / `xtool`)
@@ -179,11 +180,10 @@ cp -R build/Livmo.xcarchive/Products/Applications/*.app build/ipa/Payload/
 (cd build/ipa && zip -r ../Livmo-ios-unsigned.ipa Payload)
 ```
 
-**Option B — Linux cross-build via `xtool` (with valid Swift 6 + official Darwin SDK):**
+**Option B — Linux Swift compile & availability check via `xtool` (type-check only; official `.ipa` is built via Option A / CI):**
 ```bash
 ./scripts/build-ios-rust.sh
-xtool sdk install /path/to/Xcode.xip --slim
-cd ios && xtool dev build --configuration release --ipa
+cd ios && xtool dev build
 ```
 
 ---

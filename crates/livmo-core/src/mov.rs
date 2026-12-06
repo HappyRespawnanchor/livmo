@@ -61,10 +61,16 @@ pub fn inspect_mov(data: &[u8]) -> Result<MovMetadata, LivmoError> {
 
     let mut has_still_image_time = false;
     let mut still_image_time_us = None;
+    let mut video_empty_edit_us = 0i64;
     let mut has_lpcm_audio = false;
     let movie_ts = mvhd_info.map(|m| m.timescale).unwrap_or(600);
     for trak in moov_children.iter().filter(|b| &b.box_type == b"trak") {
         let tp = trak.payload(moov_payload);
+        if trak_handler_type(tp).as_ref() == Some(b"vide")
+            && let Some(empty_us) = extract_leading_empty_edit_us(tp, movie_ts)
+        {
+            video_empty_edit_us = empty_us;
+        }
         if trak_has_still_image_time(tp) {
             has_still_image_time = true;
             still_image_time_us = extract_still_image_time_us(tp, movie_ts);
@@ -72,6 +78,11 @@ pub fn inspect_mov(data: &[u8]) -> Result<MovMetadata, LivmoError> {
         if trak_has_lpcm_audio(tp) {
             has_lpcm_audio = true;
         }
+    }
+    if video_empty_edit_us > 0
+        && let Some(raw_pts) = still_image_time_us
+    {
+        still_image_time_us = Some((raw_pts - video_empty_edit_us).max(0));
     }
 
     Ok(MovMetadata {
@@ -118,6 +129,12 @@ pub fn mp4_to_live_mov_writer<W: std::io::Write>(
     writer: &mut W,
 ) -> Result<u64, LivmoError> {
     let top_boxes = iter_top_level_boxes_allowing_trailer(mp4_data)?;
+    if top_boxes.iter().any(|b| &b.box_type == b"moof") {
+        return Err(LivmoError::UnsupportedFormat(
+            "fragmented MP4 (moof/traf) is not supported for lossless remux; please re-encode to a standard moov/mdat MP4"
+                .into(),
+        ));
+    }
     let moov_box = top_boxes
         .iter()
         .find(|b| &b.box_type == b"moov")
@@ -168,6 +185,7 @@ pub fn mp4_to_live_mov_writer<W: std::io::Write>(
     let bumped_next_id = new_track_id.saturating_add(1);
     let updated_mvhd = bump_mvhd_next_track_id(mvhd_box.payload(&shifted_moov), bumped_next_id)?;
 
+    let mut video_empty_edit_us = 0i64;
     let mut new_moov_children = Vec::with_capacity(shifted_moov.len() + 1024);
     for child in &moov_children {
         match &child.box_type {
@@ -177,6 +195,11 @@ pub fn mp4_to_live_mov_writer<W: std::io::Write>(
                 // Keep only non-empty, valid audio/video tracks (drop Android `mett`/`meta` and 0-sample dummy tracks).
                 let trak_payload = child.payload(&shifted_moov);
                 if is_playable_av_trak(trak_payload) {
+                    if trak_handler_type(trak_payload).as_ref() == Some(b"vide")
+                        && let Some(empty_us) = extract_leading_empty_edit_us(trak_payload, mvhd_info.timescale)
+                    {
+                        video_empty_edit_us = empty_us;
+                    }
                     let normalized = normalize_trak_for_container(
                         trak_payload,
                         old_mdat_payload,
@@ -193,12 +216,13 @@ pub fn mp4_to_live_mov_writer<W: std::io::Write>(
     // Add QuickTime moov/meta (plain container box) with content.identifier.
     new_moov_children.extend_from_slice(&build_quicktime_moov_meta(asset_id));
 
-    // Synthesize still-image-time timed metadata track.
+    // Synthesize still-image-time timed metadata track, aligned with any leading video empty edit.
+    let aligned_still_us = still_image_time_us.max(0).saturating_add(video_empty_edit_us);
     let still_trak = build_still_image_time_trak(
         new_track_id,
         mvhd_info.timescale,
         mvhd_info.duration,
-        still_image_time_us.max(0) as u64,
+        aligned_still_us as u64,
         still_sample_offset,
     );
     new_moov_children.extend_from_slice(&still_trak);
@@ -242,6 +266,12 @@ fn remux_to_clean_mp4_writer<W: std::io::Write>(
     writer: &mut W,
 ) -> Result<u64, LivmoError> {
     let top_boxes = iter_top_level_boxes_allowing_trailer(mov_data)?;
+    if top_boxes.iter().any(|b| &b.box_type == b"moof") {
+        return Err(LivmoError::UnsupportedFormat(
+            "fragmented MP4 (moof/traf) is not supported for lossless remux; please re-encode to a standard moov/mdat MP4"
+                .into(),
+        ));
+    }
     let moov_box = top_boxes
         .iter()
         .find(|b| &b.box_type == b"moov")
@@ -443,59 +473,62 @@ fn trak_has_still_image_time(trak_payload: &[u8]) -> bool {
         .any(|w| w == KEY_STILL_IMAGE_TIME)
 }
 
-fn extract_still_image_time_us(trak_payload: &[u8], movie_timescale: u32) -> Option<i64> {
+fn extract_leading_empty_edit_us(trak_payload: &[u8], movie_timescale: u32) -> Option<i64> {
     let trak_children = iter_boxes(trak_payload).ok()?;
-
-    // 1. Check `edts/elst` for leading empty edits (`media_time == -1`).
-    if let Some(edts) = trak_children.iter().find(|b| &b.box_type == b"edts") {
-        let ep = edts.payload(trak_payload);
-        if let Ok(edts_children) = iter_boxes(ep)
-            && let Some(elst) = edts_children.iter().find(|b| &b.box_type == b"elst")
-        {
-            let elst_p = elst.payload(ep);
-            if elst_p.len() >= 8 && movie_timescale > 0 {
-                let version = elst_p[0];
-                let count = u32::from_be_bytes(elst_p[4..8].try_into().ok()?) as usize;
-                let mut leading_empty_ticks = 0u64;
-                let mut found_active = false;
-                let mut pos = 8;
-                for _ in 0..count {
-                    if version == 0 {
-                        if pos + 12 > elst_p.len() {
-                            break;
-                        }
-                        let seg_dur = u32::from_be_bytes(elst_p[pos..pos + 4].try_into().ok()?) as u64;
-                        let media_time = i32::from_be_bytes(elst_p[pos + 4..pos + 8].try_into().ok()?);
-                        pos += 12;
-                        if media_time == -1 {
-                            leading_empty_ticks = leading_empty_ticks.saturating_add(seg_dur);
-                        } else {
-                            found_active = true;
-                            break;
-                        }
-                    } else {
-                        if pos + 20 > elst_p.len() {
-                            break;
-                        }
-                        let seg_dur = u64::from_be_bytes(elst_p[pos..pos + 8].try_into().ok()?);
-                        let media_time = i64::from_be_bytes(elst_p[pos + 8..pos + 16].try_into().ok()?);
-                        pos += 20;
-                        if media_time == -1 {
-                            leading_empty_ticks = leading_empty_ticks.saturating_add(seg_dur);
-                        } else {
-                            found_active = true;
-                            break;
-                        }
-                    }
-                }
-                if found_active && leading_empty_ticks > 0 {
-                    return Some(
-                        ((leading_empty_ticks as u128 * 1_000_000) / movie_timescale as u128) as i64,
-                    );
-                }
+    let edts = trak_children.iter().find(|b| &b.box_type == b"edts")?;
+    let ep = edts.payload(trak_payload);
+    let edts_children = iter_boxes(ep).ok()?;
+    let elst = edts_children.iter().find(|b| &b.box_type == b"elst")?;
+    let elst_p = elst.payload(ep);
+    if elst_p.len() < 8 || movie_timescale == 0 {
+        return None;
+    }
+    let version = elst_p[0];
+    let count = u32::from_be_bytes(elst_p[4..8].try_into().ok()?) as usize;
+    let mut leading_empty_ticks = 0u64;
+    let mut found_active = false;
+    let mut pos = 8;
+    for _ in 0..count {
+        if version == 0 {
+            if pos + 12 > elst_p.len() {
+                break;
+            }
+            let seg_dur = u32::from_be_bytes(elst_p[pos..pos + 4].try_into().ok()?) as u64;
+            let media_time = i32::from_be_bytes(elst_p[pos + 4..pos + 8].try_into().ok()?);
+            pos += 12;
+            if media_time == -1 {
+                leading_empty_ticks = leading_empty_ticks.saturating_add(seg_dur);
+            } else {
+                found_active = true;
+                break;
+            }
+        } else {
+            if pos + 20 > elst_p.len() {
+                break;
+            }
+            let seg_dur = u64::from_be_bytes(elst_p[pos..pos + 8].try_into().ok()?);
+            let media_time = i64::from_be_bytes(elst_p[pos + 8..pos + 16].try_into().ok()?);
+            pos += 20;
+            if media_time == -1 {
+                leading_empty_ticks = leading_empty_ticks.saturating_add(seg_dur);
+            } else {
+                found_active = true;
+                break;
             }
         }
     }
+    if found_active && leading_empty_ticks > 0 {
+        Some(((leading_empty_ticks as u128 * 1_000_000) / movie_timescale as u128) as i64)
+    } else {
+        None
+    }
+}
+
+fn extract_still_image_time_us(trak_payload: &[u8], movie_timescale: u32) -> Option<i64> {
+    if let Some(empty_us) = extract_leading_empty_edit_us(trak_payload, movie_timescale) {
+        return Some(empty_us);
+    }
+    let trak_children = iter_boxes(trak_payload).ok()?;
 
     // 2. Fallback for Apple native Live Photo MOVs where `stts` has a leading filler sample
     //    (empty `stsz` sample 0) before the still-image-time sample.

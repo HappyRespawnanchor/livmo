@@ -13,34 +13,34 @@ enum ShortcutTargetFormatAppEnum: String, AppEnum {
     case huaweiLive
     case vivoLive
 
-    static var typeDisplayRepresentation: TypeDisplayRepresentation = "转换目标格式"
+    static var typeDisplayRepresentation: TypeDisplayRepresentation = "Convert Target Format"
     static var caseDisplayRepresentations: [ShortcutTargetFormatAppEnum: DisplayRepresentation] = [
-        .auto: "自动互转（动态 ↔ 实况）",
-        .livePhoto: "苹果实况照片 (Live Photo)",
-        .motionPhoto: "谷歌动态照片 (Motion Photo)",
-        .huaweiLive: "华为动态照片",
-        .vivoLive: "新版 vivo 动态",
+        .auto: "Smart Auto (Live ↔ Motion)",
+        .livePhoto: "Apple Live Photo",
+        .motionPhoto: "Google Motion Photo",
+        .huaweiLive: "Huawei Dynamic Photo",
+        .vivoLive: "vivo Live (New)",
     ]
 }
 
 @available(iOS 16.0, *)
 struct ConvertMediaIntent: AppIntent {
-    static var title: LocalizedStringResource = "转换动态 / 实况照片"
+    static var title: LocalizedStringResource = "Convert Live / Motion Photo"
     static var description = IntentDescription(
-        "输入照片或文件，自动识别并转换为苹果实况照片或安卓动态照片（Google / 华为 / vivo）。"
+        "Automatically detect and convert photos or files between Apple Live Photos and Android Motion Photos (Google / Huawei / vivo)."
     )
     static var openAppWhenRun: Bool = false
 
-    @Parameter(title: "照片或文件")
+    @Parameter(title: "Photos or Files")
     var files: [IntentFile]
 
-    @Parameter(title: "目标格式", default: .auto)
+    @Parameter(title: "Target Format", default: .auto)
     var targetFormat: ShortcutTargetFormatAppEnum
 
-    @Parameter(title: "兼容模式（自动转码 HEIC / LPCM）", default: true)
+    @Parameter(title: "Compatibility Mode (Transcode HEIC / LPCM)", default: true)
     var compatMode: Bool
 
-    @Parameter(title: "自动存入系统相册", default: true)
+    @Parameter(title: "Save to Photos", default: true)
     var saveToPhotos: Bool
 
     func perform() async throws -> some IntentResult & ReturnsValue<[IntentFile]> {
@@ -195,22 +195,22 @@ struct ConvertMediaIntent: AppIntent {
 
 @available(iOS 16.0, *)
 struct PairToLivePhotoIntent: AppIntent {
-    static var title: LocalizedStringResource = "合成苹果实况照片"
+    static var title: LocalizedStringResource = "Create Apple Live Photo"
     static var description = IntentDescription(
-        "将一张静态照片与一段视频（MP4 / MOV）合成为苹果实况照片。"
+        "Combine a still photo and a video clip (MP4 / MOV) into an Apple Live Photo."
     )
     static var openAppWhenRun: Bool = false
 
-    @Parameter(title: "封面照片")
+    @Parameter(title: "Cover Photo")
     var image: IntentFile
 
-    @Parameter(title: "动态视频 (MP4 / MOV)")
+    @Parameter(title: "Video Clip (MP4 / MOV)")
     var video: IntentFile
 
-    @Parameter(title: "兼容模式（自动转码非兼容音频）", default: true)
+    @Parameter(title: "Compatibility Mode (Transcode Audio)", default: true)
     var compatMode: Bool
 
-    @Parameter(title: "自动存入系统相册", default: true)
+    @Parameter(title: "Save to Photos", default: true)
     var saveToPhotos: Bool
 
     func perform() async throws -> some IntentResult & ReturnsValue<[IntentFile]> {
@@ -255,13 +255,13 @@ struct PairToLivePhotoIntent: AppIntent {
 
 @available(iOS 16.0, *)
 struct ExtractMotionVideoIntent: AppIntent {
-    static var title: LocalizedStringResource = "提取动态照片视频"
+    static var title: LocalizedStringResource = "Extract Motion Video"
     static var description = IntentDescription(
-        "从谷歌 / 华为 / vivo / 三星动态照片中无损提取内嵌 MP4 视频。"
+        "Losslessly extract the embedded MP4 video from Google, Huawei, vivo, or Samsung Motion Photos."
     )
     static var openAppWhenRun: Bool = false
 
-    @Parameter(title: "动态照片")
+    @Parameter(title: "Motion Photos")
     var files: [IntentFile]
 
     func perform() async throws -> some IntentResult & ReturnsValue<[IntentFile]> {
@@ -336,7 +336,7 @@ struct LivmoShortcutsProvider: AppShortcutsProvider {
                 "用 \(.applicationName) 转换动态照片",
                 "Convert motion photo in \(.applicationName)",
             ],
-            shortTitle: "转换动态/实况",
+            shortTitle: "Convert Live/Motion",
             systemImageName: "arrow.triangle.2.circlepath"
         )
         AppShortcut(
@@ -345,7 +345,7 @@ struct LivmoShortcutsProvider: AppShortcutsProvider {
                 "用 \(.applicationName) 合成实况照片",
                 "Create Live Photo in \(.applicationName)",
             ],
-            shortTitle: "合成实况照片",
+            shortTitle: "Create Live Photo",
             systemImageName: "livephoto"
         )
         AppShortcut(
@@ -354,7 +354,7 @@ struct LivmoShortcutsProvider: AppShortcutsProvider {
                 "用 \(.applicationName) 提取动态视频",
                 "Extract motion video in \(.applicationName)",
             ],
-            shortTitle: "提取动态视频",
+            shortTitle: "Extract Video",
             systemImageName: "film"
         )
     }

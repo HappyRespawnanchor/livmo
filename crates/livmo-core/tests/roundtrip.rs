@@ -1340,3 +1340,64 @@ fn mvhd_next_track_id_max_does_not_overflow_and_picks_unused_id() {
     let out_next_id = u32::from_be_bytes(mov[mvhd_out_pos + 4 + 96..mvhd_out_pos + 4 + 100].try_into().unwrap());
     assert_eq!(out_next_id, 3); // existing track_id=1 -> still-image-time=2 -> next_track_ID=3
 }
+
+#[test]
+fn fragmented_mp4_is_rejected_with_clear_error() {
+    let ftyp = make_box(*b"ftyp", b"isom\0\0\x02\0isommp41");
+    let moov = make_box(*b"moov", &[]);
+    let moof = make_box(*b"moof", &[]);
+    let mdat = make_box(*b"mdat", &[1, 2, 3, 4]);
+    let mut fmp4 = Vec::new();
+    fmp4.extend_from_slice(&ftyp);
+    fmp4.extend_from_slice(&moov);
+    fmp4.extend_from_slice(&moof);
+    fmp4.extend_from_slice(&mdat);
+
+    let err = mov_to_motion_mp4(&fmp4).expect_err("fragmented MP4 must be rejected cleanly");
+    assert!(matches!(err, LivmoError::UnsupportedFormat(_)));
+    assert!(err.to_string().contains("fragmented MP4"));
+}
+
+#[test]
+fn video_edts_leading_empty_edit_aligns_still_image_time() {
+    let mp4 = build_minimal_mp4();
+    // Inject a 200ms (200 ticks at timescale=1000) leading empty edit into the video trak.
+    let top = iter_boxes(&mp4).unwrap();
+    let moov_box = top.iter().find(|b| &b.box_type == b"moov").unwrap();
+    let moov_p = moov_box.payload(&mp4);
+    let moov_children = iter_boxes(moov_p).unwrap();
+
+    let mut elst_p = Vec::new();
+    elst_p.extend_from_slice(&2u32.to_be_bytes());
+    elst_p.extend_from_slice(&200u32.to_be_bytes());
+    elst_p.extend_from_slice(&(-1i32).to_be_bytes());
+    elst_p.extend_from_slice(&0x0001_0000u32.to_be_bytes());
+    elst_p.extend_from_slice(&3000u32.to_be_bytes());
+    elst_p.extend_from_slice(&0i32.to_be_bytes());
+    elst_p.extend_from_slice(&0x0001_0000u32.to_be_bytes());
+    let edts = make_box(*b"edts", &make_full_box(*b"elst", 0, 0, &elst_p));
+
+    let mut new_moov = Vec::new();
+    for c in &moov_children {
+        if &c.box_type == b"trak" {
+            let mut tp = c.payload(moov_p).to_vec();
+            tp.extend_from_slice(&edts);
+            new_moov.extend_from_slice(&make_box(*b"trak", &tp));
+        } else {
+            new_moov.extend_from_slice(c.raw(moov_p));
+        }
+    }
+    let mut edited_mp4 = Vec::new();
+    for c in &top {
+        if &c.box_type == b"moov" {
+            edited_mp4.extend_from_slice(&make_box(*b"moov", &new_moov));
+        } else {
+            edited_mp4.extend_from_slice(c.raw(&mp4));
+        }
+    }
+
+    // Input still_image_time_us = 300_000us (relative to video start); inspect_mov subtracts the 200ms video empty edit back out.
+    let mov = mp4_to_live_mov(&edited_mp4, "AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE", 300_000).unwrap();
+    let meta = inspect_mov(&mov).unwrap();
+    assert_eq!(meta.still_image_time_us, Some(300_000));
+}

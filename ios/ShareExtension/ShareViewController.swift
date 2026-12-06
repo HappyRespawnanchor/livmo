@@ -1,3 +1,4 @@
+import Photos
 import UIKit
 import UniformTypeIdentifiers
 
@@ -57,6 +58,12 @@ final class ShareViewController: UIViewController {
         for item in items {
             let providers = item.attachments ?? []
             for provider in providers {
+                if provider.canLoadObject(ofClass: PHLivePhoto.self),
+                   await copyLivePhotoAttachment(provider: provider, to: batchDir) {
+                    savedCount += 2
+                    continue
+                }
+
                 let hasImage = provider.hasItemConformingToTypeIdentifier(UTType.image.identifier)
                 let hasMovie = provider.hasItemConformingToTypeIdentifier(UTType.movie.identifier)
 
@@ -89,6 +96,51 @@ final class ShareViewController: UIViewController {
             try? FileManager.default.removeItem(at: batchDir)
         }
         finishExtension()
+    }
+
+    private func copyLivePhotoAttachment(provider: NSItemProvider, to dir: URL) async -> Bool {
+        let livePhoto: PHLivePhoto? = await withCheckedContinuation { continuation in
+            provider.loadObject(ofClass: PHLivePhoto.self) { object, _ in
+                continuation.resume(returning: object as? PHLivePhoto)
+            }
+        }
+        guard let livePhoto else { return false }
+        let resources = PHAssetResource.assetResources(for: livePhoto)
+        guard let photoRes = resources.first(where: { $0.type == .fullSizePhoto })
+            ?? resources.first(where: { $0.type == .photo })
+            ?? resources.first(where: { $0.type == .alternatePhoto }),
+              let videoRes = resources.first(where: { $0.type == .fullSizePairedVideo })
+            ?? resources.first(where: { $0.type == .pairedVideo })
+        else { return false }
+
+        let photoDest = uniqueDestination(in: dir, filename: photoRes.originalFilename)
+        let stem = photoDest.deletingPathExtension().lastPathComponent
+        let videoExt = URL(fileURLWithPath: videoRes.originalFilename).pathExtension
+        let videoDest = dir.appendingPathComponent("\(stem).\(videoExt.isEmpty ? "mov" : videoExt)")
+        do {
+            try await writeAssetResource(photoRes, to: photoDest)
+            try await writeAssetResource(videoRes, to: videoDest)
+            return true
+        } catch {
+            try? FileManager.default.removeItem(at: photoDest)
+            try? FileManager.default.removeItem(at: videoDest)
+            return false
+        }
+    }
+
+    private func writeAssetResource(_ resource: PHAssetResource, to url: URL) async throws {
+        let options = PHAssetResourceRequestOptions()
+        options.isNetworkAccessAllowed = true
+        try? FileManager.default.removeItem(at: url)
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+            PHAssetResourceManager.default().writeData(for: resource, toFile: url, options: options) { error in
+                if let error {
+                    continuation.resume(throwing: error)
+                } else {
+                    continuation.resume(returning: ())
+                }
+            }
+        }
     }
 
     private func copyAttachment(provider: NSItemProvider, typeIdentifier: String, to dir: URL) async -> Bool {

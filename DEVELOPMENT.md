@@ -88,8 +88,10 @@ flowchart TB
 | `src/exif.rs` | EXIF 与 Apple MakerNote 处理 | 读写 TIFF/IFD0/ExifIFD/GPS/IFD1，精准注入或提取 **Apple MakerNote Tag `17` (`0x0011`)**（Live Photo Asset UUID），兼容大/小端与损坏厂商标签 |
 | `src/xmp.rs` | XMP 元数据读写 | 解析与生成 Google Motion Photo v1（`GCamera:MotionPhoto` + `Container:Directory`）、旧版 `MicroVideo`（`GCamera:MicroVideoOffset`）及 `PresentationTimestampUs` |
 | `src/isobmff.rs` | MP4 / QuickTime 底层 Box 编解码 | 通用 `ftyp`/`moov`/`mdat`/`mvhd`/`tkhd`/`stco`/`co64` 等 Box 构建与偏移修正（chunk offset 重算） |
-| `src/mov.rs` | MP4 ↔ QuickTime `.mov` 无损互转 | 在 `ftyp isom` 与 `ftyp qt  ` 之间互转；注入/读取 `com.apple.quicktime.content.identifier` 与 `mebx` `still-image-time` 轨道；检测 LPCM 音频 |
-| `tests/roundtrip.rs` | 核心集成测试（10 个用例） | 覆盖 v1/MicroVideo/Samsung SEF/HEIC/渐进式 JPEG/大小端 EXIF/异常畸形输入/Compat 音频转码回环 |
+| `src/mov.rs` | MP4 ↔ QuickTime `.mov` 无损互转 | 在 `ftyp isom` 与 `ftyp qt  ` 之间互转；注入/读取 `com.apple.quicktime.content.identifier` 与 `mebx` `still-image-time` 轨道；检测 LPCM 音频、拦截 Fragmented MP4（`moof`/`traf`）并校准 `edts/elst` 前导偏移 |
+| `src/huawei.rs` | 华为/荣耀动态照片支持 | 识别与封装华为/荣耀格式动态照片 |
+| `src/vivo.rs` | vivo / iQOO 动态照片支持 | 识别与封装新版 vivo 单文件及旧版 `.jpg` + `.mp4` 双文件动态照片 |
+| `tests/roundtrip.rs` | 核心集成测试（18 个用例） | 覆盖 v1/MicroVideo/Samsung SEF/华为/vivo/HEIC/Ultra HDR GainMap/渐进式 JPEG/大小端 EXIF/异常畸形输入/Fragmented MP4 拦截/`edts/elst` 偏移/Compat 音频转码回环 |
 
 #### B. `crates/livmo-cli`（命令行工具）
 
@@ -132,10 +134,16 @@ flowchart TB
 
 | 文件路径（相对 `android/app/src/main/`） | 职责 |
 | :--- | :--- |
-| `AndroidManifest.xml` | 权限声明（`READ_MEDIA_IMAGES`/`VIDEO`、`READ_MEDIA_VISUAL_USER_SELECTED`、`READ_EXTERNAL_STORAGE` maxSdk 32）、`FileProvider`、预测性返回（`enableOnBackInvokedCallback="true"`）、`ACTION_SEND` / `ACTION_SEND_MULTIPLE` 分享接收 |
+| `AndroidManifest.xml` | 权限声明（`READ_MEDIA_IMAGES`/`VIDEO`、`READ_MEDIA_VISUAL_USER_SELECTED`、`ACCESS_MEDIA_LOCATION`、`READ_EXTERNAL_STORAGE` maxSdk 32）、`FileProvider`、预测性返回（`enableOnBackInvokedCallback="true"`）、`ACTION_SEND` / `ACTION_SEND_MULTIPLE` 分享接收 |
 | `java/com/livmo/app/MainActivity.kt` | 应用入口（`launchMode="singleTask"`）；接收外部系统分享 Intent；在 `onResume()` 中同步相册权限状态；挂载 `LivmoTheme` 与 `LivmoApp` |
-| `java/com/livmo/app/viewmodel/LivmoViewModel.kt` | **核心状态机（`StateFlow<LivmoUiState>`）**。管理导入队列、相册扫描列表、筛选器、选中状态、批量转换进度（`convertDone`/`convertTotal`）、任务取消（`cancelConversion()`）、单项重试（`retryItem()`）、权限检查与偏好同步 |
-| `java/com/livmo/app/ui/LivmoApp.kt` | **完整 UI 层**：三态自适应导航（手机竖屏/手机横屏/平板）、导入页（缩略图队列/进度取消/失败重试/全部分享）、相册页（权限引导/部分授权横幅/筛选与全选/零延迟无震动横滑连选/下拉刷新）、详情面板（`DynamicPreviewCard` `VideoView` 动态预览与元数据）、设置页、开源许可页 |
+| `java/com/livmo/app/viewmodel/LivmoViewModel.kt` | **核心状态机（`StateFlow<LivmoUiState>`）**。管理导入队列（含拖拽导入）、相册扫描列表、筛选器、选中状态、批量转换进度（`convertDone`/`convertTotal`）、任务取消（`cancelConversion()`）、单项/批量失败重试、原图清理、权限检查与偏好同步 |
+| `java/com/livmo/app/ui/LivmoApp.kt` | **顶层导航与路由**：三态自适应导航（手机竖屏/手机横屏/平板）、顶栏与底部栏挂载 |
+| `java/com/livmo/app/ui/ImportTab.kt` | **导入页**：照片/文件导入、拖拽接收、缩略图队列、进度/取消/失败重试与分享 |
+| `java/com/livmo/app/ui/GalleryTab.kt` | **相册页**：权限引导、部分授权横幅、筛选与全选、零延迟无震动横滑连选、下拉刷新 |
+| `java/com/livmo/app/ui/ConversionDock.kt` | **转换操作栏**：目标格式动态按钮、转换模式与批量操作控制 |
+| `java/com/livmo/app/ui/InspectorPane.kt` | **详情面板**：`DynamicPreviewCard`（`VideoView` 动态预览）与元数据展示 |
+| `java/com/livmo/app/ui/SettingsScreen.kt` | **设置与开源许可页**：偏好开关、清理缓存、双版本展示与开源许可详情 |
+| `app/src/test/java/com/livmo/app/viewmodel/MediaTaskItemTest.kt` | **Android 单元测试**：核心任务模型与状态流转测试（接入 CI `testReleaseUnitTest`） |
 | `java/com/livmo/app/ui/theme/Theme.kt` | 翡翠绿品牌色板（`ExpressiveLightColors` / `ExpressiveDarkColors`，显式定义全套 `surfaceContainer*`），可选系统动态取色（默认关闭） |
 | `java/com/livmo/app/data/AppPreferences.kt` | `SharedPreferences` 持久化：兼容模式、自动保存相册、主题模式（跟随系统/浅色/深色）、动态取色开关、应用语言（跟随系统/中/英） |
 | `java/com/livmo/app/data/OpenSourceLicenses.kt` | 第三方开源组件与版权声明数据 |
@@ -161,18 +169,22 @@ flowchart TB
 | 文件路径（相对 `ios/`） | 职责 |
 | :--- | :--- |
 | `Sources/LivmoApp/LivmoAppMain.swift` | `@main` 入口；初始化 `LivmoStore`；处理 `onOpenURL`（`livmo://import?batch=...` 来自 ShareExtension，或系统“打开方式”文件 URL）；监听 `scenePhase == .active` 自动刷新权限 |
-| `Sources/LivmoApp/ViewModel/LivmoStore.swift` | **核心状态机（`@MainActor ObservableObject`）**。管理导入/相册队列、筛选、选中、`convertDone`/`convertTotal`、`cancelConversion()`、`retryItem()`、相册权限/增量扫描缓存、App Group 批次接收、偏好持久化（`UserDefaults`） |
-| `Sources/LivmoApp/Views/LivmoRootView.swift` | 根导航（iPad `NavigationSplitView` / iOS 15 `NavigationView` / iPhone `TabView`）、详情面板（`InspectorPaneView` / `InspectorSheetView`）、**动态预览播放器 (`DynamicPreviewPlayerCard`，`AVKit` `VideoPlayer`)**、共用批量操作栏（`LivmoBatchActionBar`：进度/取消/转换/全部分享）、iOS 15 `LegacyShareSheet` 及 Liquid Glass 封装修饰符 |
-| `Sources/LivmoApp/Views/ImportTabView.swift` | 导入页：`PhotosPicker`（iOS 16+）/ `PHPickerViewController`（iOS 15）、`fileImporter`、`ImportQueueRow`（`ImageIO` 异步解码缩略图 + `NSCache` + 失败重试按钮） |
+| `Sources/LivmoApp/ViewModel/LivmoStore.swift` | **核心状态机（`@MainActor ObservableObject`）**。管理队列状态、筛选、选中、相册权限、扫描缓存与偏好持久化（`UserDefaults`） |
+| `Sources/LivmoApp/ViewModel/LivmoStore+ImportAndConvert.swift` | **导入与转换扩展**：文件/拖拽/App Group 批次导入、批量转换与取消、失败重试、相册导出与原图清理 |
+| `Sources/LivmoApp/ViewModel/MediaTaskItem.swift` | **媒体任务模型**：任务状态、目标格式推断与元数据数据结构 |
+| `Sources/LivmoApp/Views/LivmoRootView.swift` | 根导航（iPad `NavigationSplitView` / iOS 15 `NavigationView` / iPhone `TabView`）、共用批量操作栏（`LivmoConversionDock`：进度/取消/转换/全部分享）、`StatusBannerBar` 及 Liquid Glass 封装修饰符 |
+| `Sources/LivmoApp/Views/InspectorView.swift` | 详情面板（`InspectorPaneView` / `InspectorSheetView`）与**动态预览播放器 (`DynamicPreviewPlayerCard`，`AVKit` `VideoPlayer`)** |
+| `Sources/LivmoApp/Views/ImportTabView.swift` | 导入页：`PhotosPicker`（iOS 16+）/ `PHPickerViewController`（iOS 15）、`fileImporter`、拖拽导入、`ImportQueueRow`（`ImageIO` 异步解码缩略图 + `NSCache` + 失败重试按钮） |
 | `Sources/LivmoApp/Views/GalleryTabView.swift` | 相册页：权限引导（含跳转系统设置）、`limited` 部分授权独立横幅 + `presentLimitedLibraryPicker`、筛选与全选、**零延迟无震动横滑多选（`DragGesture` + `SwipeMode`）**、下拉刷新 |
 | `Sources/LivmoApp/Views/SettingsView.swift` | 设置页：兼容模式、自动保存到相册、主题、语言、重建索引、清缓存、双版本展示（Shell + Rust Core）、开源许可入口 |
 | `Sources/LivmoApp/Views/OpenSourceLicensesView.swift` | 开源许可详情视图 |
-| `Sources/LivmoApp/Media/PhotosGalleryService.swift` | PhotoKit 封装：增量扫描 `PHAsset`（实况图走零 I/O `.photoLive` 快路径，普通图检查 Motion Photo 尾部）、导出原图与配对 `.mov`（`exportAssetFiles`）、以原生 Live Photo（`PHAssetCreationRequest`）写回系统“照片” |
-| `Sources/LivmoApp/Media/AppleMediaTranscoder.swift` | 实现 UniFFI `FfiTranscoder`：`ImageIO`（`CGImageSource`/`CGImageDestination`）做 HEIC→JPEG；`AVAssetReader` + `AVAssetWriter` 做 LPCM→AAC（视频透传） |
+| `Sources/LivmoApp/Media/PhotosGalleryService.swift` | PhotoKit 封装：增量扫描 `PHAsset`（实况图走零 I/O `.photoLive` 快路径，普通图检查 Motion Photo 尾部，支持旧版 vivo `.jpg+.mp4`）、导出原图与配对 `.mov`（`exportAssetFiles`）、以原生 Live Photo（`PHAssetCreationRequest`）写回系统“照片” |
+| `Sources/LivmoApp/Media/AppleMediaTranscoder.swift` | 实现 UniFFI `FfiTranscoder`：`ImageIO`（`CGImageSource`/`CGImageDestination`）做 HEIC→JPEG（iOS 18+ 保留 HDR GainMap）；`AVAssetReader` + `AVAssetWriter` 做 LPCM→AAC（视频透传，iOS 15 重采样为 44.1 kHz AAC-LC + QuickTime `.mov`） |
 | `Sources/LivmoApp/Data/L10n.swift` | 运行时即时切换中/英文文案（不依赖重启 App） |
 | `Sources/LivmoApp/Data/OpenSourceLicenses.swift` | 第三方开源许可文本 |
-| `Sources/LivmoApp/Intents/LivmoAppIntents.swift` | iOS 16+ `AppIntents` 快捷指令：`ConvertToLivePhotoIntent`、`ConvertToMotionPhotoIntent` |
-| `ShareExtension/ShareViewController.swift` | 系统分享菜单扩展：将用户分享的文件复制到 App Group 共享目录并唤起主 App；容器不可用时弹窗提示用户 |
+| `Sources/LivmoApp/Intents/LivmoAppIntents.swift` | iOS 16+ `AppIntents` 快捷指令：`ConvertToLivePhotoIntent`、`ConvertToMotionPhotoIntent`（中英双语本地化资源见 `Resources/Localizations/{en,zh-Hans}.lproj/Localizable.strings`） |
+| `ShareExtension/ShareViewController.swift` | 系统分享菜单扩展：将用户分享的文件复制到 App Group 共享目录并唤起主 App（支持 `PHLivePhoto` 提取回退）；容器不可用时弹窗提示用户 |
+| `Tests/LivmoAppTests/MediaTaskItemTests.swift` | iOS 模拟器单元测试（`XCTest`），接入 `ios/project.yml` 与 `.github/workflows/ios.yml` |
 | `Sources/LivmoFFI/livmo_ffi.swift` & `Frameworks/LivmoFFI.xcframework` | **自动生成**的 Swift UniFFI 绑定与静态库框架 |
 | `Info.plist` & `ShareExtension/Info.plist` | 权限文案、URL Scheme、文件类型关联、`PHPhotoLibraryPreventAutomaticLimitedAccessAlert = true` |
 
@@ -261,7 +273,7 @@ sequenceDiagram
 > **Linux 提示**：若本机 `PATH` 中 `swiftly` 的 `ld.lld` 优先级高于系统 `ld`，运行 `cargo` 命令时需加上 `LD_LIBRARY_PATH="$HOME/.local/share/swiftly/lib"`（否则会提示缺少 `libxml2.so.2`）。
 
 ```bash
-# 运行全部 16 个工作区测试（livmo-core 13 + livmo-cli 2 + livmo-ffi 1）
+# 运行全部 22 个工作区测试（livmo-core 18 + livmo-cli 3 + livmo-ffi 1）
 cargo test --workspace
 
 # 离线环境可加 --offline
@@ -317,8 +329,8 @@ export JAVA_HOME=/usr/lib/jvm/liberica-jdk-21-full
 gradle -p android assembleDebug
 # 产物：android/app/build/outputs/apk/debug/app-debug.apk
 
-# Release 包（开启 R8 混淆压缩与资源裁剪，约 5 MB，带确定性签名）
-gradle -p android assembleRelease
+# 单元测试 + Release 包（开启 R8 混淆压缩与资源裁剪，约 5 MB，带确定性签名；preBuild 前会自动增量检查并同步 Rust FFI）
+gradle -p android testReleaseUnitTest assembleRelease
 # 产物：android/app/build/outputs/apk/release/app-release.apk
 ```
 
@@ -360,7 +372,7 @@ gradle -p android assembleRelease
 | **修复解析/重封装 Bug 或支持新厂商动态照片格式** | `crates/livmo-core/src/{jpeg,heic,exif,xmp,isobmff,mov,convert}.rs` + `tests/roundtrip.rs` | `cargo test --workspace`；若要同步到手机再跑 `build-android-rust.sh` / `build-ios-rust.sh` |
 | **新增跨端 FFI 方法或字段** | 1. `crates/livmo-ffi/src/lib.rs`<br>2. 运行两个 `build-*-rust.sh` 脚本自动刷新绑定<br>3. 在 `LivmoViewModel.kt` 和 `LivmoStore.swift` 中调用新接口 | `cargo test --workspace` + 双端编译 |
 | **新增或修改界面文案 / 多语言** | Android：`android/app/src/main/res/values/strings.xml` 与 `values-zh/strings.xml`<br>iOS：`ios/Sources/LivmoApp/Data/L10n.swift` | 双端编译 |
-| **修改导入页 / 相册页 / 详情页 UI** | Android：`LivmoApp.kt` + `LivmoViewModel.kt`<br>iOS：`ImportTabView.swift` / `GalleryTabView.swift` / `LivmoRootView.swift` + `LivmoStore.swift` | `gradle -p android assembleRelease` + `xcodebuild` / `xtool dev build` |
+| **修改导入页 / 相册页 / 详情页 / 设置页 UI** | Android：`ui/{LivmoApp,ImportTab,GalleryTab,ConversionDock,InspectorPane,SettingsScreen}.kt` + `LivmoViewModel.kt`<br>iOS：`Views/{LivmoRootView,ImportTabView,GalleryTabView,InspectorView,SettingsView}.swift` + `ViewModel/{LivmoStore,LivmoStore+ImportAndConvert,MediaTaskItem}.swift` | `gradle -p android testReleaseUnitTest assembleRelease` + `xcodebuild` / `xtool dev build` |
 | **调整品牌配色或更换 Logo** | 源文件：`assets/logo.svg` / `logo.png`<br>Android：`ui/theme/Theme.kt` + `res/mipmap-*`<br>iOS：`Resources/Assets.xcassets/{AccentColor.colorset,AppIcon.appiconset}` | 双端编译并实机检查深/浅色对比度 |
 | **新增 iOS 系统框架依赖** | **同时更新** `ios/project.yml`（`OTHER_LDFLAGS`）和 `ios/Package.swift`（`linkerSettings`） | `xcodegen generate` + 构建验证 |
 | **升级版本号** | 见下方第 7 节（各端独立版本号） | 打对应前缀的 Git Tag 触发自动发布 |
@@ -385,8 +397,8 @@ gradle -p android assembleRelease
 | 工作流文件 | 触发时机 | 运行环境与作用 |
 | :--- | :--- | :--- |
 | `cli.yml` | push / PR / 手动 | 运行 `cargo test` + `clippy`，编译 Linux (`x86_64`)、macOS (`aarch64`)、Windows (`x86_64`) CLI 二进制 |
-| `android.yml` | push / PR / 手动 | 编译 Rust JNI `.so` 并构建 Android APK 产物 |
-| `ios.yml` | push / PR / 手动 | 在 **`xcode-27`**（最新正式版 Xcode）上编译 XCFramework、运行 `xcodegen generate` + `xcodebuild archive`，校验主 App 与 `ShareExtension` 的 `Info.plist` 完整性后打包 `Livmo-ios-unsigned.ipa` |
+| `android.yml` | push / PR / 手动 | 编译 Rust JNI `.so`、运行 `testReleaseUnitTest` 并构建 Android APK 产物 |
+| `ios.yml` | push / PR / 手动 | 在 **`xcode-27`**（最新正式版 Xcode）上编译 XCFramework（含 `--sim`）、运行 `xcodegen generate`、`LivmoAppTests` 模拟器单元测试与 `xcodebuild archive`，校验主 App 与 `ShareExtension` 的 `Info.plist` 完整性后打包 `Livmo-ios-unsigned.ipa` |
 | `release.yml` | 推送 `v*` / `core-v*` / `android-v*` / `ios-v*` Tag 或手动 | 按 Tag 前缀按需编译对应平台并自动创建 GitHub Release 上传全部产物 |
 
 **Android Release 签名 GitHub Secrets（发版必需）**：

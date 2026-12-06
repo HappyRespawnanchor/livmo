@@ -21,7 +21,7 @@ jobs:
       - name: Install Rust iOS target
         uses: dtolnay/rust-toolchain@stable
         with:
-          targets: aarch64-apple-ios
+          targets: aarch64-apple-ios,aarch64-apple-ios-sim
 
       - name: Cache Cargo dependencies
         uses: actions/cache@v5
@@ -35,15 +35,28 @@ jobs:
       - name: Build Rust staticlib & UniFFI XCFramework
         run: |
           chmod +x scripts/build-ios-rust.sh
-          ./scripts/build-ios-rust.sh
+          ./scripts/build-ios-rust.sh --sim
 
-      - name: Generate Xcode project and archive unsigned app
+      - name: Generate Xcode project and run unit tests
         run: |
           brew install xcodegen
           xcodebuild -version
           xcodebuild -showsdks
           cd ios
           xcodegen generate
+          SIM_UDID=$(python3 -c 'import json,subprocess; d=json.loads(subprocess.check_output(["xcrun","simctl","list","devices","available","-j"])); sims=[x["udid"] for r,xs in d["devices"].items() if "iOS" in r for x in xs if "iPhone" in x["name"]]; print(sims[0])')
+          xcodebuild \
+            -project Livmo.xcodeproj \
+            -scheme Livmo \
+            -destination "id=$SIM_UDID" \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            test
+
+      - name: Archive unsigned app
+        run: |
+          cd ios
           xcodebuild \
             -project Livmo.xcodeproj \
             -scheme Livmo \

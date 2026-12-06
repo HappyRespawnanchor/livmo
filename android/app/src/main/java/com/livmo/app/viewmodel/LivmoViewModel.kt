@@ -695,11 +695,15 @@ class LivmoViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun importUris(uris: List<Uri>) {
-        if (uris.isEmpty()) return
+    fun importUris(uris: List<Uri>, onFinished: () -> Unit = {}) {
+        if (uris.isEmpty()) {
+            onFinished()
+            return
+        }
         val ctx = getApplication<Application>()
         viewModelScope.launch(Dispatchers.IO) {
-            _uiState.update { it.copy(isProcessing = true, statusBanner = null) }
+            try {
+                _uiState.update { it.copy(isProcessing = true, statusBanner = null) }
             val batchDir = File(workRoot, "import_${System.currentTimeMillis()}").apply { mkdirs() }
 
             data class ImportedFileInfo(
@@ -943,13 +947,16 @@ class LivmoViewModel(application: Application) : AndroidViewModel(application) {
             }
 
             val finalExisting = updatedExisting.filterNot { it.id in consumedExistingIds }
-            _uiState.update { state ->
-                val merged = finalExisting + pending + failedItems
-                state.copy(
-                    importItems = merged,
-                    selectedItemId = state.selectedItemId ?: merged.firstOrNull()?.id,
-                    isProcessing = false,
-                )
+                _uiState.update { state ->
+                    val merged = finalExisting + pending + failedItems
+                    state.copy(
+                        importItems = merged,
+                        selectedItemId = state.selectedItemId ?: merged.firstOrNull()?.id,
+                        isProcessing = false,
+                    )
+                }
+            } finally {
+                onFinished()
             }
         }
     }

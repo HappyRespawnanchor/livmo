@@ -64,12 +64,31 @@ targets:
         OTHER_LDFLAGS:
           - "$(inherited)"
           - "-framework"
+          - "Photos"
+          - "-framework"
           - "UIKit"
           - "-framework"
           - "UniformTypeIdentifiers"
+  LivmoAppTests:
+    type: bundle.unit-test
+    platform: iOS
+    deploymentTarget: "15.0"
+    sources:
+      - path: Tests/LivmoAppTests
+    dependencies:
+      - target: Livmo
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.livmo.app.tests
+        TEST_HOST: "$(BUILT_PRODUCTS_DIR)/Livmo.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/Livmo"
+        BUNDLE_LOADER: "$(TEST_HOST)"
 schemes:
   Livmo:
     build:
       targets:
         Livmo: all
         LivmoShareExtension: all
+        LivmoAppTests: [test]
+    test:
+      targets:
+        - LivmoAppTests
