@@ -425,6 +425,14 @@ struct InspectorPaneView: View {
     let item: MediaTaskItem?
     var onRetry: (() -> Void)? = nil
     @State private var showLegacyShare = false
+    @State private var galleryDetails: GalleryAssetDetails?
+
+    private static let creationFormatter: DateFormatter = {
+        let df = DateFormatter()
+        df.dateStyle = .medium
+        df.timeStyle = .short
+        return df
+    }()
 
     private func supportsDynamicPreview(_ item: MediaTaskItem) -> Bool {
         item.isMotionPhoto || item.isLivePhoto || item.pairedVideoURL != nil ||
@@ -433,6 +441,10 @@ struct InspectorPaneView: View {
 
     var body: some View {
         if let item {
+            let resolvedFileSize = item.fileSize > 0 ? item.fileSize : (galleryDetails?.fileSize ?? 0)
+            let resolvedVideoSize = item.videoLength ?? galleryDetails?.pairedVideoSize
+            let resolvedPairedName = item.pairedVideoURL?.lastPathComponent ?? galleryDetails?.pairedVideoName
+
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
                     Text(item.displayName)
@@ -445,22 +457,33 @@ struct InspectorPaneView: View {
                     }
 
                     if supportsDynamicPreview(item) {
-                        DynamicPreviewPlayerCard(item: item)
+                        DynamicPreviewPlayerCard(item: item, prefetchedHasHdr: galleryDetails?.hasHdrGainMap)
                     }
 
                     Divider()
 
-                    if item.fileSize > 0 {
-                        MetaRowView(label: L10n.s("文件大小", "File Size"), value: formatByteCount(item.fileSize))
+                    if resolvedFileSize > 0 {
+                        MetaRowView(label: L10n.s("照片大小", "Photo Size"), value: formatByteCount(resolvedFileSize))
                     }
-                    if let videoLen = item.videoLength, videoLen > 0 {
-                        MetaRowView(label: L10n.s("内嵌视频大小", "Embedded Video"), value: formatByteCount(videoLen))
+                    if let d = galleryDetails, d.pixelWidth > 0, d.pixelHeight > 0 {
+                        MetaRowView(label: L10n.s("分辨率", "Resolution"), value: "\(d.pixelWidth) × \(d.pixelHeight)")
+                    }
+                    if let videoLen = resolvedVideoSize, videoLen > 0 {
+                        MetaRowView(
+                            label: item.isMotionPhoto
+                                ? L10n.s("内嵌视频大小", "Embedded Video")
+                                : L10n.s("配对视频大小", "Paired Video Size"),
+                            value: formatByteCount(videoLen)
+                        )
                     }
                     if let pts = item.presentationTimestampUs {
                         MetaRowView(label: L10n.s("封面时间点", "Cover Frame"), value: "\(pts / 1000) ms")
                     }
-                    if let paired = item.pairedVideoURL {
-                        MetaRowView(label: L10n.s("配对视频", "Paired Video"), value: paired.lastPathComponent)
+                    if let pairedName = resolvedPairedName {
+                        MetaRowView(label: L10n.s("配对视频", "Paired Video"), value: pairedName)
+                    }
+                    if let created = galleryDetails?.creationDate {
+                        MetaRowView(label: L10n.s("拍摄时间", "Captured"), value: Self.creationFormatter.string(from: created))
                     }
                     if let msg = item.message {
                         MetaRowView(
@@ -512,6 +535,12 @@ struct InspectorPaneView: View {
                     }
                 }
                 .padding(20)
+            }
+            .task(id: item.id) {
+                galleryDetails = nil
+                if let localId = item.assetIdentifier {
+                    galleryDetails = await PhotosGalleryService.loadAssetDetails(localIdentifier: localId)
+                }
             }
         } else {
             VStack(spacing: 10) {
@@ -614,6 +643,7 @@ private struct LoopingVideoSurface: UIViewRepresentable {
 
 struct DynamicPreviewPlayerCard: View {
     let item: MediaTaskItem
+    var prefetchedHasHdr: Bool? = nil
 
     @State private var player: AVPlayer?
     @State private var endObserver: NSObjectProtocol?
@@ -623,8 +653,12 @@ struct DynamicPreviewPlayerCard: View {
     @State private var coverImage: UIImage?
     @State private var hasHdrGainMap = false
 
+    private var effectiveHasHdr: Bool {
+        hasHdrGainMap || (prefetchedHasHdr ?? false)
+    }
+
     private var hdrBadgeText: String? {
-        guard hasHdrGainMap else { return nil }
+        guard effectiveHasHdr else { return nil }
         if #available(iOS 18.0, *) {
             return L10n.s("HDR 光影可保留", "HDR GainMap preserved")
         } else {
@@ -642,7 +676,7 @@ struct DynamicPreviewPlayerCard: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            ZStack(alignment: .topLeading) {
+            Group {
                 if let player {
                     LoopingVideoSurface(player: player)
                         .frame(height: 240)
@@ -687,31 +721,31 @@ struct DynamicPreviewPlayerCard: View {
                         loadAndPlay()
                     }
                 }
-
-                if let badge = hdrBadgeText {
-                    Label(badge, systemImage: "sun.max.fill")
-                        .font(.caption2.weight(.semibold))
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 4)
-                        .background(hdrBadgeColor.opacity(0.88), in: Capsule())
-                        .padding(10)
-                }
             }
 
-            if let player {
-                HStack {
-                    Spacer()
-                    Button {
-                        player.seek(to: .zero)
-                        player.play()
-                    } label: {
-                        Label(L10n.previewReplay, systemImage: "arrow.counterclockwise")
-                            .font(.caption.weight(.medium))
-                            .padding(.vertical, 6)
-                            .padding(.horizontal, 12)
+            if hdrBadgeText != nil || player != nil {
+                HStack(spacing: 8) {
+                    if let badge = hdrBadgeText {
+                        Label(badge, systemImage: "sun.max.fill")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 9)
+                            .padding(.vertical, 4)
+                            .background(hdrBadgeColor.opacity(0.9), in: Capsule())
                     }
-                    .livmoGlassButtonStyle()
+                    Spacer()
+                    if let player {
+                        Button {
+                            player.seek(to: .zero)
+                            player.play()
+                        } label: {
+                            Label(L10n.previewReplay, systemImage: "arrow.counterclockwise")
+                                .font(.caption.weight(.medium))
+                                .padding(.vertical, 5)
+                                .padding(.horizontal, 10)
+                        }
+                        .livmoGlassButtonStyle()
+                    }
                 }
             }
 
@@ -740,6 +774,10 @@ struct DynamicPreviewPlayerCard: View {
                 coverImage = cached
             } else {
                 coverImage = await PhotoThumbnailLoader.load(localIdentifier: localId)
+            }
+            if prefetchedHasHdr == nil,
+               let details = await PhotosGalleryService.loadAssetDetails(localIdentifier: localId) {
+                hasHdrGainMap = details.hasHdrGainMap
             }
             return
         }
@@ -987,18 +1025,30 @@ extension View {
             } else {
                 self.buttonStyle(.glass)
             }
-        } else if prominent {
-            self.buttonStyle(.borderedProminent)
         } else {
-            self.buttonStyle(.bordered)
+            self.buttonStyle(LivmoFallbackButtonStyle(prominent: prominent))
         }
         #else
-        if prominent {
-            self.buttonStyle(.borderedProminent)
-        } else {
-            self.buttonStyle(.bordered)
-        }
+        self.buttonStyle(LivmoFallbackButtonStyle(prominent: prominent))
         #endif
+    }
+}
+
+private struct LivmoFallbackButtonStyle: ButtonStyle {
+    let prominent: Bool
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .padding(.horizontal, 12)
+            .padding(.vertical, 6)
+            .background(
+                prominent ? Color.livmoAccent : Color(.tertiarySystemFill),
+                in: Capsule()
+            )
+            .contentShape(Capsule())
+            .opacity(configuration.isPressed ? 0.78 : 1.0)
+            .scaleEffect(configuration.isPressed ? 0.98 : 1.0)
+            .animation(.easeOut(duration: 0.14), value: configuration.isPressed)
     }
 }
 

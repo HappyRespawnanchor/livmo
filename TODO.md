@@ -50,7 +50,7 @@
 - [x] **iOS 导入时在主线程同步读文件和解析**（`ios/Sources/LivmoApp/ViewModel/LivmoStore.swift` 约 515/542/572/664 行）
   - `LivmoStore` 是 `@MainActor`，`importFileURLs` 等处的 `copyItem` + `inspectFile`（Rust 侧会把整个文件读进内存）都跑在主线程，多选大体积实况时界面卡顿，严重时可能被系统看门狗杀掉。
   - 修复：把复制与 `inspectFile` 放进 `Task.detached`，只把结果切回主线程更新 UI。
-- [ ] **Android 兼容模式全分辨率解码 HEIC 内存压力大**（`android/.../media/AndroidMediaTranscoder.kt` `heicToJpeg`）
+- [x] **Android 兼容模式全分辨率解码 HEIC 内存压力大**（`android/.../media/AndroidMediaTranscoder.kt` `heicToJpeg`）
   - 4800 万像素 HEIC 软件解码为 ARGB_8888 约 190 MB，再加 JPEG 输出缓冲与 Rust 侧视频字节，在 Android 10 低端机上容易 OOM（目前 `OutOfMemoryError` 会被捕获为失败项，不会闪退）。
   - 修复：批量时串行执行 HEIC 转码、编码后立即释放；必要时考虑 `ALLOCATOR_HARDWARE` 不可用时的降级提示。
 - [ ] **待实机验证：从 iOS 系统相册「分享」实况照片时可能只拿到静态图**（`ios/ShareExtension/ShareViewController.swift`）
@@ -60,12 +60,12 @@
 
 ## P2 — CLI、自动化测试与 CI/CD
 
-- [ ] **`livmo-cli` 无 `ffmpeg` 时的转码回退**（`crates/livmo-cli/src/transcode.rs`）
+- [x] **`livmo-cli` 无 `ffmpeg` 时的转码回退**（`crates/livmo-cli/src/transcode.rs`）
   - 当前 `--compat` 已通过 `FfmpegTranscoder` 调用系统 `ffmpeg` 完成 HEIC → JPEG 与 LPCM → AAC；后续可补充在未安装 `ffmpeg` 时自动回退 macOS `sips` / `heif-convert`，以及支持 HEIC → JPEG 保留 GainMap。
   - **待验证**：较老的 ffmpeg（7.1 之前，如 Ubuntu 24.04 自带的 6.1）不支持 HEIF 网格拼接，iPhone HEIC 可能只解出单个 512×512 分块或缩略图。应检测 ffmpeg 版本 / 校验输出尺寸，不满足时明确报错。
-- [ ] **`mvhd.next_track_ID = 0xFFFFFFFF` 时整数溢出**（`crates/livmo-core/src/mov.rs:132-133`）
+- [x] **`mvhd.next_track_ID = 0xFFFFFFFF` 时整数溢出**（`crates/livmo-core/src/mov.rs:132-133`）
   - 变异模糊测试发现：`new_track_id + 1` 在 debug 构建下 panic，release 下回绕成 0，写出非法的 `next_track_ID`。按规范 `0xFFFFFFFF` 表示「需自行查找未用 ID」，应改为取现有 `tkhd.track_ID` 最大值 + 1，并用 `checked_add`。
-- [ ] **补充移动端自动化单元测试**
+- [x] **补充移动端自动化单元测试**
   - 为 `ios/` 增加 Swift 单元测试（队列配对、错误提示、格式匹配），并在 `.github/workflows/ios.yml` 中接入测试。
   - 为 `android/` 增加 `GalleryIndexCache`、`LivmoViewModel` 队列配对与状态机 JUnit 单元测试，并在 Android CI 中运行 `testReleaseUnitTest`。
 - [ ] **持续跟进 CI OpenBSD 构建稳定性**（`.github/workflows/cli.yml`）

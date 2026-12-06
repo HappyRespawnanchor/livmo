@@ -38,5 +38,9 @@ let package = Package(
                 .unsafeFlags(["-Xlinker", "-weak_framework", "-Xlinker", "AppIntents"]),
             ]
         ),
+        .testTarget(
+            name: "LivmoAppTests",
+            dependencies: ["LivmoApp"]
+        ),
     ]
 )

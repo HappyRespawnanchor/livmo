@@ -27,6 +27,7 @@ import java.util.concurrent.atomic.AtomicInteger
 class AndroidMediaTranscoder(private val cacheDir: File) : FfiTranscoder {
 
     private val gainMapLossCount = AtomicInteger(0)
+    private val heicLock = Any()
 
     fun resetGainMapLossCount() {
         gainMapLossCount.set(0)
@@ -35,39 +36,43 @@ class AndroidMediaTranscoder(private val cacheDir: File) : FfiTranscoder {
     fun consumeGainMapLossCount(): Int = gainMapLossCount.getAndSet(0)
 
     override fun heicToJpeg(heicPath: String): ByteArray {
-        var bitmap: Bitmap? = null
-        return try {
-            val file = File(heicPath)
-            val source = ImageDecoder.createSource(file)
-            bitmap = ImageDecoder.decodeBitmap(source) { decoder, _, _ ->
-                decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
-            }
-            val out = ByteArrayOutputStream()
-            var compressed = bitmap.compress(Bitmap.CompressFormat.JPEG, 95, out)
-            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-                if (compressed && hasHeicGainMapMarker(file)) {
-                    gainMapLossCount.incrementAndGet()
+        // Serialize full-resolution HEIC software decodes so 2-way batch concurrency never holds
+        // multiple ~190 MB (48 MP ARGB_8888) bitmaps in memory simultaneously.
+        synchronized(heicLock) {
+            var bitmap: Bitmap? = null
+            return try {
+                val file = File(heicPath)
+                val source = ImageDecoder.createSource(file)
+                bitmap = ImageDecoder.decodeBitmap(source) { decoder, _, _ ->
+                    decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
                 }
-            } else if (!compressed && bitmap.hasGainmap()) {
-                out.reset()
-                bitmap.gainmap = null
-                compressed = bitmap.compress(Bitmap.CompressFormat.JPEG, 95, out)
-                if (compressed) {
-                    gainMapLossCount.incrementAndGet()
+                val out = ByteArrayOutputStream()
+                var compressed = bitmap.compress(Bitmap.CompressFormat.JPEG, 95, out)
+                if (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                    if (compressed && hasHeicGainMapMarker(file)) {
+                        gainMapLossCount.incrementAndGet()
+                    }
+                } else if (!compressed && bitmap.hasGainmap()) {
+                    out.reset()
+                    bitmap.gainmap = null
+                    compressed = bitmap.compress(Bitmap.CompressFormat.JPEG, 95, out)
+                    if (compressed) {
+                        gainMapLossCount.incrementAndGet()
+                    }
                 }
+                if (!compressed) {
+                    throw FfiException.Message("Failed to compress decoded HEIC bitmap to JPEG")
+                }
+                out.toByteArray()
+            } catch (e: FfiException) {
+                throw e
+            } catch (_: OutOfMemoryError) {
+                throw FfiException.Message("HEIC image resolution is too large for available memory")
+            } catch (t: Throwable) {
+                throw FfiException.Message("Android HEIC->JPEG failed: ${t.message}")
+            } finally {
+                bitmap?.recycle()
             }
-            if (!compressed) {
-                throw FfiException.Message("Failed to compress decoded HEIC bitmap to JPEG")
-            }
-            out.toByteArray()
-        } catch (e: FfiException) {
-            throw e
-        } catch (_: OutOfMemoryError) {
-            throw FfiException.Message("HEIC image resolution is too large for available memory")
-        } catch (t: Throwable) {
-            throw FfiException.Message("Android HEIC->JPEG failed: ${t.message}")
-        } finally {
-            bitmap?.recycle()
         }
     }
 

@@ -61,6 +61,9 @@ jobs:
             echo "LIVMO_KEYSTORE_PATH=/tmp/livmo-release.jks" >> "$GITHUB_ENV"
           fi
 
+      - name: Run Android Unit Tests
+        run: gradle -p android testReleaseUnitTest --no-daemon
+
       - name: Build Release APK
         env:
           LIVMO_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}

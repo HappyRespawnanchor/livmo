@@ -71,29 +71,30 @@ struct GalleryTabView: View {
                         .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12))
                     }
 
-                    galleryGridContainer
-                        .overlay(alignment: .bottom) {
-                            if showFloatingDock {
-                                LivmoConversionDock(
-                                    convertibleCount: dockTargetItems.count,
-                                    targetItems: dockTargetItems,
-                                    shareableURLs: store.recentGalleryOutputs,
-                                    showIdleHint: store.isGallerySelectionMode && selectedItems.isEmpty,
-                                    onConvert: {
-                                        if store.isGallerySelectionMode {
-                                            store.convertSelectedGalleryItems()
-                                        } else if let focused = focusedConvertibleItem {
-                                            store.retryItem(focused.id, isGallery: true)
-                                        }
-                                    },
-                                    onCancel: { store.cancelConversion() }
-                                )
-                                .padding(.horizontal, 2)
-                                .padding(.bottom, 6)
-                                .transition(.move(edge: .bottom).combined(with: .opacity))
-                            }
+                    ZStack(alignment: .bottom) {
+                        galleryGridContainer
+
+                        if showFloatingDock {
+                            LivmoConversionDock(
+                                convertibleCount: dockTargetItems.count,
+                                targetItems: dockTargetItems,
+                                shareableURLs: store.recentGalleryOutputs,
+                                showIdleHint: store.isGallerySelectionMode && selectedItems.isEmpty,
+                                onConvert: {
+                                    if store.isGallerySelectionMode {
+                                        store.convertSelectedGalleryItems()
+                                    } else if let focused = focusedConvertibleItem {
+                                        store.retryItem(focused.id, isGallery: true)
+                                    }
+                                },
+                                onCancel: { store.cancelConversion() }
+                            )
+                            .padding(.horizontal, 2)
+                            .padding(.bottom, 6)
+                            .transition(.move(edge: .bottom).combined(with: .opacity))
                         }
-                        .animation(.spring(response: 0.28, dampingFraction: 0.86), value: showFloatingDock)
+                    }
+                    .animation(.spring(response: 0.28, dampingFraction: 0.86), value: showFloatingDock)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
 

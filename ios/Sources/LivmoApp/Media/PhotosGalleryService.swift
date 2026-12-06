@@ -1,10 +1,21 @@
 import Foundation
+import ImageIO
 #if canImport(LivmoFFI)
 import LivmoFFI
 #endif
 import Photos
 import UIKit
 import UniformTypeIdentifiers
+
+struct GalleryAssetDetails: Sendable {
+    let fileSize: UInt64
+    let pairedVideoSize: UInt64?
+    let pairedVideoName: String?
+    let pixelWidth: Int
+    let pixelHeight: Int
+    let creationDate: Date?
+    let hasHdrGainMap: Bool
+}
 
 struct ScannedGalleryAsset: Identifiable, Hashable {
     let id: String
@@ -729,6 +740,60 @@ enum PhotosGalleryService {
                 } else {
                     continuation.resume(returning: ())
                 }
+            }
+        }
+    }
+
+    static func loadAssetDetails(localIdentifier: String) async -> GalleryAssetDetails? {
+        let fetchResult = PHAsset.fetchAssets(withLocalIdentifiers: [localIdentifier], options: nil)
+        guard let asset = fetchResult.firstObject else { return nil }
+        let resources = PHAssetResource.assetResources(for: asset)
+        let photoRes = preferredPhotoResource(from: resources)
+        let videoRes = resources.first(where: { $0.type == .fullSizePairedVideo })
+            ?? resources.first(where: { $0.type == .pairedVideo })
+        let photoSize = (photoRes?.value(forKey: "fileSize") as? NSNumber)?.uint64Value ?? 0
+        let videoSize = (videoRes?.value(forKey: "fileSize") as? NSNumber)?.uint64Value
+        let videoName = videoRes?.originalFilename
+        let hasHdr = await checkAssetHasHdrGainMap(asset)
+        return GalleryAssetDetails(
+            fileSize: photoSize,
+            pairedVideoSize: videoSize,
+            pairedVideoName: videoName,
+            pixelWidth: asset.pixelWidth,
+            pixelHeight: asset.pixelHeight,
+            creationDate: asset.creationDate,
+            hasHdrGainMap: hasHdr
+        )
+    }
+
+    private static func checkAssetHasHdrGainMap(_ asset: PHAsset) async -> Bool {
+        let opts = PHImageRequestOptions()
+        opts.version = .current
+        opts.deliveryMode = .highQualityFormat
+        opts.isNetworkAccessAllowed = false
+        opts.isSynchronous = false
+        return await withCheckedContinuation { continuation in
+            let lock = NSLock()
+            var resumed = false
+            PHImageManager.default().requestImageDataAndOrientation(for: asset, options: opts) { data, _, _, _ in
+                lock.lock()
+                if resumed {
+                    lock.unlock()
+                    return
+                }
+                resumed = true
+                lock.unlock()
+                guard let data,
+                      let source = CGImageSourceCreateWithData(data as CFData, nil) else {
+                    continuation.resume(returning: false)
+                    return
+                }
+                let hasHdr = CGImageSourceCopyAuxiliaryDataInfoAtIndex(
+                    source,
+                    0,
+                    kCGImageAuxiliaryDataTypeHDRGainMap
+                ) != nil
+                continuation.resume(returning: hasHdr)
             }
         }
     }

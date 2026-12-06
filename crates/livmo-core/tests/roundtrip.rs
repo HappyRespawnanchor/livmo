@@ -1322,3 +1322,21 @@ fn normalize_exif_orientation_to_1_resets_rotated_exif_in_place() {
         &[0x01, 0x12, 0x00, 0x03, 0x00, 0x00, 0x00, 0x01, 0x00, 0x01, 0x00, 0x00]
     );
 }
+
+#[test]
+fn mvhd_next_track_id_max_does_not_overflow_and_picks_unused_id() {
+    let mut mp4 = build_minimal_mp4();
+    // Patch mvhd.next_track_ID to u32::MAX (0xFFFFFFFF)
+    let mvhd_pos = mp4.windows(4).position(|w| w == b"mvhd").expect("mvhd box");
+    // mvhd payload starts right after 4B "mvhd"; v0 next_track_ID is at payload[96..100]
+    let next_id_off = mvhd_pos + 4 + 96;
+    mp4[next_id_off..next_id_off + 4].copy_from_slice(&u32::MAX.to_be_bytes());
+
+    let mov = mp4_to_live_mov(&mp4, "11111111-2222-3333-4444-555555555555", 500_000).unwrap();
+    let meta = inspect_mov(&mov).unwrap();
+    assert!(meta.has_still_image_time);
+
+    let mvhd_out_pos = mov.windows(4).position(|w| w == b"mvhd").expect("output mvhd");
+    let out_next_id = u32::from_be_bytes(mov[mvhd_out_pos + 4 + 96..mvhd_out_pos + 4 + 100].try_into().unwrap());
+    assert_eq!(out_next_id, 3); // existing track_id=1 -> still-image-time=2 -> next_track_ID=3
+}

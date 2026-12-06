@@ -101,6 +101,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationRail
@@ -493,7 +494,11 @@ fun LivmoApp(vm: LivmoViewModel = viewModel()) {
         }
 
         if (!showSideInspector && showMobileInspector && state.selectedItem != null) {
-            ModalBottomSheet(onDismissRequest = { showMobileInspector = false }) {
+            val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+            ModalBottomSheet(
+                onDismissRequest = { showMobileInspector = false },
+                sheetState = sheetState,
+            ) {
                 InspectorDetailPane(
                     item = state.selectedItem,
                     targetFormat = state.targetFormat,
@@ -3145,40 +3150,44 @@ private fun DynamicPreviewCard(item: MediaTaskItem) {
                     )
                 }
             }
-
-            if (hasHdrGainMap) {
-                Surface(
-                    shape = CircleShape,
-                    color = if (hdrSupported) {
-                        MaterialTheme.colorScheme.primary.copy(alpha = 0.88f)
-                    } else {
-                        MaterialTheme.colorScheme.error.copy(alpha = 0.88f)
-                    },
-                    modifier = Modifier.align(Alignment.TopStart).padding(10.dp)
-                ) {
-                    Text(
-                        text = when {
-                            isZh && hdrSupported -> "HDR 光影可保留"
-                            isZh -> "HDR 将退回普通亮度"
-                            hdrSupported -> "HDR GainMap preserved"
-                            else -> "HDR → SDR (< Android 14)"
-                        },
-                        style = MaterialTheme.typography.labelSmall,
-                        color = Color.White,
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                    )
-                }
-            }
         }
 
-        if (wantsPlay && previewUri != null) {
-            OutlinedButton(
-                onClick = { replayTrigger++ },
-                modifier = Modifier.align(Alignment.End)
+        if (hasHdrGainMap || (wantsPlay && previewUri != null)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
-                Spacer(Modifier.width(4.dp))
-                Text(stringResource(R.string.preview_replay))
+                if (hasHdrGainMap) {
+                    Surface(
+                        shape = CircleShape,
+                        color = if (hdrSupported) {
+                            MaterialTheme.colorScheme.primary.copy(alpha = 0.9f)
+                        } else {
+                            MaterialTheme.colorScheme.error.copy(alpha = 0.9f)
+                        },
+                    ) {
+                        Text(
+                            text = when {
+                                isZh && hdrSupported -> "HDR 光影可保留"
+                                isZh -> "HDR 将退回普通亮度"
+                                hdrSupported -> "HDR GainMap preserved"
+                                else -> "HDR → SDR (< Android 14)"
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = Color.White,
+                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
+                        )
+                    }
+                }
+                Spacer(Modifier.weight(1f))
+                if (wantsPlay && previewUri != null) {
+                    OutlinedButton(onClick = { replayTrigger++ }) {
+                        Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text(stringResource(R.string.preview_replay))
+                    }
+                }
             }
         }
     }

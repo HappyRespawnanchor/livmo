@@ -150,8 +150,23 @@ pub fn mp4_to_live_mov_writer<W: std::io::Write>(
         .find(|b| &b.box_type == b"mvhd")
         .ok_or_else(|| LivmoError::InvalidIsobmff("missing mvhd box".into()))?;
     let mvhd_info = parse_mvhd(mvhd_box.payload(&shifted_moov))?;
-    let new_track_id = mvhd_info.next_track_id.max(1);
-    let updated_mvhd = bump_mvhd_next_track_id(mvhd_box.payload(&shifted_moov), new_track_id + 1)?;
+    let max_existing_id = moov_children
+        .iter()
+        .filter(|b| &b.box_type == b"trak")
+        .filter_map(|b| parse_tkhd_track_id(b.payload(&shifted_moov)))
+        .max()
+        .unwrap_or(0);
+    let min_unused_id = max_existing_id
+        .checked_add(1)
+        .ok_or_else(|| LivmoError::InvalidIsobmff("track ID space exhausted".into()))?;
+    // Per ISO/IEC 14496-12, next_track_ID == 0xFFFFFFFF means "search existing tracks for an unused ID".
+    let new_track_id = if mvhd_info.next_track_id == u32::MAX || mvhd_info.next_track_id == 0 {
+        min_unused_id
+    } else {
+        mvhd_info.next_track_id.max(min_unused_id)
+    };
+    let bumped_next_id = new_track_id.saturating_add(1);
+    let updated_mvhd = bump_mvhd_next_track_id(mvhd_box.payload(&shifted_moov), bumped_next_id)?;
 
     let mut new_moov_children = Vec::with_capacity(shifted_moov.len() + 1024);
     for child in &moov_children {
@@ -813,6 +828,20 @@ fn normalize_stbl(
         out.extend_from_slice(child.raw(stbl_payload));
     }
     Ok(out)
+}
+
+fn parse_tkhd_track_id(trak_payload: &[u8]) -> Option<u32> {
+    let boxes = iter_boxes(trak_payload).ok()?;
+    let tkhd = boxes.iter().find(|b| &b.box_type == b"tkhd")?;
+    let p = tkhd.payload(trak_payload);
+    let version = *p.first()?;
+    if version == 0 && p.len() >= 16 {
+        Some(u32::from_be_bytes(p[12..16].try_into().ok()?))
+    } else if version == 1 && p.len() >= 24 {
+        Some(u32::from_be_bytes(p[20..24].try_into().ok()?))
+    } else {
+        None
+    }
 }
 
 fn locate_first_sample_slice<'a>(
