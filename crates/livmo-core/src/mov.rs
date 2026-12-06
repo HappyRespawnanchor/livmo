@@ -84,12 +84,39 @@ pub fn inspect_mov(data: &[u8]) -> Result<MovMetadata, LivmoError> {
     })
 }
 
+fn write_mdat_header<W: std::io::Write>(writer: &mut W, payload_len: u64) -> std::io::Result<u64> {
+    let total_small = payload_len + 8;
+    if total_small > u32::MAX as u64 {
+        writer.write_all(&1u32.to_be_bytes())?;
+        writer.write_all(b"mdat")?;
+        writer.write_all(&(payload_len + 16).to_be_bytes())?;
+        Ok(16)
+    } else {
+        writer.write_all(&(total_small as u32).to_be_bytes())?;
+        writer.write_all(b"mdat")?;
+        Ok(8)
+    }
+}
+
 /// Losslessly remux an MP4 byte slice into an Apple Live Photo QuickTime `.mov`.
 pub fn mp4_to_live_mov(
     mp4_data: &[u8],
     asset_id: &str,
     still_image_time_us: i64,
 ) -> Result<Vec<u8>, LivmoError> {
+    let mut out = Vec::with_capacity(mp4_data.len() + 2048);
+    mp4_to_live_mov_writer(mp4_data, asset_id, still_image_time_us, &mut out)?;
+    Ok(out)
+}
+
+/// Stream a losslessly remuxed Apple Live Photo QuickTime `.mov` directly into `writer`
+/// without allocating intermediate copies of the `mdat` video payload.
+pub fn mp4_to_live_mov_writer<W: std::io::Write>(
+    mp4_data: &[u8],
+    asset_id: &str,
+    still_image_time_us: i64,
+    writer: &mut W,
+) -> Result<u64, LivmoError> {
     let top_boxes = iter_top_level_boxes_allowing_trailer(mp4_data)?;
     let moov_box = top_boxes
         .iter()
@@ -102,17 +129,11 @@ pub fn mp4_to_live_mov(
 
     let ftyp_box = build_quicktime_ftyp();
     let old_mdat_payload = mdat_box.payload(mp4_data);
-
-    let mut new_mdat_payload =
-        Vec::with_capacity(old_mdat_payload.len() + STILL_IMAGE_SAMPLE_BYTES.len());
-    new_mdat_payload.extend_from_slice(old_mdat_payload);
-    new_mdat_payload.extend_from_slice(&STILL_IMAGE_SAMPLE_BYTES);
-    let new_mdat_box = make_box(*b"mdat", &new_mdat_payload);
-
-    let new_mdat_header_size = if new_mdat_payload.len() + 8 > u32::MAX as usize {
-        16
+    let new_mdat_payload_len = (old_mdat_payload.len() + STILL_IMAGE_SAMPLE_BYTES.len()) as u64;
+    let new_mdat_header_size = if new_mdat_payload_len + 8 > u32::MAX as u64 {
+        16usize
     } else {
-        8
+        8usize
     };
     let old_mdat_payload_start = mdat_box.start + mdat_box.header_size;
     let new_mdat_payload_start = ftyp_box.len() + new_mdat_header_size;
@@ -143,7 +164,7 @@ pub fn mp4_to_live_mov(
                 if is_playable_av_trak(trak_payload) {
                     let normalized = normalize_trak_for_container(
                         trak_payload,
-                        &new_mdat_payload,
+                        old_mdat_payload,
                         new_mdat_payload_start as u64,
                         true,
                     )?;
@@ -169,28 +190,42 @@ pub fn mp4_to_live_mov(
 
     let new_moov_box = make_box(*b"moov", &new_moov_children);
 
-    let mut out = Vec::with_capacity(ftyp_box.len() + new_mdat_box.len() + new_moov_box.len());
-    out.extend_from_slice(&ftyp_box);
-    out.extend_from_slice(&new_mdat_box);
-    out.extend_from_slice(&new_moov_box);
-    Ok(out)
+    writer.write_all(&ftyp_box)?;
+    let mdat_hdr_len = write_mdat_header(writer, new_mdat_payload_len)?;
+    writer.write_all(old_mdat_payload)?;
+    writer.write_all(&STILL_IMAGE_SAMPLE_BYTES)?;
+    writer.write_all(&new_moov_box)?;
+    Ok(ftyp_box.len() as u64 + mdat_hdr_len + new_mdat_payload_len + new_moov_box.len() as u64)
 }
 
 /// Losslessly remux a QuickTime `.mov` (or vendor `.mp4`) into a clean MP4 suitable for Google Motion Photo.
 pub fn mov_to_motion_mp4(mov_data: &[u8]) -> Result<Vec<u8>, LivmoError> {
-    remux_to_clean_mp4_inner(mov_data, None)
+    let mut out = Vec::with_capacity(mov_data.len() + 256);
+    remux_to_clean_mp4_writer(mov_data, None, &mut out)?;
+    Ok(out)
+}
+
+/// Stream a losslessly remuxed clean MP4 directly into `writer` without copying `mdat`.
+pub fn mov_to_motion_mp4_writer<W: std::io::Write>(
+    mov_data: &[u8],
+    writer: &mut W,
+) -> Result<u64, LivmoError> {
+    remux_to_clean_mp4_writer(mov_data, None, writer)
 }
 
 /// Losslessly remux a QuickTime `.mov` or `.mp4` into a clean MP4 with OpenHarmony `com.openharmony.covertime` metadata.
 pub fn mov_to_huawei_mp4(mov_data: &[u8], pts_us: i64) -> Result<Vec<u8>, LivmoError> {
     let meta = crate::huawei::build_openharmony_covertime_meta(pts_us);
-    remux_to_clean_mp4_inner(mov_data, Some(&meta))
+    let mut out = Vec::with_capacity(mov_data.len() + meta.len() + 256);
+    remux_to_clean_mp4_writer(mov_data, Some(&meta), &mut out)?;
+    Ok(out)
 }
 
-fn remux_to_clean_mp4_inner(
+fn remux_to_clean_mp4_writer<W: std::io::Write>(
     mov_data: &[u8],
     extra_moov_box: Option<&[u8]>,
-) -> Result<Vec<u8>, LivmoError> {
+    writer: &mut W,
+) -> Result<u64, LivmoError> {
     let top_boxes = iter_top_level_boxes_allowing_trailer(mov_data)?;
     let moov_box = top_boxes
         .iter()
@@ -203,12 +238,11 @@ fn remux_to_clean_mp4_inner(
 
     let ftyp_box = build_mp4_ftyp();
     let mdat_payload = mdat_box.payload(mov_data);
-    let new_mdat_box = make_box(*b"mdat", mdat_payload);
-
-    let new_mdat_header_size = if mdat_payload.len() + 8 > u32::MAX as usize {
-        16
+    let mdat_payload_len = mdat_payload.len() as u64;
+    let new_mdat_header_size = if mdat_payload_len + 8 > u32::MAX as u64 {
+        16usize
     } else {
-        8
+        8usize
     };
     let old_mdat_payload_start = mdat_box.start + mdat_box.header_size;
     let new_mdat_payload_start = ftyp_box.len() + new_mdat_header_size;
@@ -244,11 +278,11 @@ fn remux_to_clean_mp4_inner(
 
     let new_moov_box = make_box(*b"moov", &filtered_moov_payload);
 
-    let mut out = Vec::with_capacity(ftyp_box.len() + new_mdat_box.len() + new_moov_box.len());
-    out.extend_from_slice(&ftyp_box);
-    out.extend_from_slice(&new_mdat_box);
-    out.extend_from_slice(&new_moov_box);
-    Ok(out)
+    writer.write_all(&ftyp_box)?;
+    let mdat_hdr_len = write_mdat_header(writer, mdat_payload_len)?;
+    writer.write_all(mdat_payload)?;
+    writer.write_all(&new_moov_box)?;
+    Ok(ftyp_box.len() as u64 + mdat_hdr_len + mdat_payload_len + new_moov_box.len() as u64)
 }
 
 #[derive(Debug, Clone, Copy)]

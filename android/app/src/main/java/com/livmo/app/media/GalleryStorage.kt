@@ -1,19 +1,41 @@
 package com.livmo.app.media
 
+import android.Manifest
 import android.content.ContentValues
 import android.content.Context
+import android.content.pm.PackageManager
+import android.media.ExifInterface
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
 import android.provider.OpenableColumns
+import androidx.core.content.ContextCompat
 import java.io.File
+import java.io.InputStream
+import java.text.SimpleDateFormat
+import java.util.Locale
+import java.util.TimeZone
 
 /**
  * Handles zero-permission file import (from System Photo Picker / SAF) into app cache
  * and Scoped Storage MediaStore export (Android 10+ requires zero storage permissions).
  */
 object GalleryStorage {
+
+    fun openOriginalInputStream(context: Context, uri: Uri): InputStream? {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q &&
+            uri.authority == MediaStore.AUTHORITY &&
+            ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_MEDIA_LOCATION) ==
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            runCatching {
+                val originalUri = MediaStore.setRequireOriginal(uri)
+                context.contentResolver.openInputStream(originalUri)?.let { return it }
+            }
+        }
+        return context.contentResolver.openInputStream(uri)
+    }
 
     fun importUriToCache(context: Context, uri: Uri, batchDir: File): File {
         if (!batchDir.exists()) batchDir.mkdirs()
@@ -29,7 +51,7 @@ object GalleryStorage {
                 if (ext.isNotEmpty()) "${base}_$suffix.$ext" else "${base}_$suffix"
             )
         }
-        context.contentResolver.openInputStream(uri)?.use { input ->
+        openOriginalInputStream(context, uri)?.use { input ->
             target.outputStream().use { output ->
                 input.copyTo(output)
             }
@@ -37,7 +59,52 @@ object GalleryStorage {
         return target
     }
 
-    fun saveImageToGallery(context: Context, file: File): Uri {
+    fun resolveDateTakenMs(context: Context, uri: Uri?, filePath: String?): Long? {
+        if (uri != null && uri.authority == MediaStore.AUTHORITY) {
+            val cols = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                arrayOf(MediaStore.MediaColumns.DATE_TAKEN, MediaStore.MediaColumns.DATE_ADDED)
+            } else {
+                arrayOf(MediaStore.MediaColumns.DATE_ADDED)
+            }
+            runCatching {
+                context.contentResolver.query(uri, cols, null, null, null)?.use { c ->
+                    if (c.moveToFirst()) {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                            val dtIdx = c.getColumnIndex(MediaStore.MediaColumns.DATE_TAKEN)
+                            if (dtIdx >= 0) {
+                                val dt = c.getLong(dtIdx)
+                                if (dt > 0L) return dt
+                            }
+                        }
+                        val daIdx = c.getColumnIndex(MediaStore.MediaColumns.DATE_ADDED)
+                        if (daIdx >= 0) {
+                            val da = c.getLong(daIdx)
+                            if (da > 0L) return da * 1000L
+                        }
+                    }
+                }
+            }
+        }
+        if (!filePath.isNullOrBlank()) {
+            runCatching {
+                val exif = ExifInterface(filePath)
+                val raw = exif.getAttribute(ExifInterface.TAG_DATETIME_ORIGINAL)
+                    ?: exif.getAttribute(ExifInterface.TAG_DATETIME)
+                if (!raw.isNullOrBlank()) {
+                    val parser = SimpleDateFormat("yyyy:MM:dd HH:mm:ss", Locale.US)
+                    val offset = exif.getAttribute(ExifInterface.TAG_OFFSET_TIME_ORIGINAL)
+                        ?: exif.getAttribute(ExifInterface.TAG_OFFSET_TIME)
+                    if (!offset.isNullOrBlank()) {
+                        parser.timeZone = TimeZone.getTimeZone("GMT$offset")
+                    }
+                    parser.parse(raw)?.time?.let { if (it > 0L) return it }
+                }
+            }
+        }
+        return null
+    }
+
+    fun saveImageToGallery(context: Context, file: File, dateTakenMs: Long? = null): Uri {
         val ext = file.extension.lowercase()
         val mime = when (ext) {
             "heic" -> "image/heic"
@@ -47,6 +114,12 @@ object GalleryStorage {
         val values = ContentValues().apply {
             put(MediaStore.Images.Media.DISPLAY_NAME, file.name)
             put(MediaStore.Images.Media.MIME_TYPE, mime)
+            if (dateTakenMs != null && dateTakenMs > 0L) {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    put(MediaStore.MediaColumns.DATE_TAKEN, dateTakenMs)
+                }
+                put(MediaStore.MediaColumns.DATE_ADDED, dateTakenMs / 1000L)
+            }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 put(
                     MediaStore.Images.Media.RELATIVE_PATH,
@@ -74,10 +147,16 @@ object GalleryStorage {
         }
     }
 
-    fun saveVideoToGallery(context: Context, file: File): Uri {
+    fun saveVideoToGallery(context: Context, file: File, dateTakenMs: Long? = null): Uri {
         val values = ContentValues().apply {
             put(MediaStore.Video.Media.DISPLAY_NAME, file.name)
             put(MediaStore.Video.Media.MIME_TYPE, "video/quicktime")
+            if (dateTakenMs != null && dateTakenMs > 0L) {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    put(MediaStore.MediaColumns.DATE_TAKEN, dateTakenMs)
+                }
+                put(MediaStore.MediaColumns.DATE_ADDED, dateTakenMs / 1000L)
+            }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 put(
                     MediaStore.Video.Media.RELATIVE_PATH,

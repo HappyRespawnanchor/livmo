@@ -1,23 +1,30 @@
 package com.livmo.app.ui
 
+import android.app.Activity
+import android.app.RecoverableSecurityException
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.ImageDecoder
 import android.net.Uri
 import android.os.Build
+import android.provider.MediaStore
 import android.provider.Settings
 import android.util.LruCache
 import android.util.Size
 import android.widget.VideoView
+import com.livmo.app.media.GalleryStorage
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.horizontalScroll
@@ -224,6 +231,47 @@ fun LivmoApp(vm: LivmoViewModel = viewModel()) {
         vm.importUris(uris)
     }
 
+    var pendingDeleteCount by remember { mutableStateOf(0) }
+    val deleteOriginalsLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartIntentSenderForResult()
+    ) { res ->
+        if (res.resultCode == Activity.RESULT_OK && pendingDeleteCount > 0) {
+            vm.onOriginalsDeleted(pendingDeleteCount)
+        }
+        pendingDeleteCount = 0
+    }
+
+    val requestDeleteOriginals: () -> Unit = {
+        val uris = state.lastConvertedOriginalUris
+        if (uris.isNotEmpty()) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                pendingDeleteCount = uris.size
+                val pi = MediaStore.createDeleteRequest(context.contentResolver, uris)
+                deleteOriginalsLauncher.launch(IntentSenderRequest.Builder(pi.intentSender).build())
+            } else {
+                var deleted = 0
+                for (uri in uris) {
+                    try {
+                        if (context.contentResolver.delete(uri, null, null) > 0) {
+                            deleted++
+                        }
+                    } catch (sec: SecurityException) {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && sec is RecoverableSecurityException) {
+                            pendingDeleteCount = 1
+                            deleteOriginalsLauncher.launch(
+                                IntentSenderRequest.Builder(sec.userAction.actionIntent.intentSender).build()
+                            )
+                            break
+                        }
+                    }
+                }
+                if (deleted > 0) {
+                    vm.onOriginalsDeleted(deleted)
+                }
+            }
+        }
+    }
+
     var showMobileInspector by rememberSaveable { mutableStateOf(false) }
 
     val openPhotoPicker = {
@@ -405,6 +453,8 @@ fun LivmoApp(vm: LivmoViewModel = viewModel()) {
                             onConvertSelected = vm::convertSelectedGalleryItems,
                             onCancelConversion = vm::cancelConversion,
                             onRetryItem = { id -> vm.retryItem(id, isGallery = true) },
+                            onRetryFailed = vm::retryFailedItems,
+                            onDeleteOriginals = requestDeleteOriginals,
                             onDismissBanner = vm::dismissStatusBanner,
                             onToggleCompatMode = { vm.setCompatMode(!state.compatMode) },
                             onToggleAutoSave = { vm.setAutoSaveToGallery(!state.autoSaveToGallery) },
@@ -427,6 +477,7 @@ fun LivmoApp(vm: LivmoViewModel = viewModel()) {
                             onRemoveItem = vm::removeImportItem,
                             onRemoveCompleted = vm::removeCompletedImports,
                             onClearQueue = vm::clearAllImports,
+                            onRetryFailed = vm::retryFailedItems,
                             onDismissBanner = vm::dismissStatusBanner,
                             onToggleCompatMode = { vm.setCompatMode(!state.compatMode) },
                             onToggleAutoSave = { vm.setAutoSaveToGallery(!state.autoSaveToGallery) },
@@ -469,6 +520,8 @@ private fun GalleryTabContent(
     onConvertSelected: () -> Unit,
     onCancelConversion: () -> Unit,
     onRetryItem: (String) -> Unit,
+    onRetryFailed: () -> Unit,
+    onDeleteOriginals: () -> Unit = {},
     onDismissBanner: () -> Unit,
     onToggleCompatMode: () -> Unit,
     onToggleAutoSave: () -> Unit,
@@ -686,6 +739,8 @@ private fun GalleryTabContent(
                 StatusBannerStrip(
                     statusBanner = state.statusBanner,
                     isError = state.statusBannerIsError,
+                    showRetryFailed = state.lastFailedIds.isNotEmpty() && !state.isProcessing,
+                    onRetryFailed = onRetryFailed,
                     onDismiss = onDismissBanner
                 )
                 Spacer(Modifier.weight(1f))
@@ -819,6 +874,10 @@ private fun GalleryTabContent(
                 StatusBannerStrip(
                     statusBanner = state.statusBanner,
                     isError = state.statusBannerIsError,
+                    showRetryFailed = state.lastFailedIds.isNotEmpty() && !state.isProcessing,
+                    onRetryFailed = onRetryFailed,
+                    showDeleteOriginals = state.lastConvertedOriginalUris.isNotEmpty() && !state.isProcessing,
+                    onDeleteOriginals = onDeleteOriginals,
                     onDismiss = onDismissBanner
                 )
                 GalleryScanningBar(state = state)
@@ -1487,6 +1546,7 @@ private fun ImportTabContent(
     onRemoveItem: (String) -> Unit,
     onRemoveCompleted: () -> Unit,
     onClearQueue: () -> Unit,
+    onRetryFailed: () -> Unit,
     onDismissBanner: () -> Unit,
     onToggleCompatMode: () -> Unit,
     onToggleAutoSave: () -> Unit,
@@ -1545,6 +1605,8 @@ private fun ImportTabContent(
                 StatusBannerStrip(
                     statusBanner = state.statusBanner,
                     isError = state.statusBannerIsError,
+                    showRetryFailed = state.lastFailedIds.isNotEmpty() && !state.isProcessing,
+                    onRetryFailed = onRetryFailed,
                     onDismiss = onDismissBanner
                 )
                 Spacer(Modifier.weight(1f))
@@ -1611,6 +1673,8 @@ private fun ImportTabContent(
                 StatusBannerStrip(
                     statusBanner = state.statusBanner,
                     isError = state.statusBannerIsError,
+                    showRetryFailed = state.lastFailedIds.isNotEmpty() && !state.isProcessing,
+                    onRetryFailed = onRetryFailed,
                     onDismiss = onDismissBanner
                 )
 
@@ -2137,6 +2201,10 @@ private fun ConversionBottomDock(
 private fun StatusBannerStrip(
     statusBanner: String?,
     isError: Boolean = false,
+    showRetryFailed: Boolean = false,
+    onRetryFailed: () -> Unit = {},
+    showDeleteOriginals: Boolean = false,
+    onDeleteOriginals: () -> Unit = {},
     onDismiss: () -> Unit = {},
 ) {
     AnimatedVisibility(visible = statusBanner != null) {
@@ -2164,6 +2232,34 @@ private fun StatusBannerStrip(
                     color = fg,
                     modifier = Modifier.weight(1f)
                 )
+                if (showRetryFailed) {
+                    TextButton(
+                        onClick = onRetryFailed,
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                        modifier = Modifier.height(30.dp)
+                    ) {
+                        Text(
+                            text = stringResource(R.string.retry_failed),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = fg,
+                            maxLines = 1
+                        )
+                    }
+                }
+                if (showDeleteOriginals) {
+                    TextButton(
+                        onClick = onDeleteOriginals,
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                        modifier = Modifier.height(30.dp)
+                    ) {
+                        Text(
+                            text = stringResource(R.string.delete_originals),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = fg,
+                            maxLines = 1
+                        )
+                    }
+                }
                 IconButton(onClick = onDismiss, modifier = Modifier.size(28.dp)) {
                     Icon(
                         imageVector = Icons.Rounded.Close,
@@ -2880,74 +2976,157 @@ private fun InspectorDetailPane(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun DynamicPreviewCard(item: MediaTaskItem) {
     val context = LocalContext.current
     var wantsPlay by remember(item.id) { mutableStateOf(false) }
     var replayTrigger by remember(item.id) { mutableStateOf(0) }
+    val coverBitmap = rememberTaskThumbnail(item, sizePx = 640)
+    val hasHdrGainMap by produceState(initialValue = false, item.id) {
+        value = withContext(Dispatchers.IO) { detectItemHdrGainMap(context, item) }
+    }
     val previewUri by produceState<Uri?>(initialValue = null, item.id, wantsPlay) {
         if (wantsPlay) {
             value = withContext(Dispatchers.IO) { resolvePreviewVideoUri(context, item) }
         }
     }
+    val isZh = Locale.getDefault().language.startsWith("zh")
+    val hdrSupported = Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE
 
-    if (!wantsPlay) {
-        FilledTonalButton(
-            onClick = { wantsPlay = true },
-            modifier = Modifier.fillMaxWidth()
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(220.dp)
+                .clip(MaterialTheme.shapes.large)
         ) {
-            Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
-            Spacer(Modifier.width(6.dp))
-            Text(stringResource(R.string.preview_play))
-        }
-    } else if (previewUri == null) {
-        Surface(
-            shape = MaterialTheme.shapes.large,
-            color = MaterialTheme.colorScheme.surfaceContainer,
-            modifier = Modifier.fillMaxWidth().height(180.dp)
-        ) {
-            Box(contentAlignment = Alignment.Center) {
-                CircularProgressIndicator(modifier = Modifier.size(28.dp))
-            }
-        }
-    } else {
-        val uri = previewUri!!
-        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Surface(
-                shape = MaterialTheme.shapes.large,
-                color = Color.Black,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(220.dp)
-                    .clip(MaterialTheme.shapes.large)
-            ) {
-                var videoViewRef by remember { mutableStateOf<VideoView?>(null) }
-                DisposableEffect(uri, replayTrigger) {
-                    videoViewRef?.let { vv ->
-                        vv.setVideoURI(uri)
-                        vv.setOnPreparedListener { mp ->
-                            mp.isLooping = true
-                            vv.start()
+            if (!wantsPlay) {
+                Surface(
+                    shape = MaterialTheme.shapes.large,
+                    color = MaterialTheme.colorScheme.surfaceContainerHighest,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .combinedClickable(
+                            onClick = { wantsPlay = true },
+                            onLongClick = { wantsPlay = true }
+                        )
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        if (coverBitmap != null) {
+                            Image(
+                                bitmap = coverBitmap.asImageBitmap(),
+                                contentDescription = item.displayName,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.fillMaxSize()
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .background(Color.Black.copy(alpha = 0.22f))
+                            )
                         }
-                    }
-                    onDispose {
-                        videoViewRef?.stopPlayback()
-                    }
-                }
-                AndroidView(
-                    factory = { ctx ->
-                        VideoView(ctx).apply {
-                            videoViewRef = this
-                            setVideoURI(uri)
-                            setOnPreparedListener { mp ->
-                                mp.isLooping = true
-                                start()
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Surface(
+                                shape = CircleShape,
+                                color = Color.Black.copy(alpha = 0.55f)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.PlayArrow,
+                                    contentDescription = stringResource(R.string.preview_play),
+                                    tint = Color.White,
+                                    modifier = Modifier.padding(10.dp).size(28.dp)
+                                )
+                            }
+                            Surface(
+                                shape = CircleShape,
+                                color = Color.Black.copy(alpha = 0.48f)
+                            ) {
+                                Text(
+                                    text = if (isZh) "点击或长按播放动态" else "Tap or hold to play",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = Color.White,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                                )
                             }
                         }
-                    },
+                    }
+                }
+            } else if (previewUri == null) {
+                Surface(
+                    shape = MaterialTheme.shapes.large,
+                    color = MaterialTheme.colorScheme.surfaceContainer,
                     modifier = Modifier.fillMaxSize()
-                )
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        CircularProgressIndicator(modifier = Modifier.size(28.dp))
+                    }
+                }
+            } else {
+                val uri = previewUri!!
+                Surface(
+                    shape = MaterialTheme.shapes.large,
+                    color = Color.Black,
+                    modifier = Modifier.fillMaxSize()
+                ) {
+                    var videoViewRef by remember { mutableStateOf<VideoView?>(null) }
+                    DisposableEffect(uri, replayTrigger) {
+                        videoViewRef?.let { vv ->
+                            vv.setVideoURI(uri)
+                            vv.setOnPreparedListener { mp ->
+                                mp.isLooping = true
+                                vv.start()
+                            }
+                        }
+                        onDispose {
+                            videoViewRef?.stopPlayback()
+                        }
+                    }
+                    AndroidView(
+                        factory = { ctx ->
+                            VideoView(ctx).apply {
+                                videoViewRef = this
+                                setVideoURI(uri)
+                                setOnPreparedListener { mp ->
+                                    mp.isLooping = true
+                                    start()
+                                }
+                            }
+                        },
+                        modifier = Modifier.fillMaxSize()
+                    )
+                }
             }
+
+            if (hasHdrGainMap) {
+                Surface(
+                    shape = CircleShape,
+                    color = if (hdrSupported) {
+                        MaterialTheme.colorScheme.primary.copy(alpha = 0.88f)
+                    } else {
+                        MaterialTheme.colorScheme.error.copy(alpha = 0.88f)
+                    },
+                    modifier = Modifier.align(Alignment.TopStart).padding(10.dp)
+                ) {
+                    Text(
+                        text = when {
+                            isZh && hdrSupported -> "HDR 光影可保留"
+                            isZh -> "HDR 将退回普通亮度"
+                            hdrSupported -> "HDR GainMap preserved"
+                            else -> "HDR → SDR (< Android 14)"
+                        },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Color.White,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                    )
+                }
+            }
+        }
+
+        if (wantsPlay && previewUri != null) {
             OutlinedButton(
                 onClick = { replayTrigger++ },
                 modifier = Modifier.align(Alignment.End)
@@ -2958,6 +3137,22 @@ private fun DynamicPreviewCard(item: MediaTaskItem) {
             }
         }
     }
+}
+
+private fun detectItemHdrGainMap(context: Context, item: MediaTaskItem): Boolean {
+    return runCatching {
+        val bytes = when {
+            item.inputPath.isNotEmpty() && File(item.inputPath).canRead() -> {
+                File(item.inputPath).inputStream().use { it.readNBytes(256 * 1024) }
+            }
+            item.contentUri != null -> {
+                GalleryStorage.openOriginalInputStream(context, item.contentUri)?.use { it.readNBytes(256 * 1024) }
+            }
+            else -> null
+        } ?: return false
+        val text = String(bytes, Charsets.ISO_8859_1)
+        text.contains("hdrgainmap") || text.contains("tmap") || text.contains("hdr-gain-map")
+    }.getOrDefault(false)
 }
 
 private fun extractRangeToFile(src: File, startOffset: Long, length: Long, dest: File): Boolean {
@@ -2985,7 +3180,8 @@ private fun resolvePreviewVideoUri(context: Context, item: MediaTaskItem): Uri? 
     }
     item.pairedVideoUri?.let { return it }
 
-    val outFile = File(context.cacheDir, "preview_v3_${item.id.hashCode()}.mp4")
+    val previewCacheDir = File(File(context.cacheDir, "livmo_work"), "preview_cache").apply { mkdirs() }
+    val outFile = File(previewCacheDir, "preview_v3_${item.id.hashCode()}.mp4")
     if (outFile.exists() && outFile.length() > 128L) {
         return Uri.fromFile(outFile)
     }
@@ -3002,9 +3198,9 @@ private fun resolvePreviewVideoUri(context: Context, item: MediaTaskItem): Uri? 
     }
 
     item.contentUri?.let { uri ->
-        val tmpInput = File(context.cacheDir, "preview_src_${item.id.hashCode()}")
+        val tmpInput = File(previewCacheDir, "preview_src_${item.id.hashCode()}")
         try {
-            context.contentResolver.openInputStream(uri)?.use { input ->
+            GalleryStorage.openOriginalInputStream(context, uri)?.use { input ->
                 tmpInput.outputStream().use { output -> input.copyTo(output) }
             }
             if (tmpInput.length() > 0L) {

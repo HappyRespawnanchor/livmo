@@ -62,6 +62,8 @@ class AndroidMediaTranscoder(private val cacheDir: File) : FfiTranscoder {
             out.toByteArray()
         } catch (e: FfiException) {
             throw e
+        } catch (_: OutOfMemoryError) {
+            throw FfiException.Message("HEIC image resolution is too large for available memory")
         } catch (t: Throwable) {
             throw FfiException.Message("Android HEIC->JPEG failed: ${t.message}")
         } finally {

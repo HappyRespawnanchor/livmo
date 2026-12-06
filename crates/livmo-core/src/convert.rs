@@ -1,19 +1,23 @@
 use std::fs;
+use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use uuid::Uuid;
 
 use crate::error::LivmoError;
-use crate::exif::{read_apple_content_identifier, write_apple_content_identifier};
+use crate::exif::{
+    normalize_exif_orientation_to_1, read_apple_content_identifier, write_apple_content_identifier,
+};
 use crate::heic::{
     inspect_heic, is_heic, read_heic_exif_bytes, strip_motion_video_and_set_asset_id,
 };
 use crate::huawei::{build_huawei_live_trailer, parse_huawei_live_trailer};
 use crate::isobmff::iter_top_level_boxes_allowing_trailer;
-use crate::jpeg::{ParsedJpeg, extract_gainmap_jpeg, parse_jpeg};
+use crate::jpeg::{ParsedJpeg, extract_gainmap_jpeg, parse_jpeg, scan_jpeg_layout};
 use crate::mov::{
-    has_non_live_photo_audio, inspect_mov, mov_to_huawei_mp4, mov_to_motion_mp4, mp4_to_live_mov,
-    strip_audio_tracks,
+    has_non_live_photo_audio, inspect_mov, mov_to_huawei_mp4, mov_to_motion_mp4,
+    mov_to_motion_mp4_writer, mp4_to_live_mov_writer, strip_audio_tracks,
 };
 use crate::types::{
     ConvertMode, ConvertOptions, ImageFormat, InspectReport, LivePhotoOutput, MediaKind,
@@ -31,13 +35,13 @@ pub fn inspect_path(path: &Path) -> Result<InspectReport, LivmoError> {
     let file_size = data.len() as u64;
 
     if data.starts_with(&[0xFF, 0xD8]) {
-        let jpeg = parse_jpeg(&data)?;
-        let asset_id = jpeg
-            .find_exif()
-            .and_then(read_apple_content_identifier);
-        let motion_xmp = jpeg.find_xmp().and_then(parse_motion_photo_xmp);
+        let layout = scan_jpeg_layout(&data)?;
+        let asset_id = layout.exif.and_then(read_apple_content_identifier);
+        let motion_xmp = layout.xmp.and_then(parse_motion_photo_xmp);
 
-        if let Some((video_start, video_len, version, pts_us)) = locate_motion_video(&data, &jpeg) {
+        if let Some((video_start, video_len, version, pts_us)) =
+            locate_motion_video_slices(&data, layout.xmp, layout.trailing_data)
+        {
             return Ok(InspectReport {
                 path: path.to_path_buf(),
                 kind: MediaKind::MotionPhoto,
@@ -158,9 +162,10 @@ pub fn inspect_path(path: &Path) -> Result<InspectReport, LivmoError> {
 pub fn extract_motion_video(input: &Path, output_mp4: &Path) -> Result<u64, LivmoError> {
     let data = fs::read(input)?;
     let raw_slice: &[u8] = if data.starts_with(&[0xFF, 0xD8]) {
-        let jpeg = parse_jpeg(&data)?;
-        let (v_start, v_len, _, _) = locate_motion_video(&data, &jpeg)
-            .ok_or_else(|| LivmoError::MissingVideo(input.to_path_buf()))?;
+        let layout = scan_jpeg_layout(&data)?;
+        let (v_start, v_len, _, _) =
+            locate_motion_video_slices(&data, layout.xmp, layout.trailing_data)
+                .ok_or_else(|| LivmoError::MissingVideo(input.to_path_buf()))?;
         &data[v_start..v_start + v_len]
     } else if is_heic(&data) {
         let heic = inspect_heic(&data)?;
@@ -178,12 +183,14 @@ pub fn extract_motion_video(input: &Path, output_mp4: &Path) -> Result<u64, Livm
         return Err(LivmoError::MissingVideo(input.to_path_buf()));
     };
 
-    let clean_mp4 = mov_to_motion_mp4(raw_slice)?;
-    if let Some(parent) = output_mp4.parent() {
+    if let Some(parent) = output_mp4.parent()
+        && !parent.as_os_str().is_empty()
+    {
         fs::create_dir_all(parent)?;
     }
-    fs::write(output_mp4, &clean_mp4)?;
-    Ok(clean_mp4.len() as u64)
+    atomic_write_file(output_mp4, |writer| {
+        mov_to_motion_mp4_writer(raw_slice, writer)
+    })
 }
 
 fn prepare_mp4_for_live_mov<'a>(
@@ -264,9 +271,10 @@ pub fn motion_to_live_with_transcoder(
         )));
     }
 
-    let jpeg = parse_jpeg(&data)?;
-    let (video_start, video_len, _version, pts_us) = locate_motion_video(&data, &jpeg)
-        .ok_or_else(|| LivmoError::MissingVideo(input.to_path_buf()))?;
+    let layout = scan_jpeg_layout(&data)?;
+    let (video_start, video_len, _version, pts_us) =
+        locate_motion_video_slices(&data, layout.xmp, layout.trailing_data)
+            .ok_or_else(|| LivmoError::MissingVideo(input.to_path_buf()))?;
     let mp4_slice = &data[video_start..video_start + video_len];
 
     build_and_write_live_pair(
@@ -337,17 +345,44 @@ fn build_and_write_live_pair(
     opts: &ConvertOptions,
     transcoder: Option<&dyn MediaTranscoder>,
 ) -> Result<LivePhotoOutput, LivmoError> {
-    let (still_bytes, ext) = if is_heic(img_data) {
-        let still_bytes = strip_motion_video_and_set_asset_id(img_data, &asset_id)?;
-        let ext = image_path
+    let ext = if is_heic(img_data) {
+        image_path
             .extension()
             .and_then(|e| e.to_str())
             .filter(|e| e.eq_ignore_ascii_case("heic") || e.eq_ignore_ascii_case("heif"))
-            .unwrap_or("heic");
-        (still_bytes, ext)
+            .unwrap_or("heic")
     } else if img_data.starts_with(&[0xFF, 0xD8]) {
+        "jpg"
+    } else {
+        return Err(LivmoError::UnsupportedFormat(format!(
+            "unsupported still image format for Live Photo: {}",
+            image_path.display()
+        )));
+    };
+
+    fs::create_dir_all(output_dir)?;
+    let stem = image_path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .ok_or_else(|| LivmoError::UnsupportedFormat("invalid input filename".into()))?;
+    let image_path_out = output_dir.join(format!("{stem}.{ext}"));
+    let video_path_out = output_dir.join(format!("{stem}.mov"));
+
+    ensure_writable(&image_path_out, opts.overwrite)?;
+    ensure_writable(&video_path_out, opts.overwrite)?;
+
+    // Write both files to same-directory temp files first; only rename into place once both succeed.
+    let mut tmp_img_guard = TempFileGuard::new(temp_sibling_path(&image_path_out));
+    if is_heic(img_data) {
+        let still_bytes = strip_motion_video_and_set_asset_id(img_data, &asset_id)?;
+        let img_file = fs::File::create(&tmp_img_guard.path)?;
+        let mut img_writer = BufWriter::new(img_file);
+        img_writer.write_all(&still_bytes)?;
+        img_writer.flush()?;
+    } else {
         let mut jpeg = parse_jpeg(img_data)?;
         let gainmap = extract_gainmap_jpeg(img_data, &jpeg, video_start);
+        jpeg.trailing_data = Vec::new();
 
         // Update EXIF with Apple MakerNote Tag 17 and strip Motion Photo XMP (preserving Ultra HDR GainMap if present).
         let updated_exif = write_apple_content_identifier(jpeg.find_exif(), &asset_id)?;
@@ -361,30 +396,25 @@ fn build_and_write_live_pair(
         if let Some(gm) = &gainmap {
             jpeg.patch_mpf_offsets(gm.len());
         }
-        (jpeg.serialize(gainmap.as_deref().unwrap_or(&[])), "jpg")
-    } else {
-        return Err(LivmoError::UnsupportedFormat(format!(
-            "unsupported still image format for Live Photo: {}",
-            image_path.display()
-        )));
-    };
+        let img_file = fs::File::create(&tmp_img_guard.path)?;
+        let mut img_writer = BufWriter::new(img_file);
+        jpeg.write_to(&mut img_writer, &[gainmap.as_deref().unwrap_or(&[])])?;
+        img_writer.flush()?;
+    }
 
     let prepared_mp4 = prepare_mp4_for_live_mov(mp4_slice, opts.mode, transcoder);
-    let mov_bytes = mp4_to_live_mov(&prepared_mp4, &asset_id, pts_us)?;
+    let mut tmp_mov_guard = TempFileGuard::new(temp_sibling_path(&video_path_out));
+    {
+        let mov_file = fs::File::create(&tmp_mov_guard.path)?;
+        let mut mov_writer = BufWriter::new(mov_file);
+        mp4_to_live_mov_writer(&prepared_mp4, &asset_id, pts_us, &mut mov_writer)?;
+        mov_writer.flush()?;
+    }
 
-    fs::create_dir_all(output_dir)?;
-    let stem = image_path
-        .file_stem()
-        .and_then(|s| s.to_str())
-        .ok_or_else(|| LivmoError::UnsupportedFormat("invalid input filename".into()))?;
-    let image_path_out = output_dir.join(format!("{stem}.{ext}"));
-    let video_path_out = output_dir.join(format!("{stem}.mov"));
-
-    ensure_writable(&image_path_out, opts.overwrite)?;
-    ensure_writable(&video_path_out, opts.overwrite)?;
-
-    fs::write(&image_path_out, &still_bytes)?;
-    fs::write(&video_path_out, &mov_bytes)?;
+    fs::rename(&tmp_img_guard.path, &image_path_out)?;
+    tmp_img_guard.defuse();
+    fs::rename(&tmp_mov_guard.path, &video_path_out)?;
+    tmp_mov_guard.defuse();
 
     Ok(LivePhotoOutput {
         image_path: image_path_out,
@@ -423,6 +453,7 @@ pub fn live_to_motion_with_transcoder(
     } = extract_still_and_video(image_path, video_path, opts, transcoder)?;
 
     let mut mp4_bytes = mov_to_motion_mp4(&raw_video)?;
+    drop(raw_video);
     if opts.mode == ConvertMode::Compat
         && has_lpcm_audio
         && let Some(tc) = transcoder
@@ -477,6 +508,7 @@ pub fn to_huawei_live_with_transcoder(
     } = extract_still_and_video(image_path, video_path, opts, transcoder)?;
 
     let mut mp4_bytes = mov_to_huawei_mp4(&raw_video, pts_us)?;
+    drop(raw_video);
     if opts.mode == ConvertMode::Compat
         && has_lpcm_audio
         && let Some(tc) = transcoder
@@ -494,16 +526,15 @@ pub fn to_huawei_live_with_transcoder(
     };
     jpeg.set_xmp(next_xmp.as_deref())?;
 
+    let video_size = mp4_bytes.len() as u64;
     let trailer = build_huawei_live_trailer(mp4_bytes.len(), pts_us);
-    let mut payload = Vec::with_capacity(mp4_bytes.len() + trailer.len());
-    payload.extend_from_slice(&mp4_bytes);
-    payload.extend_from_slice(&trailer);
+    mp4_bytes.extend_from_slice(&trailer);
 
     finalize_motion_photo_output(
         &mut jpeg,
         gainmap.as_deref(),
-        &payload,
-        mp4_bytes.len() as u64,
+        &mp4_bytes,
+        video_size,
         pts_us,
         image_path,
         output_dir,
@@ -540,6 +571,7 @@ pub fn to_vivo_live_with_transcoder(
     } = extract_still_and_video(image_path, video_path, opts, transcoder)?;
 
     let mut mp4_bytes = mov_to_motion_mp4(&raw_video)?;
+    drop(raw_video);
     if opts.mode == ConvertMode::Compat
         && has_lpcm_audio
         && let Some(tc) = transcoder
@@ -581,13 +613,9 @@ fn finalize_motion_photo_output(
     output_dir: &Path,
     overwrite: bool,
 ) -> Result<MotionPhotoOutput, LivmoError> {
-    let mut combined = Vec::with_capacity(gainmap.map_or(0, |g| g.len()) + trailing_payload.len());
     if let Some(gm) = gainmap {
         jpeg.patch_mpf_offsets(gm.len());
-        combined.extend_from_slice(gm);
     }
-    combined.extend_from_slice(trailing_payload);
-    let final_bytes = jpeg.serialize(&combined);
 
     fs::create_dir_all(output_dir)?;
     let stem = image_path
@@ -596,7 +624,11 @@ fn finalize_motion_photo_output(
         .ok_or_else(|| LivmoError::UnsupportedFormat("invalid input filename".into()))?;
     let output_path = output_dir.join(format!("{stem}.jpg"));
     ensure_writable(&output_path, overwrite)?;
-    fs::write(&output_path, &final_bytes)?;
+
+    atomic_write_file(&output_path, |writer| {
+        jpeg.write_to(writer, &[gainmap.unwrap_or(&[]), trailing_payload])?;
+        Ok(())
+    })?;
 
     Ok(MotionPhotoOutput {
         output_path,
@@ -626,11 +658,12 @@ fn extract_still_and_video(
     // 1. Single-file embedded Motion Photo / HuaweiLive input (when no explicit paired video is passed)
     if video_path.is_none() {
         if img_data.starts_with(&[0xFF, 0xD8]) {
-            let parsed = parse_jpeg(&img_data)?;
+            let mut parsed = parse_jpeg(&img_data)?;
             if let Some((v_start, v_len, _version, pts_us)) =
                 locate_motion_video(&img_data, &parsed)
             {
                 let gainmap = extract_gainmap_jpeg(&img_data, &parsed, Some(v_start));
+                parsed.trailing_data = Vec::new();
                 let mp4_slice = &img_data[v_start..v_start + v_len];
                 let has_lpcm = inspect_mov(mp4_slice)
                     .map(|m| m.has_lpcm_audio)
@@ -742,7 +775,10 @@ fn transcode_heic_still_to_jpeg(
     if parsed.find_exif().is_none()
         && let Some(ex) = orig_exif
     {
-        let _ = parsed.set_exif(ex);
+        // Transcoders that emit bare JPEGs without EXIF (Android ImageDecoder, ffmpeg) already
+        // bake rotation into the decoded pixels, so reset Orientation to 1 to prevent double rotation.
+        let normalized = normalize_exif_orientation_to_1(&ex).unwrap_or(ex);
+        let _ = parsed.set_exif(normalized);
     }
     Ok((parsed, gainmap))
 }
@@ -801,9 +837,9 @@ pub fn find_live_photo_video_pair(image_path: &Path) -> Option<PathBuf> {
 fn read_image_asset_id(image_path: &Path) -> Option<String> {
     let data = fs::read(image_path).ok()?;
     if data.starts_with(&[0xFF, 0xD8]) {
-        parse_jpeg(&data)
+        scan_jpeg_layout(&data)
             .ok()?
-            .find_exif()
+            .exif
             .and_then(read_apple_content_identifier)
     } else if is_heic(&data) {
         inspect_heic(&data).ok()?.asset_id
@@ -817,10 +853,18 @@ fn locate_motion_video(
     data: &[u8],
     jpeg: &ParsedJpeg,
 ) -> Option<(usize, usize, MotionPhotoVersion, i64)> {
-    let trailing_offset = data.len().saturating_sub(jpeg.trailing_data.len());
+    locate_motion_video_slices(data, jpeg.find_xmp(), &jpeg.trailing_data)
+}
+
+fn locate_motion_video_slices(
+    data: &[u8],
+    xmp: Option<&str>,
+    trailing_data: &[u8],
+) -> Option<(usize, usize, MotionPhotoVersion, i64)> {
+    let trailing_offset = data.len().saturating_sub(trailing_data.len());
 
     // 1. Google Motion Photo v1 / vivo / Legacy MicroVideo XMP
-    if let Some(mp) = jpeg.find_xmp().and_then(parse_motion_photo_xmp) {
+    if let Some(mp) = xmp.and_then(parse_motion_photo_xmp) {
         let len = mp.video_length as usize;
         if len >= 12 && data.len() >= len {
             let start = data.len() - len;
@@ -836,7 +880,7 @@ fn locate_motion_video(
             }
         }
         // Liberal fallback if XMP length was padded slightly: search trailing_data for `ftyp`.
-        if let Some(rel) = find_valid_mp4_in_slice(&jpeg.trailing_data) {
+        if let Some(rel) = find_valid_mp4_in_slice(trailing_data) {
             let start = trailing_offset + rel;
             let version = if mp.version == MotionPhotoVersion::V1
                 && has_vivo_ext_info_box(&data[start..])
@@ -866,13 +910,12 @@ fn locate_motion_video(
 
     // 3. Samsung versionless `MotionPhoto_Data` trailer without Google XMP
     const SAMSUNG_MARKER: &[u8] = b"MotionPhoto_Data";
-    if let Some(pos) = jpeg
-        .trailing_data
+    if let Some(pos) = trailing_data
         .windows(SAMSUNG_MARKER.len())
         .position(|w| w == SAMSUNG_MARKER)
     {
         let mp4_rel = pos + SAMSUNG_MARKER.len();
-        if mp4_rel < jpeg.trailing_data.len() && is_valid_mp4_start(&jpeg.trailing_data[mp4_rel..]) {
+        if mp4_rel < trailing_data.len() && is_valid_mp4_start(&trailing_data[mp4_rel..]) {
             let start = trailing_offset + mp4_rel;
             return Some((
                 start,
@@ -884,7 +927,7 @@ fn locate_motion_video(
     }
 
     // 3. Stripped-XMP raw trailing MP4 fallback
-    if let Some(rel) = find_valid_mp4_in_slice(&jpeg.trailing_data) {
+    if let Some(rel) = find_valid_mp4_in_slice(trailing_data) {
         let start = trailing_offset + rel;
         return Some((
             start,
@@ -923,6 +966,61 @@ fn find_valid_mp4_in_slice(slice: &[u8]) -> Option<usize> {
         }
     }
     None
+}
+
+static TMP_SEQ: AtomicUsize = AtomicUsize::new(0);
+
+fn temp_sibling_path(dest: &Path) -> PathBuf {
+    let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let file_name = dest
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("output");
+    let tmp_name = format!(".livmo_tmp_{}_{}_{}", std::process::id(), seq, file_name);
+    match dest.parent() {
+        Some(p) if !p.as_os_str().is_empty() => p.join(tmp_name),
+        _ => PathBuf::from(tmp_name),
+    }
+}
+
+struct TempFileGuard {
+    path: PathBuf,
+    active: bool,
+}
+
+impl TempFileGuard {
+    fn new(path: PathBuf) -> Self {
+        Self { path, active: true }
+    }
+
+    fn defuse(&mut self) {
+        self.active = false;
+    }
+}
+
+impl Drop for TempFileGuard {
+    fn drop(&mut self) {
+        if self.active {
+            let _ = fs::remove_file(&self.path);
+        }
+    }
+}
+
+fn atomic_write_file<T, F>(dest: &Path, write_fn: F) -> Result<T, LivmoError>
+where
+    F: FnOnce(&mut BufWriter<fs::File>) -> Result<T, LivmoError>,
+{
+    let mut guard = TempFileGuard::new(temp_sibling_path(dest));
+    let result = {
+        let file = fs::File::create(&guard.path)?;
+        let mut writer = BufWriter::new(file);
+        let res = write_fn(&mut writer)?;
+        writer.flush()?;
+        res
+    };
+    fs::rename(&guard.path, dest)?;
+    guard.defuse();
+    Ok(result)
 }
 
 fn ensure_writable(path: &Path, overwrite: bool) -> Result<(), LivmoError> {

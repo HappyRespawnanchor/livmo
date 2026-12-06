@@ -52,6 +52,8 @@
     <string name="gallery_selection_summary_count">%1$d / %2$d selected</string>
     <string name="cancel">Cancel</string>
     <string name="retry">Retry</string>
+    <string name="retry_failed">Retry failed</string>
+    <string name="delete_originals">Delete originals</string>
     <string name="share_all_outputs">Share</string>
     <string name="preview_play">Play Dynamic Preview</string>
     <string name="preview_replay">Replay</string>

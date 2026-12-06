@@ -176,6 +176,42 @@ fn entry_as_u32(entry: &IfdEntry, endian: Endian) -> Option<u32> {
     }
 }
 
+/// Normalize IFD0 `Orientation` (`0x0112`) to `1` (upright) in-place when pixels have already been rotated.
+pub fn normalize_exif_orientation_to_1(exif_payload: &[u8]) -> Option<Vec<u8>> {
+    let prefix_len = if exif_payload.starts_with(EXIF_HEADER) {
+        EXIF_HEADER.len()
+    } else {
+        0
+    };
+    let tiff = &exif_payload[prefix_len..];
+    let (endian, ifd0_offset) = parse_tiff_header(tiff).ok()?;
+    if ifd0_offset + 2 > tiff.len() {
+        return None;
+    }
+    let count = endian.read_u16(&tiff[ifd0_offset..ifd0_offset + 2])? as usize;
+    let entries_start = ifd0_offset + 2;
+    let table_bytes = count.checked_mul(12)?;
+    if entries_start.checked_add(table_bytes)? > tiff.len() {
+        return None;
+    }
+    for i in 0..count {
+        let off = entries_start + i * 12;
+        let tag = endian.read_u16(&tiff[off..off + 2])?;
+        if tag == TAG_ORIENTATION {
+            let mut out = exif_payload.to_vec();
+            let abs = prefix_len + off;
+            let mut tmp = Vec::with_capacity(10);
+            endian.write_u16(TYPE_SHORT, &mut tmp);
+            endian.write_u32(1, &mut tmp);
+            endian.write_u16(1, &mut tmp);
+            tmp.extend_from_slice(&[0, 0]);
+            out[abs + 2..abs + 12].copy_from_slice(&tmp);
+            return Some(out);
+        }
+    }
+    None
+}
+
 /// Read Apple Content Identifier (`AssetIdentifier`) from EXIF payload (with or without `Exif\0\0` prefix).
 pub fn read_apple_content_identifier(exif_payload: &[u8]) -> Option<String> {
     let tiff = strip_exif_prefix(exif_payload);

@@ -848,6 +848,7 @@ fn run_convert(req: ConvertRequest, lang: Lang) -> Result<bool, String> {
                 let out_dir = resolve_output_dir(input, base_dir.as_deref(), req.output.as_deref());
                 let res = std::fs::create_dir_all(&out_dir)
                     .map_err(|e| e.to_string())
+                    .and_then(|()| ensure_safe_output_dir(&out_dir, input, video.as_deref(), lang))
                     .and_then(|()| {
                         let call = match video {
                             Some(v) => pair_to_live_with_transcoder(input, v, &out_dir, &opts, tc_opt),
@@ -878,6 +879,7 @@ fn run_convert(req: ConvertRequest, lang: Lang) -> Result<bool, String> {
                 let out_dir = resolve_output_dir(image, base_dir.as_deref(), req.output.as_deref());
                 let res = std::fs::create_dir_all(&out_dir)
                     .map_err(|e| e.to_string())
+                    .and_then(|()| ensure_safe_output_dir(&out_dir, image, video.as_deref(), lang))
                     .and_then(|()| {
                         live_to_motion_with_transcoder(
                             image,
@@ -910,6 +912,7 @@ fn run_convert(req: ConvertRequest, lang: Lang) -> Result<bool, String> {
                 let out_dir = resolve_output_dir(image, base_dir.as_deref(), req.output.as_deref());
                 let res = std::fs::create_dir_all(&out_dir)
                     .map_err(|e| e.to_string())
+                    .and_then(|()| ensure_safe_output_dir(&out_dir, image, video.as_deref(), lang))
                     .and_then(|()| {
                         to_huawei_live_with_transcoder(
                             image,
@@ -942,6 +945,7 @@ fn run_convert(req: ConvertRequest, lang: Lang) -> Result<bool, String> {
                 let out_dir = resolve_output_dir(image, base_dir.as_deref(), req.output.as_deref());
                 let res = std::fs::create_dir_all(&out_dir)
                     .map_err(|e| e.to_string())
+                    .and_then(|()| ensure_safe_output_dir(&out_dir, image, video.as_deref(), lang))
                     .and_then(|()| {
                         to_vivo_live_with_transcoder(
                             image,
@@ -1088,7 +1092,7 @@ fn collect_files_with_base(inputs: &[PathBuf], filter_dir_images: bool) -> Vec<I
         } else if path.is_dir() {
             for entry in WalkDir::new(path)
                 .into_iter()
-                .filter_entry(|e| e.depth() == 0 || !is_hidden_entry(e))
+                .filter_entry(|e| e.depth() == 0 || !is_ignored_dir_or_hidden(e))
                 .filter_map(Result::ok)
             {
                 if entry.file_type().is_file() {
@@ -1111,11 +1115,63 @@ fn collect_files_with_base(inputs: &[PathBuf], filter_dir_images: bool) -> Vec<I
     files
 }
 
-fn is_hidden_entry(entry: &walkdir::DirEntry) -> bool {
-    entry
-        .file_name()
-        .to_str()
-        .is_some_and(|name| name.starts_with('.'))
+fn is_ignored_dir_or_hidden(entry: &walkdir::DirEntry) -> bool {
+    entry.file_name().to_str().is_some_and(|name| {
+        name.starts_with('.') || (entry.file_type().is_dir() && name == "livmo_out")
+    })
+}
+
+fn ensure_safe_output_dir(
+    out_dir: &Path,
+    image: &Path,
+    video: Option<&Path>,
+    lang: Lang,
+) -> Result<(), String> {
+    let out_canon = std::fs::canonicalize(out_dir).unwrap_or_else(|_| out_dir.to_path_buf());
+    let img_parent = image
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let img_parent_canon =
+        std::fs::canonicalize(img_parent).unwrap_or_else(|_| img_parent.to_path_buf());
+    let same_img_dir = out_canon == img_parent_canon;
+
+    let same_vid_dir = video.is_some_and(|v| {
+        let vp = v
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."));
+        let vp_canon = std::fs::canonicalize(vp).unwrap_or_else(|_| vp.to_path_buf());
+        out_canon == vp_canon
+    });
+
+    if same_img_dir || same_vid_dir {
+        let stem = image.file_stem().and_then(|s| s.to_str()).unwrap_or("");
+        let img_ext = image
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(|e| e.to_ascii_lowercase());
+        let collides_img = same_img_dir
+            && matches!(img_ext.as_deref(), Some("jpg" | "jpeg" | "heic" | "heif"))
+            && image.file_stem().and_then(|s| s.to_str()) == Some(stem);
+        let collides_vid = same_vid_dir
+            && video
+                .and_then(|v| v.extension().and_then(|e| e.to_str()))
+                .is_some_and(|e| e.eq_ignore_ascii_case("mov"));
+        if collides_img || collides_vid {
+            return Err(match lang {
+                Lang::Zh => format!(
+                    "输出目录与输入文件相同（{}），为防止覆盖原图请省略 -o（将输出到 livmo_out/）或指定其他 -o 目录",
+                    out_dir.display()
+                ),
+                Lang::En => format!(
+                    "output directory matches input ({}); omit -o (uses livmo_out/) or choose a different -o directory to avoid overwriting source files",
+                    out_dir.display()
+                ),
+            });
+        }
+    }
+    Ok(())
 }
 
 fn resolve_output_dir(
@@ -1136,11 +1192,25 @@ fn resolve_output_dir(
             }
             dir.to_path_buf()
         }
-        None => input
-            .parent()
-            .filter(|p| !p.as_os_str().is_empty())
-            .unwrap_or_else(|| Path::new("."))
-            .to_path_buf(),
+        None => {
+            if let Some(base) = base_dir {
+                let default_root = base.join("livmo_out");
+                if let Ok(rel_parent) = input
+                    .parent()
+                    .unwrap_or_else(|| Path::new(""))
+                    .strip_prefix(base)
+                    && !rel_parent.as_os_str().is_empty()
+                {
+                    return default_root.join(rel_parent);
+                }
+                return default_root;
+            }
+            let parent = input
+                .parent()
+                .filter(|p| !p.as_os_str().is_empty())
+                .unwrap_or_else(|| Path::new("."));
+            parent.join("livmo_out")
+        }
     }
 }
 

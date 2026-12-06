@@ -699,7 +699,7 @@ private struct GalleryPhotoTile: View, Equatable {
     }
 }
 
-private enum PhotoThumbnailLoader {
+enum PhotoThumbnailLoader {
     private static let manager = PHCachingImageManager()
     private static let memCache: NSCache<NSString, UIImage> = {
         let c = NSCache<NSString, UIImage>()

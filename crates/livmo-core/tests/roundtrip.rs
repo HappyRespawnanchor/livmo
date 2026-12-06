@@ -1302,3 +1302,23 @@ fn hev1_empty_audio_mp4a_wave_and_orientation_zero_normalized_for_ios() {
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn normalize_exif_orientation_to_1_resets_rotated_exif_in_place() {
+    // Big-endian EXIF with Orientation = 6 (Rotate 90 CW)
+    let mut exif = b"Exif\0\0MM\x00\x2A\x00\x00\x00\x08\x00\x01".to_vec();
+    exif.extend_from_slice(&[
+        0x01, 0x12, // TAG_ORIENTATION
+        0x00, 0x03, // SHORT
+        0x00, 0x00, 0x00, 0x01, // count = 1
+        0x00, 0x06, 0x00, 0x00, // value = 6
+    ]);
+    exif.extend_from_slice(&[0x00, 0x00, 0x00, 0x00]); // next IFD = 0
+
+    let normalized = livmo_core::exif::normalize_exif_orientation_to_1(&exif).unwrap();
+    assert_eq!(normalized.len(), exif.len());
+    assert_eq!(
+        &normalized[16..28],
+        &[0x01, 0x12, 0x00, 0x03, 0x00, 0x00, 0x00, 0x01, 0x00, 0x01, 0x00, 0x00]
+    );
+}

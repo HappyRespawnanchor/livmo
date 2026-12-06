@@ -188,8 +188,37 @@ struct StatusBannerBar: View {
                 Text(banner)
                     .font(.footnote.weight(.medium))
                     .foregroundStyle(.primary)
-                    .lineLimit(2)
+                    .lineLimit(3)
                 Spacer(minLength: 4)
+                if !store.lastFailedItemIDs.isEmpty && !store.isProcessing {
+                    Button {
+                        store.retryFailedItems()
+                    } label: {
+                        Text(L10n.s("重试失败项", "Retry failed"))
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 5)
+                            .background(Color.orange, in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+                }
+                if !store.lastConvertedOriginalAssetIDs.isEmpty && !store.isProcessing {
+                    Button {
+                        store.deleteConvertedOriginals()
+                    } label: {
+                        Text(L10n.s("清理原图", "Delete originals"))
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(isErr ? Color.primary : Color.white)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 5)
+                            .background(
+                                isErr ? Color(.secondarySystemFill) : Color.livmoAccent,
+                                in: Capsule()
+                            )
+                    }
+                    .buttonStyle(.plain)
+                }
                 Button {
                     store.dismissStatusBanner()
                 } label: {
@@ -297,9 +326,17 @@ struct LivmoConversionDock: View {
                     ProgressView(value: Double(store.convertDone), total: Double(max(store.convertTotal, 1)))
                         .tint(Color.livmoAccent)
                     HStack(spacing: 10) {
-                        Text("\(L10n.convertNow) \(store.convertDone) / \(max(store.convertTotal, 1))")
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(.secondary)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("\(L10n.convertNow) \(store.convertDone) / \(max(store.convertTotal, 1))")
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(.secondary)
+                            if let stageText = store.convertStageText {
+                                Text(stageText)
+                                    .font(.caption)
+                                    .foregroundStyle(Color.livmoAccent)
+                                    .lineLimit(1)
+                            }
+                        }
                         Spacer()
                         Button(role: .cancel, action: onCancel) {
                             Label(L10n.cancel, systemImage: "xmark.circle")
@@ -574,16 +611,86 @@ struct DynamicPreviewPlayerCard: View {
     @State private var tempPreviewDir: URL?
     @State private var isLoading = false
     @State private var errorMessage: String?
+    @State private var coverImage: UIImage?
+    @State private var hasHdrGainMap = false
+
+    private var hdrBadgeText: String? {
+        guard hasHdrGainMap else { return nil }
+        if #available(iOS 18.0, *) {
+            return L10n.s("HDR 光影可保留", "HDR GainMap preserved")
+        } else {
+            return L10n.s("HDR 将退回普通亮度", "HDR → SDR on iOS < 18")
+        }
+    }
+
+    private var hdrBadgeColor: Color {
+        if #available(iOS 18.0, *) {
+            return Color.livmoAccent
+        } else {
+            return Color.orange
+        }
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            if let player {
-                LoopingVideoSurface(player: player)
+            ZStack(alignment: .topLeading) {
+                if let player {
+                    LoopingVideoSurface(player: player)
+                        .frame(height: 240)
+                        .background(Color.black)
+                        .clipShape(RoundedRectangle(cornerRadius: 16))
+                        .allowsHitTesting(false)
+                } else {
+                    ZStack {
+                        RoundedRectangle(cornerRadius: 16)
+                            .fill(Color(.secondarySystemFill))
+                        if let coverImage {
+                            Image(uiImage: coverImage)
+                                .resizable()
+                                .scaledToFill()
+                        }
+                        Color.black.opacity(coverImage == nil ? 0.08 : 0.22)
+                        VStack(spacing: 8) {
+                            if isLoading {
+                                ProgressView()
+                                    .tint(.white)
+                            } else {
+                                Image(systemName: "play.circle.fill")
+                                    .font(.system(size: 40))
+                                    .foregroundStyle(.white)
+                                    .shadow(radius: 6)
+                            }
+                            Text(L10n.s("点击或长按播放动态", "Tap or hold to play"))
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(.white)
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 4)
+                                .background(.black.opacity(0.45), in: Capsule())
+                        }
+                    }
                     .frame(height: 240)
-                    .background(Color.black)
                     .clipShape(RoundedRectangle(cornerRadius: 16))
-                    .allowsHitTesting(false)
+                    .contentShape(RoundedRectangle(cornerRadius: 16))
+                    .onTapGesture {
+                        loadAndPlay()
+                    }
+                    .onLongPressGesture(minimumDuration: 0.22) {
+                        loadAndPlay()
+                    }
+                }
 
+                if let badge = hdrBadgeText {
+                    Label(badge, systemImage: "sun.max.fill")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
+                        .background(hdrBadgeColor.opacity(0.88), in: Capsule())
+                        .padding(10)
+                }
+            }
+
+            if let player {
                 HStack {
                     Spacer()
                     Button {
@@ -597,26 +704,6 @@ struct DynamicPreviewPlayerCard: View {
                     }
                     .livmoGlassButtonStyle()
                 }
-            } else {
-                Button {
-                    loadAndPlay()
-                } label: {
-                    HStack(spacing: 8) {
-                        if isLoading {
-                            ProgressView()
-                        } else {
-                            Image(systemName: "play.circle.fill")
-                                .font(.title3)
-                                .foregroundStyle(Color.livmoAccent)
-                        }
-                        Text(L10n.previewPlay)
-                            .font(.subheadline.weight(.medium))
-                    }
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 10)
-                }
-                .livmoGlassButtonStyle()
-                .disabled(isLoading)
             }
 
             if let errorMessage {
@@ -625,12 +712,49 @@ struct DynamicPreviewPlayerCard: View {
                     .foregroundStyle(.red)
             }
         }
+        .task(id: item.id) {
+            await loadCoverAndHdrInfo()
+        }
         .onChange(of: item.id) { _ in
             cleanupPlayer()
         }
         .onDisappear {
             cleanupPlayer()
         }
+    }
+
+    private func loadCoverAndHdrInfo() async {
+        coverImage = nil
+        hasHdrGainMap = false
+        if let localId = item.assetIdentifier {
+            if let cached = PhotoThumbnailLoader.cached(localIdentifier: localId) {
+                coverImage = cached
+            } else {
+                coverImage = await PhotoThumbnailLoader.load(localIdentifier: localId)
+            }
+            return
+        }
+        guard let url = item.inputURL else { return }
+        let (thumb, hasHdr) = await Task.detached(priority: .utility) { () -> (UIImage?, Bool) in
+            guard let source = CGImageSourceCreateWithURL(url as CFURL, nil) else {
+                return (nil, false)
+            }
+            let opts: [CFString: Any] = [
+                kCGImageSourceCreateThumbnailFromImageAlways: true,
+                kCGImageSourceCreateThumbnailWithTransform: true,
+                kCGImageSourceThumbnailMaxPixelSize: 640,
+            ]
+            let img = CGImageSourceCreateThumbnailAtIndex(source, 0, opts as CFDictionary)
+                .map { UIImage(cgImage: $0) }
+            let hdr = CGImageSourceCopyAuxiliaryDataInfoAtIndex(
+                source,
+                0,
+                kCGImageAuxiliaryDataTypeHDRGainMap
+            ) != nil
+            return (img, hdr)
+        }.value
+        coverImage = thumb
+        hasHdrGainMap = hasHdr
     }
 
     private func cleanupPlayer() {

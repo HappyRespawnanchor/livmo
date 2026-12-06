@@ -52,6 +52,8 @@
     <string name="gallery_selection_summary_count">已选 %1$d / %2$d 张</string>
     <string name="cancel">取消</string>
     <string name="retry">重试</string>
+    <string name="retry_failed">重试失败项</string>
+    <string name="delete_originals">清理原图</string>
     <string name="share_all_outputs">分享结果</string>
     <string name="preview_play">播放动态预览</string>
     <string name="preview_replay">重播</string>

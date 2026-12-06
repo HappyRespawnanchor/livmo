@@ -6,6 +6,20 @@ import LivmoFFI
 import UniformTypeIdentifiers
 
 @available(iOS 16.0, *)
+enum MotionTargetFormatAppEnum: String, AppEnum {
+    case google
+    case huawei
+    case vivo
+
+    static var typeDisplayRepresentation: TypeDisplayRepresentation = "Target Format"
+    static var caseDisplayRepresentations: [MotionTargetFormatAppEnum: DisplayRepresentation] = [
+        .google: "Google Motion Photo",
+        .huawei: "Huawei Dynamic Photo",
+        .vivo: "vivo Live Photo",
+    ]
+}
+
+@available(iOS 16.0, *)
 struct ConvertToLivePhotoIntent: AppIntent {
     static var title: LocalizedStringResource = "Convert to Live Photo"
     static var description = IntentDescription(
@@ -32,6 +46,7 @@ struct ConvertToLivePhotoIntent: AppIntent {
         let outDir = workDir.appendingPathComponent("out", isDirectory: true)
         try FileManager.default.createDirectory(at: workDir, withIntermediateDirectories: true)
         try FileManager.default.createDirectory(at: outDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: workDir) }
 
         let mode: FfiConvertMode = compatMode ? .compat : .lossless
         let transcoder: FfiTranscoder? = compatMode ? AppleMediaTranscoder() : nil
@@ -65,8 +80,10 @@ struct ConvertToLivePhotoIntent: AppIntent {
                 )
             }
 
-            outputs.append(IntentFile(fileURL: imgURL, filename: imgURL.lastPathComponent, type: .jpeg))
-            outputs.append(IntentFile(fileURL: vidURL, filename: vidURL.lastPathComponent, type: .quickTimeMovie))
+            let imgData = try Data(contentsOf: imgURL)
+            let vidData = try Data(contentsOf: vidURL)
+            outputs.append(IntentFile(data: imgData, filename: imgURL.lastPathComponent, type: .jpeg))
+            outputs.append(IntentFile(data: vidData, filename: vidURL.lastPathComponent, type: .quickTimeMovie))
         }
 
         return .result(value: outputs)
@@ -84,6 +101,9 @@ struct ConvertToMotionPhotoIntent: AppIntent {
     @Parameter(title: "Live Photo Files (Image + MOV)")
     var files: [IntentFile]
 
+    @Parameter(title: "Target Format", default: .google)
+    var targetFormat: MotionTargetFormatAppEnum
+
     @Parameter(title: "Compatibility Mode", default: true)
     var compatMode: Bool
 
@@ -100,6 +120,8 @@ struct ConvertToMotionPhotoIntent: AppIntent {
         let outDir = workDir.appendingPathComponent("out", isDirectory: true)
         try FileManager.default.createDirectory(at: workDir, withIntermediateDirectories: true)
         try FileManager.default.createDirectory(at: outDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: workDir) }
+        defer { try? FileManager.default.removeItem(at: workDir) }
 
         var savedInputs: [(URL, FfiInspectReport)] = []
         for (index, item) in files.enumerated() {
@@ -126,24 +148,54 @@ struct ConvertToMotionPhotoIntent: AppIntent {
         var outputs: [IntentFile] = []
 
         for (url, report) in savedInputs {
-            guard report.kind == .livePhotoImage || report.kind == .stillImage else { continue }
-            let stem = url.deletingPathExtension().lastPathComponent.lowercased()
-            let pairedVideo = videoByStem[stem] ?? (savedInputs.count == 2 ? fallbackVideo : nil)
-            guard let videoURL = pairedVideo else { continue }
+            let videoPath: String?
+            if report.kind == .motionPhoto {
+                videoPath = nil
+            } else if report.kind == .livePhotoImage || report.kind == .stillImage {
+                let stem = url.deletingPathExtension().lastPathComponent.lowercased()
+                let pairedVideo = videoByStem[stem] ?? (savedInputs.count == 2 ? fallbackVideo : nil)
+                guard let videoURL = pairedVideo else { continue }
+                videoPath = videoURL.path
+            } else {
+                continue
+            }
 
-            let res = try convertLiveToMotion(
-                imagePath: url.path,
-                videoPath: videoURL.path,
-                outputDir: outDir.path,
-                overwrite: true,
-                mode: mode,
-                transcoder: transcoder
-            )
+            let res: FfiMotionPhotoOutput
+            switch targetFormat {
+            case .google:
+                res = try convertLiveToMotion(
+                    imagePath: url.path,
+                    videoPath: videoPath,
+                    outputDir: outDir.path,
+                    overwrite: true,
+                    mode: mode,
+                    transcoder: transcoder
+                )
+            case .huawei:
+                res = try convertToHuaweiLive(
+                    imagePath: url.path,
+                    videoPath: videoPath,
+                    outputDir: outDir.path,
+                    overwrite: true,
+                    mode: mode,
+                    transcoder: transcoder
+                )
+            case .vivo:
+                res = try convertToVivoLive(
+                    imagePath: url.path,
+                    videoPath: videoPath,
+                    outputDir: outDir.path,
+                    overwrite: true,
+                    mode: mode,
+                    transcoder: transcoder
+                )
+            }
             let outURL = URL(fileURLWithPath: res.outputPath)
             if saveToPhotos {
                 try await PhotosGalleryService.saveMotionPhotoToLibrary(imageURL: outURL)
             }
-            outputs.append(IntentFile(fileURL: outURL, filename: outURL.lastPathComponent, type: .jpeg))
+            let outData = try Data(contentsOf: outURL)
+            outputs.append(IntentFile(data: outData, filename: outURL.lastPathComponent, type: .jpeg))
         }
 
         return .result(value: outputs)

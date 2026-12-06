@@ -160,12 +160,16 @@ final class LivmoStore: ObservableObject {
     @Published var isProcessing: Bool = false
     @Published var convertDone: Int = 0
     @Published var convertTotal: Int = 0
+    @Published var convertStageText: String? = nil
     @Published var statusBanner: String? = nil
     @Published var statusBannerIsError: Bool = false
+    @Published var lastFailedItemIDs: [String] = []
+    @Published var lastConvertedOriginalAssetIDs: [String] = []
     @Published var settingsMessage: String? = nil
     @Published var cacheSizeBytes: Int64 = 0
 
     private let transcoder = AppleMediaTranscoder()
+    private var lastFailedIsGallery: Bool = true
     private var scanTask: Task<Void, Never>? = nil
     private var conversionTask: Task<Void, Never>? = nil
     private var photoObserver: PhotoLibraryObserver? = nil
@@ -246,6 +250,8 @@ final class LivmoStore: ObservableObject {
     func dismissStatusBanner() {
         statusBanner = nil
         statusBannerIsError = false
+        lastFailedItemIDs = []
+        lastConvertedOriginalAssetIDs = []
     }
 
     private func setBanner(_ text: String, isError: Bool = false) {
@@ -481,11 +487,7 @@ final class LivmoStore: ObservableObject {
             guard !files.isEmpty else { return }
             activeTab = .import
             setBanner(L10n.s("已从系统分享导入 \(files.count) 个文件", "Imported \(files.count) shared file(s)"))
-            importFileURLs(files)
-            Task.detached(priority: .utility) {
-                try? await Task.sleep(nanoseconds: 5_000_000_000)
-                try? FileManager.default.removeItem(at: batchDir)
-            }
+            importFileURLs(files, cleanupDir: batchDir)
             return
         }
 
@@ -512,7 +514,9 @@ final class LivmoStore: ObservableObject {
                 if hasGalleryPermission,
                    let assetId = pickerItem.itemIdentifier,
                    let (imgURL, vidURL) = try? await PhotosGalleryService.exportAssetFiles(localIdentifier: assetId, workingDir: batchDir),
-                   let report = try? inspectFile(path: imgURL.path),
+                   let report = try? await Task.detached(priority: .userInitiated, operation: {
+                       try inspectFile(path: imgURL.path)
+                   }).value,
                    (report.kind == .motionPhoto || vidURL != nil)
                 {
                     pending.append(
@@ -539,7 +543,9 @@ final class LivmoStore: ObservableObject {
                 // 2) Even WITHOUT gallery permission, PhotosPicker can transfer PHLivePhoto directly (image + paired MOV).
                 if let livePhoto = try? await pickerItem.loadTransferable(type: PHLivePhoto.self),
                    let (imgURL, vidURL) = try? await PhotosGalleryService.exportLivePhotoFiles(livePhoto, workingDir: batchDir),
-                   let report = try? inspectFile(path: imgURL.path),
+                   let report = try? await Task.detached(priority: .userInitiated, operation: {
+                       try inspectFile(path: imgURL.path)
+                   }).value,
                    (report.kind == .motionPhoto || vidURL != nil)
                 {
                     pending.append(
@@ -564,12 +570,15 @@ final class LivmoStore: ObservableObject {
                 }
 
                 guard let data = try? await pickerItem.loadTransferable(type: Data.self) else { continue }
-                let ext = Self.inferImageExtension(from: data, fallback: inferPickerExtension(pickerItem))
+                let fallbackExt = inferPickerExtension(pickerItem)
+                let ext = Self.inferImageExtension(from: data, fallback: fallbackExt)
                 let filename = "photo_\(UUID().uuidString.prefix(8)).\(ext)"
                 let fileURL = batchDir.appendingPathComponent(filename)
                 do {
-                    try data.write(to: fileURL, options: .atomic)
-                    let report = try inspectFile(path: fileURL.path)
+                    let report = try await Task.detached(priority: .userInitiated) {
+                        try data.write(to: fileURL, options: .atomic)
+                        return try inspectFile(path: fileURL.path)
+                    }.value
                     switch report.kind {
                     case .motionPhoto:
                         pending.append(
@@ -645,7 +654,7 @@ final class LivmoStore: ObservableObject {
         }
     }
 
-    func importFileURLs(_ urls: [URL]) {
+    func importFileURLs(_ urls: [URL], cleanupDir: URL? = nil) {
         guard !urls.isEmpty else { return }
         Task {
             isProcessing = true
@@ -653,38 +662,44 @@ final class LivmoStore: ObservableObject {
             let batchDir = workRoot.appendingPathComponent("import_\(Int(Date().timeIntervalSince1970 * 1000))", isDirectory: true)
             try? FileManager.default.createDirectory(at: batchDir, withIntermediateDirectories: true)
 
-            var copied: [(URL, FfiInspectReport)] = []
-            var failedItems: [MediaTaskItem] = []
-            for url in urls {
-                let accessed = url.startAccessingSecurityScopedResource()
-                defer { if accessed { url.stopAccessingSecurityScopedResource() } }
-                let dest = uniqueFileURL(in: batchDir, filename: url.lastPathComponent)
-                do {
-                    try FileManager.default.copyItem(at: url, to: dest)
-                    let report = try inspectFile(path: dest.path)
-                    copied.append((dest, report))
-                } catch {
-                    failedItems.append(
-                        MediaTaskItem(
-                            id: UUID().uuidString,
-                            assetIdentifier: nil,
-                            inputURL: dest,
-                            displayName: url.lastPathComponent,
-                            kind: .unknown,
-                            imageFormat: nil,
-                            motionVersion: nil,
-                            fileSize: 0,
-                            assetId: nil,
-                            videoOffset: nil,
-                            videoLength: nil,
-                            presentationTimestampUs: nil,
-                            pairedVideoURL: nil,
-                            status: .failed,
-                            message: error.localizedDescription
+            let (copied, failedItems) = await Task.detached(priority: .userInitiated) {
+                var copiedOut: [(URL, FfiInspectReport)] = []
+                var failedOut: [MediaTaskItem] = []
+                for url in urls {
+                    let accessed = url.startAccessingSecurityScopedResource()
+                    defer { if accessed { url.stopAccessingSecurityScopedResource() } }
+                    let dest = Self.uniqueFileURL(in: batchDir, filename: url.lastPathComponent)
+                    do {
+                        try FileManager.default.copyItem(at: url, to: dest)
+                        let report = try inspectFile(path: dest.path)
+                        copiedOut.append((dest, report))
+                    } catch {
+                        failedOut.append(
+                            MediaTaskItem(
+                                id: UUID().uuidString,
+                                assetIdentifier: nil,
+                                inputURL: dest,
+                                displayName: url.lastPathComponent,
+                                kind: .unknown,
+                                imageFormat: nil,
+                                motionVersion: nil,
+                                fileSize: 0,
+                                assetId: nil,
+                                videoOffset: nil,
+                                videoLength: nil,
+                                presentationTimestampUs: nil,
+                                pairedVideoURL: nil,
+                                status: .failed,
+                                message: error.localizedDescription
+                            )
                         )
-                    )
+                    }
                 }
-            }
+                if let cleanupDir {
+                    try? FileManager.default.removeItem(at: cleanupDir)
+                }
+                return (copiedOut, failedOut)
+            }.value
 
             func stemOf(_ url: URL) -> String {
                 url.deletingPathExtension().lastPathComponent.lowercased()
@@ -855,12 +870,45 @@ final class LivmoStore: ObservableObject {
         runBatchConvert(targets: [target], isGallery: isGallery)
     }
 
+    func deleteConvertedOriginals() {
+        let ids = lastConvertedOriginalAssetIDs
+        guard !ids.isEmpty else { return }
+        Task {
+            do {
+                try await PhotosGalleryService.deleteAssets(localIdentifiers: ids)
+                lastConvertedOriginalAssetIDs = []
+                setBanner(L10n.s("已清理 \(ids.count) 张原图", "Deleted \(ids.count) original photo(s)"))
+                scanGallery()
+            } catch {
+                let ns = error as NSError
+                // User cancelled the system delete confirmation prompt
+                if ns.domain == PHPhotosErrorDomain && ns.code == 3072 {
+                    return
+                }
+                setBanner(Self.humanizeError(error), isError: true)
+            }
+        }
+    }
+
+    func retryFailedItems() {
+        guard !isProcessing, !lastFailedItemIDs.isEmpty else { return }
+        let idSet = Set(lastFailedItemIDs)
+        let list = lastFailedIsGallery ? galleryItems : importItems
+        let targets = list.filter { idSet.contains($0.id) && $0.isConvertible }
+        guard !targets.isEmpty else {
+            lastFailedItemIDs = []
+            return
+        }
+        runBatchConvert(targets: targets, isGallery: lastFailedIsGallery)
+    }
+
     func cancelConversion() {
         conversionTask?.cancel()
         conversionTask = nil
         isProcessing = false
         convertDone = 0
         convertTotal = 0
+        convertStageText = nil
         for idx in galleryItems.indices where galleryItems[idx].status == .converting {
             galleryItems[idx].status = .ready
         }
@@ -929,6 +977,7 @@ final class LivmoStore: ObservableObject {
         isProcessing = true
         convertDone = 0
         convertTotal = targets.count
+        convertStageText = nil
         dismissStatusBanner()
         if isGallery {
             recentGalleryOutputs = []
@@ -940,12 +989,15 @@ final class LivmoStore: ObservableObject {
                 isProcessing = false
                 convertDone = 0
                 convertTotal = 0
+                convertStageText = nil
                 conversionTask = nil
             }
 
             var okCount = 0
             var skipCount = 0
             var failCount = 0
+            var failedIds: [String] = []
+            var convertedAssetIds: [String] = []
             var cancelled = false
             var batchGalleryOuts: [URL] = []
             transcoder.resetGainMapLossCount()
@@ -997,8 +1049,18 @@ final class LivmoStore: ObservableObject {
                     } else if let assetID = item.assetIdentifier {
                         let (img, vid) = try await PhotosGalleryService.exportAssetFiles(
                             localIdentifier: assetID,
-                            workingDir: tmpDir
+                            workingDir: tmpDir,
+                            onProgress: { [weak store = self] progress in
+                                Task { @MainActor in
+                                    let pct = Int((min(max(progress, 0), 1) * 100).rounded())
+                                    store?.convertStageText = L10n.s(
+                                        "正在从 iCloud 下载… \(pct)%",
+                                        "Downloading from iCloud… \(pct)%"
+                                    )
+                                }
+                            }
                         )
+                        convertStageText = nil
                         resolvedInputURL = img
                         resolvedVideoURL = vid
                     } else {
@@ -1082,6 +1144,9 @@ final class LivmoStore: ObservableObject {
                     okCount += 1
                     if isGallery {
                         batchGalleryOuts.append(contentsOf: outs)
+                        if saveToPhotos, let assetID = item.assetIdentifier {
+                            convertedAssetIds.append(assetID)
+                        }
                     }
                     updateItem(id: item.id, isGallery: isGallery) {
                         $0.status = .done
@@ -1090,13 +1155,16 @@ final class LivmoStore: ObservableObject {
                         $0.message = msg
                     }
                 } catch is CancellationError {
+                    convertStageText = nil
                     cancelled = true
                     updateItem(id: item.id, isGallery: isGallery) {
                         $0.status = .ready
                     }
                     break
                 } catch {
+                    convertStageText = nil
                     failCount += 1
+                    failedIds.append(item.id)
                     let readable = Self.humanizeError(error)
                     updateItem(id: item.id, isGallery: isGallery) {
                         $0.status = .failed
@@ -1111,6 +1179,9 @@ final class LivmoStore: ObservableObject {
             }
 
             if !cancelled {
+                lastFailedItemIDs = failedIds
+                lastFailedIsGallery = isGallery
+                lastConvertedOriginalAssetIDs = convertedAssetIds
                 var summaryZh = "转换完成：成功 \(okCount) 张"
                 var summaryEn = "Finished: \(okCount) succeeded"
                 if skipCount > 0 {
@@ -1237,6 +1308,22 @@ final class LivmoStore: ObservableObject {
                     try? fm.removeItem(at: child)
                 }
             }
+
+            // Clean up any stale Share Extension SharedInbox batches older than 24h
+            if let container = fm.containerURL(forSecurityApplicationGroupIdentifier: "group.com.livmo.app") {
+                let inbox = container.appendingPathComponent("SharedInbox", isDirectory: true)
+                if let batches = try? fm.contentsOfDirectory(
+                    at: inbox,
+                    includingPropertiesForKeys: [.contentModificationDateKey]
+                ) {
+                    for batch in batches {
+                        let mod = (try? batch.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? Date()
+                        if mod < cutoff {
+                            try? fm.removeItem(at: batch)
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -1263,7 +1350,7 @@ final class LivmoStore: ObservableObject {
         return "jpg"
     }
 
-    private func uniqueFileURL(in dir: URL, filename: String) -> URL {
+    nonisolated private static func uniqueFileURL(in dir: URL, filename: String) -> URL {
         var dest = dir.appendingPathComponent(filename)
         if FileManager.default.fileExists(atPath: dest.path) {
             let stem = dest.deletingPathExtension().lastPathComponent

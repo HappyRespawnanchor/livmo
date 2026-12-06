@@ -191,7 +191,20 @@ enum PhotosGalleryService {
         }
     }
 
-    static func exportAssetFiles(localIdentifier: String, workingDir: URL) async throws -> (URL, URL?) {
+    static func deleteAssets(localIdentifiers: [String]) async throws {
+        guard !localIdentifiers.isEmpty else { return }
+        let fetchResult = PHAsset.fetchAssets(withLocalIdentifiers: localIdentifiers, options: nil)
+        guard fetchResult.count > 0 else { return }
+        try await PHPhotoLibrary.shared().performChanges {
+            PHAssetChangeRequest.deleteAssets(fetchResult)
+        }
+    }
+
+    static func exportAssetFiles(
+        localIdentifier: String,
+        workingDir: URL,
+        onProgress: (@Sendable (Double) -> Void)? = nil
+    ) async throws -> (URL, URL?) {
         let fetchResult = PHAsset.fetchAssets(withLocalIdentifiers: [localIdentifier], options: nil)
         guard let asset = fetchResult.firstObject else {
             throw NSError(
@@ -202,18 +215,23 @@ enum PhotosGalleryService {
         }
 
         let resources = PHAssetResource.assetResources(for: asset)
-        return try await exportResources(resources, workingDir: workingDir, allowNetwork: true)
+        return try await exportResources(resources, workingDir: workingDir, allowNetwork: true, onProgress: onProgress)
     }
 
-    static func exportLivePhotoFiles(_ livePhoto: PHLivePhoto, workingDir: URL) async throws -> (URL, URL?) {
+    static func exportLivePhotoFiles(
+        _ livePhoto: PHLivePhoto,
+        workingDir: URL,
+        onProgress: (@Sendable (Double) -> Void)? = nil
+    ) async throws -> (URL, URL?) {
         let resources = PHAssetResource.assetResources(for: livePhoto)
-        return try await exportResources(resources, workingDir: workingDir, allowNetwork: true)
+        return try await exportResources(resources, workingDir: workingDir, allowNetwork: true, onProgress: onProgress)
     }
 
     private static func exportResources(
         _ resources: [PHAssetResource],
         workingDir: URL,
-        allowNetwork: Bool
+        allowNetwork: Bool,
+        onProgress: (@Sendable (Double) -> Void)? = nil
     ) async throws -> (URL, URL?) {
         guard let photoResource = preferredPhotoResource(from: resources) else {
             throw NSError(
@@ -226,7 +244,7 @@ enum PhotosGalleryService {
         let rawPhotoName = sanitizeFilename(photoResource.originalFilename, fallback: "photo.jpg")
         let photoURL = uniqueURL(in: workingDir, filename: rawPhotoName)
         try? FileManager.default.removeItem(at: photoURL)
-        try await writeAssetResource(photoResource, to: photoURL, allowNetwork: allowNetwork)
+        try await writeAssetResource(photoResource, to: photoURL, allowNetwork: allowNetwork, onProgress: onProgress)
 
         var videoURL: URL?
         if let videoResource = resources.first(where: { $0.type == .fullSizePairedVideo })
@@ -237,7 +255,7 @@ enum PhotosGalleryService {
             let vidName = "\(stem).\(ext.isEmpty ? "mov" : ext)"
             let dest = workingDir.appendingPathComponent(vidName)
             try? FileManager.default.removeItem(at: dest)
-            try await writeAssetResource(videoResource, to: dest, allowNetwork: allowNetwork)
+            try await writeAssetResource(videoResource, to: dest, allowNetwork: allowNetwork, onProgress: onProgress)
             videoURL = dest
         }
 
@@ -453,8 +471,12 @@ enum PhotosGalleryService {
         }
 
         // Fast streaming pre-screen (128 KB head + 256 B rolling tail in RAM, zero disk writes for plain still photos).
-        let mightBeMotion = await precheckMotionSignature(resource: photoRes, isHeic: isHeic)
-        if !mightBeMotion {
+        switch await precheckMotionSignature(resource: photoRes, isHeic: isHeic) {
+        case .unavailableLocally:
+            // Photo is likely only in iCloud (isNetworkAccessAllowed = false); skip caching
+            // so once it is downloaded locally, future scans will inspect it instead of missing it.
+            return nil
+        case .confirmedStill:
             return CachedGalleryEntry(
                 localIdentifier: asset.localIdentifier,
                 modifiedTimestamp: modTs,
@@ -468,6 +490,8 @@ enum PhotosGalleryService {
                 presentationTimestampUs: nil,
                 fileSize: size
             )
+        case .likelyMotion:
+            break
         }
 
         let tempFile = FileManager.default.temporaryDirectory
@@ -476,6 +500,12 @@ enum PhotosGalleryService {
 
         do {
             try await writeAssetResource(photoRes, to: tempFile, allowNetwork: false)
+        } catch {
+            // Resource is unavailable locally (e.g. iCloud-only); do not cache as still.
+            return nil
+        }
+
+        do {
             let report = try inspectFile(path: tempFile.path)
             let kindName = report.kind == .motionPhoto ? "motion" : "still"
             return CachedGalleryEntry(
@@ -540,7 +570,13 @@ enum PhotosGalleryService {
         return false
     }
 
-    private static func precheckMotionSignature(resource: PHAssetResource, isHeic: Bool) async -> Bool {
+    private enum PrecheckResult {
+        case likelyMotion
+        case confirmedStill
+        case unavailableLocally
+    }
+
+    private static func precheckMotionSignature(resource: PHAssetResource, isHeic: Bool) async -> PrecheckResult {
         let headLimit = 131_072
         let tailLimit = 256
         let options = PHAssetResourceRequestOptions()
@@ -556,7 +592,7 @@ enum PhotosGalleryService {
             var requestId: PHAssetResourceDataRequestID = PHInvalidAssetResourceDataRequestID
             let manager = PHAssetResourceManager.default()
 
-            func finish(_ result: Bool) {
+            func finish(_ result: PrecheckResult, cancelRequest: Bool) {
                 lock.lock()
                 if finished {
                     lock.unlock()
@@ -565,7 +601,7 @@ enum PhotosGalleryService {
                 finished = true
                 let req = requestId
                 lock.unlock()
-                if !result, req != PHInvalidAssetResourceDataRequestID {
+                if cancelRequest, req != PHInvalidAssetResourceDataRequestID {
                     manager.cancelDataRequest(req)
                 }
                 continuation.resume(returning: result)
@@ -594,13 +630,13 @@ enum PhotosGalleryService {
                 lock.unlock()
 
                 if containsAny(currentHead, markers: headMarkers) {
-                    finish(true)
+                    finish(.likelyMotion, cancelRequest: true)
                     return
                 }
                 // Non-live Apple-shot HEIC photos never carry Android Motion Photo / Huawei `LIVE_` trailers.
                 // (Only apply to HEIC so Livmo-exported Huawei `.jpg` files converted from iPhone photos still reach the `LIVE_` tail check.)
                 if isHeic && headFull && containsAny(currentHead, markers: appleMakeMarkers) {
-                    finish(false)
+                    finish(.confirmedStill, cancelRequest: true)
                 }
             } completionHandler: { error in
                 lock.lock()
@@ -613,12 +649,12 @@ enum PhotosGalleryService {
                 lock.unlock()
 
                 if error != nil {
-                    finish(false)
+                    finish(.unavailableLocally, cancelRequest: false)
                     return
                 }
                 let matched = containsAny(currentHead, markers: headMarkers)
                     || containsAny(currentTail, markers: tailMarkers)
-                finish(matched)
+                finish(matched ? .likelyMotion : .confirmedStill, cancelRequest: false)
             }
 
             lock.lock()
@@ -667,10 +703,16 @@ enum PhotosGalleryService {
     private static func writeAssetResource(
         _ resource: PHAssetResource,
         to url: URL,
-        allowNetwork: Bool
+        allowNetwork: Bool,
+        onProgress: (@Sendable (Double) -> Void)? = nil
     ) async throws {
         let options = PHAssetResourceRequestOptions()
         options.isNetworkAccessAllowed = allowNetwork
+        if allowNetwork, let onProgress {
+            options.progressHandler = { progress in
+                onProgress(progress)
+            }
+        }
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
             let lock = NSLock()
             var resumed = false

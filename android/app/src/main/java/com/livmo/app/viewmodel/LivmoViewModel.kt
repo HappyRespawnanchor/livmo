@@ -132,6 +132,9 @@ data class LivmoUiState(
     val convertTotal: Int = 0,
     val statusBanner: String? = null,
     val statusBannerIsError: Boolean = false,
+    val lastFailedIds: List<String> = emptyList(),
+    val lastFailedIsGallery: Boolean = true,
+    val lastConvertedOriginalUris: List<Uri> = emptyList(),
 ) {
     val currentList: List<MediaTaskItem>
         get() = when (activeTab) {
@@ -194,7 +197,13 @@ class LivmoViewModel(application: Application) : AndroidViewModel(application) {
     private fun cleanupStaleWorkDirs() {
         val cutoff = System.currentTimeMillis() - 24L * 60 * 60 * 1000L
         workRoot.listFiles()?.forEach { child ->
-            if (child.isDirectory &&
+            if (child.isDirectory && child.name == "preview_cache") {
+                child.listFiles()?.forEach { cachedFile ->
+                    if (cachedFile.lastModified() < cutoff) {
+                        cachedFile.deleteRecursively()
+                    }
+                }
+            } else if (child.isDirectory &&
                 (child.name.startsWith("import_") ||
                     child.name.startsWith("out_") ||
                     child.name.startsWith("convert_tmp_")) &&
@@ -203,14 +212,48 @@ class LivmoViewModel(application: Application) : AndroidViewModel(application) {
                 child.deleteRecursively()
             }
         }
+        // Clean up legacy preview cache files left directly in cacheDir by older builds
+        getApplication<Application>().cacheDir.listFiles()?.forEach { child ->
+            if (child.isFile && (child.name.startsWith("preview_v3_") || child.name.startsWith("preview_src_"))) {
+                child.delete()
+            }
+        }
     }
 
     fun setTab(tab: AppTab) {
-        _uiState.update { it.copy(activeTab = tab, statusBanner = null, statusBannerIsError = false) }
+        _uiState.update {
+            it.copy(
+                activeTab = tab,
+                statusBanner = null,
+                statusBannerIsError = false,
+                lastFailedIds = emptyList(),
+                lastConvertedOriginalUris = emptyList(),
+            )
+        }
     }
 
     fun dismissStatusBanner() {
-        _uiState.update { it.copy(statusBanner = null, statusBannerIsError = false) }
+        _uiState.update {
+            it.copy(
+                statusBanner = null,
+                statusBannerIsError = false,
+                lastFailedIds = emptyList(),
+                lastConvertedOriginalUris = emptyList(),
+            )
+        }
+    }
+
+    fun onOriginalsDeleted(count: Int) {
+        _uiState.update {
+            it.copy(
+                lastConvertedOriginalUris = emptyList(),
+                statusBanner = if (isZh) "已清理 $count 项原图资源" else "Deleted $count original item(s)",
+                statusBannerIsError = false,
+            )
+        }
+        if (_uiState.value.hasGalleryPermission) {
+            scanGallery(isUserRefresh = false)
+        }
     }
 
     fun handleSharedUris(uris: List<Uri>) {
@@ -379,6 +422,11 @@ class LivmoViewModel(application: Application) : AndroidViewModel(application) {
                 val containsActive = child.walkBottomUp().any { it.absolutePath in activePaths }
                 if (!containsActive) {
                     child.deleteRecursively()
+                }
+            }
+            getApplication<Application>().cacheDir.listFiles()?.forEach { child ->
+                if (child.isFile && (child.name.startsWith("preview_v3_") || child.name.startsWith("preview_src_"))) {
+                    child.delete()
                 }
             }
             val remaining = calculateWorkCacheBytes()
@@ -822,6 +870,19 @@ class LivmoViewModel(application: Application) : AndroidViewModel(application) {
         runBatchConvert(listOf(target), isGallery = isGallery)
     }
 
+    fun retryFailedItems() {
+        val state = _uiState.value
+        if (state.isProcessing || state.lastFailedIds.isEmpty()) return
+        val idSet = state.lastFailedIds.toSet()
+        val list = if (state.lastFailedIsGallery) state.galleryItems else state.importItems
+        val targets = list.filter { it.id in idSet && it.isConvertible }
+        if (targets.isEmpty()) {
+            _uiState.update { it.copy(lastFailedIds = emptyList()) }
+            return
+        }
+        runBatchConvert(targets, isGallery = state.lastFailedIsGallery)
+    }
+
     fun cancelConversion() {
         val job = conversionJob ?: return
         job.cancel()
@@ -861,6 +922,8 @@ class LivmoViewModel(application: Application) : AndroidViewModel(application) {
                     convertTotal = targets.size,
                     statusBanner = null,
                     statusBannerIsError = false,
+                    lastFailedIds = emptyList(),
+                    lastConvertedOriginalUris = emptyList(),
                     recentGalleryOutputs = if (isGallery) emptyList() else it.recentGalleryOutputs,
                 )
             }
@@ -870,6 +933,8 @@ class LivmoViewModel(application: Application) : AndroidViewModel(application) {
             var okCount = 0
             var skipCount = 0
             var failCount = 0
+            val failedIds = mutableListOf<String>()
+            val convertedOriginalUris = mutableListOf<Uri>()
             var cancelled = false
             val batchGalleryOuts = mutableListOf<String>()
             transcoder.resetGainMapLossCount()
@@ -923,6 +988,11 @@ class LivmoViewModel(application: Application) : AndroidViewModel(application) {
                                 GalleryStorage.importUriToCache(ctx, item.pairedVideoUri, convertTempDir).absolutePath
                             else -> item.pairedVideoPath
                         }
+                        val sourceDateTakenMs = if (saveGallery) {
+                            GalleryStorage.resolveDateTakenMs(ctx, item.contentUri, resolvedInputPath)
+                        } else {
+                            null
+                        }
 
                         when (resolvedTarget) {
                             TargetFormat.LivePhoto -> {
@@ -936,8 +1006,8 @@ class LivmoViewModel(application: Application) : AndroidViewModel(application) {
                                 )
                                 outputPaths += listOf(res.imagePath, res.videoPath)
                                 if (saveGallery) {
-                                    savedUris += GalleryStorage.saveImageToGallery(ctx, File(res.imagePath))
-                                    savedUris += GalleryStorage.saveVideoToGallery(ctx, File(res.videoPath))
+                                    savedUris += GalleryStorage.saveImageToGallery(ctx, File(res.imagePath), sourceDateTakenMs)
+                                    savedUris += GalleryStorage.saveVideoToGallery(ctx, File(res.videoPath), sourceDateTakenMs)
                                 }
                                 infoMsg = if (isZh) "已转为苹果实况照片（照片 + 视频）" else "Converted to Apple Live Photo"
                             }
@@ -952,7 +1022,7 @@ class LivmoViewModel(application: Application) : AndroidViewModel(application) {
                                 )
                                 outputPaths += res.outputPath
                                 if (saveGallery) {
-                                    savedUris += GalleryStorage.saveImageToGallery(ctx, File(res.outputPath))
+                                    savedUris += GalleryStorage.saveImageToGallery(ctx, File(res.outputPath), sourceDateTakenMs)
                                 }
                                 infoMsg = if (isZh) "已转为谷歌动态照片" else "Converted to Google Motion Photo"
                             }
@@ -967,7 +1037,7 @@ class LivmoViewModel(application: Application) : AndroidViewModel(application) {
                                 )
                                 outputPaths += res.outputPath
                                 if (saveGallery) {
-                                    savedUris += GalleryStorage.saveImageToGallery(ctx, File(res.outputPath))
+                                    savedUris += GalleryStorage.saveImageToGallery(ctx, File(res.outputPath), sourceDateTakenMs)
                                 }
                                 infoMsg = if (isZh) "已转为华为动态照片" else "Converted to Huawei Dynamic Photo"
                             }
@@ -982,7 +1052,7 @@ class LivmoViewModel(application: Application) : AndroidViewModel(application) {
                                 )
                                 outputPaths += res.outputPath
                                 if (saveGallery) {
-                                    savedUris += GalleryStorage.saveImageToGallery(ctx, File(res.outputPath))
+                                    savedUris += GalleryStorage.saveImageToGallery(ctx, File(res.outputPath), sourceDateTakenMs)
                                 }
                                 infoMsg = if (isZh) "已转为 vivo 动态照片" else "Converted to vivo Live Photo"
                             }
@@ -992,6 +1062,10 @@ class LivmoViewModel(application: Application) : AndroidViewModel(application) {
                         okCount++
                         if (isGallery) {
                             batchGalleryOuts += outputPaths
+                            if (saveGallery) {
+                                item.contentUri?.let { convertedOriginalUris += it }
+                                item.pairedVideoUri?.let { convertedOriginalUris += it }
+                            }
                         }
                         updateItem(item.id, isGallery) {
                             it.copy(
@@ -1008,6 +1082,7 @@ class LivmoViewModel(application: Application) : AndroidViewModel(application) {
                         throw e
                     } catch (t: Throwable) {
                         failCount++
+                        failedIds.add(item.id)
                         val rawMsg = t.message ?: t.javaClass.simpleName
                         val readable = if (rawMsg.contains("HEIC still images require HEIC->JPEG transcoding")) {
                             if (isZh) {
@@ -1035,12 +1110,14 @@ class LivmoViewModel(application: Application) : AndroidViewModel(application) {
 
             if (!cancelled) {
                 val hdrLostCount = transcoder.consumeGainMapLossCount()
+                val missingGpsPerm = isGallery && okCount > 0 && !hasMediaLocationPermission(ctx)
                 val banner = if (isZh) {
                     buildString {
                         append("转换完成：成功 $okCount 张")
                         if (skipCount > 0) append("，跳过同格式 $skipCount 张")
                         if (failCount > 0) append("，失败 $failCount 张")
                         if (hdrLostCount > 0) append("；$hdrLostCount 张照片的 HDR 高动态光影效果因当前安卓版本低于 14，转换后已退回普通亮度")
+                        if (missingGpsPerm) append("；未授予媒体位置权限，转换后照片可能不含拍摄地点（可在系统设置开启或改用「选文件」）")
                     }
                 } else {
                     buildString {
@@ -1048,6 +1125,7 @@ class LivmoViewModel(application: Application) : AndroidViewModel(application) {
                         if (skipCount > 0) append(", $skipCount skipped")
                         if (failCount > 0) append(", $failCount failed")
                         if (hdrLostCount > 0) append("; $hdrLostCount photo(s) fell back to standard brightness because HDR preservation requires Android 14+")
+                        if (missingGpsPerm) append("; media location permission is off, so GPS metadata may be stripped (enable in Settings or use Files)")
                     }
                 }
                 _uiState.update {
@@ -1057,6 +1135,9 @@ class LivmoViewModel(application: Application) : AndroidViewModel(application) {
                         convertTotal = 0,
                         statusBanner = banner,
                         statusBannerIsError = failCount > 0,
+                        lastFailedIds = failedIds.toList(),
+                        lastFailedIsGallery = isGallery,
+                        lastConvertedOriginalUris = convertedOriginalUris.distinct(),
                         recentGalleryOutputs = if (isGallery) batchGalleryOuts else it.recentGalleryOutputs,
                     )
                 }
@@ -1088,13 +1169,25 @@ class LivmoViewModel(application: Application) : AndroidViewModel(application) {
                     Manifest.permission.READ_MEDIA_IMAGES,
                     Manifest.permission.READ_MEDIA_VIDEO,
                     Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED,
+                    Manifest.permission.ACCESS_MEDIA_LOCATION,
                 )
                 Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU -> arrayOf(
                     Manifest.permission.READ_MEDIA_IMAGES,
                     Manifest.permission.READ_MEDIA_VIDEO,
+                    Manifest.permission.ACCESS_MEDIA_LOCATION,
+                )
+                Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q -> arrayOf(
+                    Manifest.permission.READ_EXTERNAL_STORAGE,
+                    Manifest.permission.ACCESS_MEDIA_LOCATION,
                 )
                 else -> arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE)
             }
+        }
+
+        fun hasMediaLocationPermission(app: Application): Boolean {
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return true
+            return ContextCompat.checkSelfPermission(app, Manifest.permission.ACCESS_MEDIA_LOCATION) ==
+                PackageManager.PERMISSION_GRANTED
         }
 
         fun checkGalleryPermission(app: Application): Boolean {

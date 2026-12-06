@@ -21,6 +21,79 @@ pub struct ParsedJpeg {
     pub trailing_data: Vec<u8>,
 }
 
+/// Zero-copy view of a JPEG's EXIF/XMP metadata and trailing bytes after EOI (`0xFF 0xD9`).
+#[derive(Debug, Clone, Copy)]
+pub struct JpegLayout<'a> {
+    pub exif: Option<&'a [u8]>,
+    pub xmp: Option<&'a str>,
+    pub trailing_data: &'a [u8],
+}
+
+/// Scan a JPEG byte slice without copying `scan_data` or `trailing_data`.
+pub fn scan_jpeg_layout(data: &[u8]) -> Result<JpegLayout<'_>, LivmoError> {
+    if data.len() < 4 || data[0] != 0xFF || data[1] != 0xD8 {
+        return Err(LivmoError::InvalidJpeg("missing SOI marker (FF D8)".into()));
+    }
+
+    let mut pos = 2;
+    let mut exif: Option<&[u8]> = None;
+    let mut xmp: Option<&str> = None;
+
+    while pos < data.len() {
+        while pos < data.len() && data[pos] == 0xFF {
+            pos += 1;
+        }
+        if pos >= data.len() {
+            return Err(LivmoError::InvalidJpeg("unexpected EOF before SOS".into()));
+        }
+        let marker = data[pos];
+        pos += 1;
+
+        if marker == 0xDA {
+            let sos_start = pos - 2;
+            let eoi_end = find_eoi_after_sos(data, sos_start)?;
+            return Ok(JpegLayout {
+                exif,
+                xmp,
+                trailing_data: &data[eoi_end..],
+            });
+        }
+
+        if marker == 0xD9 {
+            return Ok(JpegLayout {
+                exif,
+                xmp,
+                trailing_data: &data[pos..],
+            });
+        }
+
+        if marker == 0x00 || marker == 0x01 || (0xD0..=0xD8).contains(&marker) {
+            continue;
+        }
+
+        if pos + 2 > data.len() {
+            return Err(LivmoError::InvalidJpeg("truncated marker length".into()));
+        }
+        let seg_len = u16::from_be_bytes([data[pos], data[pos + 1]]) as usize;
+        if seg_len < 2 || pos + seg_len > data.len() {
+            return Err(LivmoError::InvalidJpeg(format!(
+                "invalid length {seg_len} for marker 0xFF{marker:02X}"
+            )));
+        }
+        let payload = &data[pos + 2..pos + seg_len];
+        if marker == APP1_MARKER {
+            if exif.is_none() && payload.starts_with(EXIF_PREFIX) {
+                exif = Some(payload);
+            } else if xmp.is_none() && payload.starts_with(XMP_PREFIX) {
+                xmp = std::str::from_utf8(&payload[XMP_PREFIX.len()..]).ok();
+            }
+        }
+        pos += seg_len;
+    }
+
+    Err(LivmoError::InvalidJpeg("missing SOS/EOI markers".into()))
+}
+
 /// Parse a JPEG byte slice, cleanly separating header segments, compressed scan data, and trailing data.
 pub fn parse_jpeg(data: &[u8]) -> Result<ParsedJpeg, LivmoError> {
     if data.len() < 4 || data[0] != 0xFF || data[1] != 0xD8 {
@@ -233,6 +306,29 @@ impl ParsedJpeg {
         out.extend_from_slice(&self.scan_data);
         out.extend_from_slice(trailing);
         out
+    }
+
+    /// Stream SOI + segments + scan_data + optional trailing slices directly to a writer
+    /// without allocating an intermediate full-file buffer.
+    pub fn write_to<W: std::io::Write>(
+        &self,
+        writer: &mut W,
+        extra_slices: &[&[u8]],
+    ) -> std::io::Result<()> {
+        writer.write_all(&[0xFF, 0xD8])?;
+        for seg in &self.segments {
+            let len = (seg.payload.len() + 2) as u16;
+            let len_bytes = len.to_be_bytes();
+            writer.write_all(&[0xFF, seg.marker, len_bytes[0], len_bytes[1]])?;
+            writer.write_all(&seg.payload)?;
+        }
+        writer.write_all(&self.scan_data)?;
+        for slice in extra_slices {
+            if !slice.is_empty() {
+                writer.write_all(slice)?;
+            }
+        }
+        Ok(())
     }
 
     /// Total byte length of the primary JPEG (`SOI + segments + scan_data`) before any trailing GainMap/MP4.

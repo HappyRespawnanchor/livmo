@@ -564,5 +564,50 @@ fn cli_extract_subdir_preservation_cross_pairing_and_non_image_skip() {
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(stderr.contains("broken.jpg"), "stderr: {stderr}");
 
+    // 4. Default output without -o writes to livmo_out/ without colliding with input;
+    //    explicit -o <same_dir> -y refuses to overwrite source file in-place.
+    let single_dir = dir.join("single_default");
+    fs::create_dir_all(&single_dir).unwrap();
+    let src_motion = single_dir.join("PXL_001.jpg");
+    fs::write(&src_motion, &motion_bytes).unwrap();
+
+    let out_default = Command::new(bin)
+        .env("LC_ALL", "C")
+        .args([src_motion.to_str().unwrap(), "-t", "live"])
+        .output()
+        .unwrap();
+    assert!(
+        out_default.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out_default.stderr)
+    );
+    let default_live_jpg = single_dir.join("livmo_out").join("PXL_001.jpg");
+    let default_live_mov = single_dir.join("livmo_out").join("PXL_001.mov");
+    assert_eq!(
+        inspect_path(&default_live_jpg).unwrap().kind,
+        MediaKind::LivePhotoImage
+    );
+    assert_eq!(
+        inspect_path(&default_live_mov).unwrap().kind,
+        MediaKind::LivePhotoVideo
+    );
+    // Original Motion Photo remains intact
+    assert_eq!(inspect_path(&src_motion).unwrap().kind, MediaKind::MotionPhoto);
+
+    let out_clobber_guard = Command::new(bin)
+        .env("LC_ALL", "C")
+        .args([
+            src_motion.to_str().unwrap(),
+            "-t",
+            "live",
+            "-o",
+            single_dir.to_str().unwrap(),
+            "-y",
+        ])
+        .output()
+        .unwrap();
+    assert!(!out_clobber_guard.status.success());
+    assert_eq!(inspect_path(&src_motion).unwrap().kind, MediaKind::MotionPhoto);
+
     let _ = fs::remove_dir_all(&dir);
 }

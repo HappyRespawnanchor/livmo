@@ -515,7 +515,7 @@ object GalleryScanner {
         return try {
             val ext = displayName.substringAfterLast('.', "").takeIf { it.isNotEmpty() }?.let { ".$it" }.orEmpty()
             tempFile = File.createTempFile("scan_", ext, tempCacheDir)
-            context.contentResolver.openInputStream(uri)?.use { input ->
+            GalleryStorage.openOriginalInputStream(context, uri)?.use { input ->
                 tempFile.outputStream().use { output ->
                     input.copyTo(output)
                 }
