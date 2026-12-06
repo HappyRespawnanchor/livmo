@@ -143,6 +143,18 @@ final class ShareViewController: UIViewController {
         }
     }
 
+    private func uniqueDestination(in dir: URL, filename: String) -> URL {
+        let safeName = filename.isEmpty ? UUID().uuidString : URL(fileURLWithPath: filename).lastPathComponent
+        var dest = dir.appendingPathComponent(safeName)
+        if FileManager.default.fileExists(atPath: dest.path) {
+            let stem = dest.deletingPathExtension().lastPathComponent
+            let ext = dest.pathExtension
+            let suffix = String(UUID().uuidString.prefix(5))
+            dest = dir.appendingPathComponent(ext.isEmpty ? "\(stem)_\(suffix)" : "\(stem)_\(suffix).\(ext)")
+        }
+        return dest
+    }
+
     private func copyAttachment(provider: NSItemProvider, typeIdentifier: String, to dir: URL) async -> Bool {
         await withCheckedContinuation { continuation in
             provider.loadFileRepresentation(forTypeIdentifier: typeIdentifier) { srcURL, _ in
@@ -150,14 +162,7 @@ final class ShareViewController: UIViewController {
                     continuation.resume(returning: false)
                     return
                 }
-                let filename = srcURL.lastPathComponent.isEmpty ? UUID().uuidString : srcURL.lastPathComponent
-                var dest = dir.appendingPathComponent(filename)
-                if FileManager.default.fileExists(atPath: dest.path) {
-                    let stem = dest.deletingPathExtension().lastPathComponent
-                    let ext = dest.pathExtension
-                    let suffix = String(UUID().uuidString.prefix(5))
-                    dest = dir.appendingPathComponent(ext.isEmpty ? "\(stem)_\(suffix)" : "\(stem)_\(suffix).\(ext)")
-                }
+                let dest = self.uniqueDestination(in: dir, filename: srcURL.lastPathComponent)
                 do {
                     try FileManager.default.copyItem(at: srcURL, to: dest)
                     continuation.resume(returning: true)
