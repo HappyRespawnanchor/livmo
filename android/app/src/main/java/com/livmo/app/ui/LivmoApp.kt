@@ -3055,7 +3055,12 @@ private fun InspectorDetailPane(
         return
     }
 
+    val context = LocalContext.current
     val isZh = LocalConfiguration.current.locales[0]?.language?.startsWith("zh") == true
+    val hdrSupported = Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE
+    val hasHdrGainMap by produceState(initialValue = false, item.id) {
+        value = withContext(Dispatchers.IO) { detectItemHdrGainMap(context, item) }
+    }
 
     Column(
         modifier = modifier
@@ -3070,6 +3075,12 @@ private fun InspectorDetailPane(
             item.report.imageFormat?.let { fmt ->
                 AssistChip(onClick = {}, label = { Text(fmt.uppercase()) })
             }
+            if (hasHdrGainMap) {
+                AssistChip(
+                    onClick = {},
+                    label = { Text("HDR") }
+                )
+            }
         }
 
         if (item.isMotionPhoto || item.isLivePhoto || item.isVivoLivePair) {
@@ -3077,6 +3088,17 @@ private fun InspectorDetailPane(
         }
 
         MetaRow(if (isZh) "文件大小" else "File Size", formatSize(item.report.fileSize))
+        if (hasHdrGainMap) {
+            MetaRow(
+                if (isZh) "HDR 光影" else "HDR GainMap",
+                when {
+                    isZh && hdrSupported -> "转换可保留"
+                    isZh -> "当前系统将退回 SDR"
+                    hdrSupported -> "Preserved on convert"
+                    else -> "Falls back to SDR (< Android 14)"
+                }
+            )
+        }
         item.report.videoLength?.let {
             MetaRow(
                 if (item.isMotionPhoto) {
@@ -3137,7 +3159,6 @@ private fun DynamicPreviewCard(item: MediaTaskItem) {
     val context = LocalContext.current
     var wantsPlay by remember(item.id) { mutableStateOf(false) }
     var videoReady by remember(item.id) { mutableStateOf(false) }
-    var replayTrigger by remember(item.id) { mutableStateOf(0) }
     val coverBitmap = rememberTaskThumbnail(item, sizePx = 640)
     val previewAspectRatio = remember(coverBitmap) {
         if (coverBitmap != null && coverBitmap.height > 0) {
@@ -3146,39 +3167,45 @@ private fun DynamicPreviewCard(item: MediaTaskItem) {
             4f / 3f
         }
     }
-    val hasHdrGainMap by produceState(initialValue = false, item.id) {
-        value = withContext(Dispatchers.IO) { detectItemHdrGainMap(context, item) }
-    }
     val previewUri by produceState<Uri?>(initialValue = null, item.id, wantsPlay) {
         if (wantsPlay) {
             value = withContext(Dispatchers.IO) { resolvePreviewVideoUri(context, item) }
+        } else {
+            value = null
         }
     }
     val isZh = LocalConfiguration.current.locales[0]?.language?.startsWith("zh") == true
-    val hdrSupported = Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE
     val videoAlpha by animateFloatAsState(
-        targetValue = if (videoReady) 1f else 0f,
+        targetValue = if (wantsPlay && videoReady) 1f else 0f,
         animationSpec = tween(durationMillis = 160),
         label = "previewVideoAlpha"
     )
 
-    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+    BoxWithConstraints(
+        contentAlignment = Alignment.Center,
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        val maxH = 260.dp
+        val targetW = minOf(maxWidth, maxH * previewAspectRatio)
+        val targetH = targetW / previewAspectRatio
+
         Box(
             contentAlignment = Alignment.Center,
             modifier = Modifier
-                .fillMaxWidth()
-                .heightIn(max = 320.dp)
-                .aspectRatio(previewAspectRatio, matchHeightConstraintsFirst = false)
+                .size(width = targetW, height = targetH)
                 .clip(MaterialTheme.shapes.large)
                 .background(MaterialTheme.colorScheme.surfaceContainerHighest)
-                .then(
-                    if (!wantsPlay) {
-                        Modifier.combinedClickable(
-                            onClick = { wantsPlay = true },
-                            onLongClick = { wantsPlay = true }
-                        )
-                    } else {
-                        Modifier
+                .combinedClickable(
+                    onClick = {
+                        if (wantsPlay) {
+                            wantsPlay = false
+                            videoReady = false
+                        } else {
+                            wantsPlay = true
+                        }
+                    },
+                    onLongClick = {
+                        if (!wantsPlay) wantsPlay = true
                     }
                 )
         ) {
@@ -3195,7 +3222,6 @@ private fun DynamicPreviewCard(item: MediaTaskItem) {
             if (wantsPlay && uri != null) {
                 SeamlessLoopingVideoSurface(
                     uri = uri,
-                    replayTrigger = replayTrigger,
                     onFirstFrameRendered = { videoReady = true },
                     modifier = Modifier
                         .fillMaxSize()
@@ -3245,52 +3271,12 @@ private fun DynamicPreviewCard(item: MediaTaskItem) {
                 }
             }
         }
-
-        if (hasHdrGainMap || (wantsPlay && previewUri != null)) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                if (hasHdrGainMap) {
-                    Surface(
-                        shape = CircleShape,
-                        color = if (hdrSupported) {
-                            MaterialTheme.colorScheme.primary.copy(alpha = 0.9f)
-                        } else {
-                            MaterialTheme.colorScheme.error.copy(alpha = 0.9f)
-                        },
-                    ) {
-                        Text(
-                            text = when {
-                                isZh && hdrSupported -> "HDR 光影可保留"
-                                isZh -> "HDR 将退回普通亮度"
-                                hdrSupported -> "HDR GainMap preserved"
-                                else -> "HDR → SDR (< Android 14)"
-                            },
-                            style = MaterialTheme.typography.labelSmall,
-                            color = Color.White,
-                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
-                        )
-                    }
-                }
-                Spacer(Modifier.weight(1f))
-                if (wantsPlay && previewUri != null) {
-                    OutlinedButton(onClick = { replayTrigger++ }) {
-                        Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text(stringResource(R.string.preview_replay))
-                    }
-                }
-            }
-        }
     }
 }
 
 @Composable
 private fun SeamlessLoopingVideoSurface(
     uri: Uri,
-    replayTrigger: Int,
     onFirstFrameRendered: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -3312,17 +3298,6 @@ private fun SeamlessLoopingVideoSurface(
             setScale(sx, sy, tw / 2f, th / 2f)
         }
         tv.setTransform(matrix)
-    }
-
-    LaunchedEffect(replayTrigger) {
-        if (replayTrigger > 0) {
-            playerHolder[0]?.let { mp ->
-                runCatching {
-                    mp.seekTo(0)
-                    mp.start()
-                }
-            }
-        }
     }
 
     DisposableEffect(uri) {
@@ -3411,8 +3386,8 @@ private fun detectItemHdrGainMap(context: Context, item: MediaTaskItem): Boolean
             }
             else -> null
         } ?: return false
-        val text = String(bytes, Charsets.ISO_8859_1)
-        text.contains("hdrgainmap") || text.contains("tmap") || text.contains("hdr-gain-map")
+        val text = String(bytes, Charsets.ISO_8859_1).lowercase(Locale.ROOT)
+        text.contains("hdrgainmap") || text.contains("hdrgm") || text.contains("tmap") || text.contains("hdr-gain-map")
     }.getOrDefault(false)
 }
 

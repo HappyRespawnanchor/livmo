@@ -974,19 +974,34 @@ enum PhotosGalleryService {
                 }
                 resumed = true
                 lock.unlock()
-                guard let data,
-                      let source = CGImageSourceCreateWithData(data as CFData, nil) else {
+                guard let data else {
                     continuation.resume(returning: false)
                     return
                 }
-                let hasHdr = CGImageSourceCopyAuxiliaryDataInfoAtIndex(
-                    source,
-                    0,
-                    kCGImageAuxiliaryDataTypeHDRGainMap
-                ) != nil
+                var hasHdr = false
+                if let source = CGImageSourceCreateWithData(data as CFData, nil),
+                   CGImageSourceCopyAuxiliaryDataInfoAtIndex(
+                       source,
+                       0,
+                       kCGImageAuxiliaryDataTypeHDRGainMap
+                   ) != nil {
+                    hasHdr = true
+                }
+                if !hasHdr {
+                    hasHdr = Self.dataContainsHdrGainMapMarker(data)
+                }
                 continuation.resume(returning: hasHdr)
             }
         }
+    }
+
+    static func dataContainsHdrGainMapMarker(_ data: Data) -> Bool {
+        let head = data.count > 262_144 ? data.prefix(262_144) : data
+        guard let text = String(data: head, encoding: .isoLatin1)?.lowercased() else { return false }
+        return text.contains("hdrgainmap")
+            || text.contains("hdrgm")
+            || text.contains("tmap")
+            || text.contains("hdr-gain-map")
     }
 
     private static func inferImageFormat(uti: String?, filename: String) -> String? {

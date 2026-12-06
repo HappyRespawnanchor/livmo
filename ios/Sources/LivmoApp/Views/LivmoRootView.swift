@@ -428,6 +428,7 @@ struct InspectorPaneView: View {
     var onRetry: (() -> Void)? = nil
     @State private var showLegacyShare = false
     @State private var galleryDetails: GalleryAssetDetails?
+    @State private var localHasHdrGainMap = false
 
     private static let creationFormatter: DateFormatter = {
         let df = DateFormatter()
@@ -440,6 +441,15 @@ struct InspectorPaneView: View {
         item.isMotionPhoto || item.isLivePhoto || item.pairedVideoURL != nil ||
             item.pairedVideoIdentifier != nil ||
             item.kind == .livePhotoVideo || item.kind == .video
+    }
+
+    private var effectiveHasHdr: Bool {
+        (galleryDetails?.hasHdrGainMap ?? false) || localHasHdrGainMap
+    }
+
+    private var hdrSupportedOnOS: Bool {
+        if #available(iOS 18.0, *) { return true }
+        return false
     }
 
     var body: some View {
@@ -457,10 +467,13 @@ struct InspectorPaneView: View {
                         if let fmt = item.imageFormat {
                             TagBadge(text: fmt.uppercased())
                         }
+                        if effectiveHasHdr {
+                            HdrTagBadge(supported: hdrSupportedOnOS)
+                        }
                     }
 
                     if supportsDynamicPreview(item) {
-                        DynamicPreviewPlayerCard(item: item, prefetchedHasHdr: galleryDetails?.hasHdrGainMap)
+                        DynamicPreviewPlayerCard(item: item)
                     }
 
                     Divider()
@@ -470,6 +483,14 @@ struct InspectorPaneView: View {
                     }
                     if let d = galleryDetails, d.pixelWidth > 0, d.pixelHeight > 0 {
                         MetaRowView(label: L10n.s("分辨率", "Resolution"), value: "\(d.pixelWidth) × \(d.pixelHeight)")
+                    }
+                    if effectiveHasHdr {
+                        MetaRowView(
+                            label: L10n.s("HDR 光影", "HDR GainMap"),
+                            value: hdrSupportedOnOS
+                                ? L10n.s("转换可保留", "Preserved on convert")
+                                : L10n.s("当前系统将退回 SDR", "Falls back to SDR on iOS < 18")
+                        )
                     }
                     if let videoLen = resolvedVideoSize, videoLen > 0 {
                         MetaRowView(
@@ -541,8 +562,27 @@ struct InspectorPaneView: View {
             }
             .task(id: item.id) {
                 galleryDetails = nil
+                localHasHdrGainMap = false
                 if let localId = item.assetIdentifier {
                     galleryDetails = await PhotosGalleryService.loadAssetDetails(localIdentifier: localId)
+                } else if let url = item.inputURL {
+                    localHasHdrGainMap = await Task.detached(priority: .utility) {
+                        if let source = CGImageSourceCreateWithURL(url as CFURL, nil),
+                           CGImageSourceCopyAuxiliaryDataInfoAtIndex(
+                               source,
+                               0,
+                               kCGImageAuxiliaryDataTypeHDRGainMap
+                           ) != nil {
+                            return true
+                        }
+                        if let handle = try? FileHandle(forReadingFrom: url) {
+                            defer { try? handle.close() }
+                            if let head = try? handle.read(upToCount: 262_144) {
+                                return PhotosGalleryService.dataContainsHdrGainMapMarker(head)
+                            }
+                        }
+                        return false
+                    }.value
                 }
             }
         } else {
@@ -682,7 +722,6 @@ private struct LoopingVideoSurface: UIViewRepresentable {
 
 struct DynamicPreviewPlayerCard: View {
     let item: MediaTaskItem
-    var prefetchedHasHdr: Bool? = nil
 
     @State private var player: AVPlayer?
     @State private var endObserver: NSObjectProtocol?
@@ -691,33 +730,11 @@ struct DynamicPreviewPlayerCard: View {
     @State private var isVideoReady = false
     @State private var errorMessage: String?
     @State private var coverImage: UIImage?
-    @State private var hasHdrGainMap = false
-
-    private var effectiveHasHdr: Bool {
-        hasHdrGainMap || (prefetchedHasHdr ?? false)
-    }
 
     private var previewAspectRatio: CGFloat {
         guard let coverImage, coverImage.size.height > 0 else { return 4.0 / 3.0 }
         let ratio = coverImage.size.width / coverImage.size.height
         return min(max(ratio, 0.68), 1.85)
-    }
-
-    private var hdrBadgeText: String? {
-        guard effectiveHasHdr else { return nil }
-        if #available(iOS 18.0, *) {
-            return L10n.s("HDR 光影可保留", "HDR GainMap preserved")
-        } else {
-            return L10n.s("HDR 将退回普通亮度", "HDR → SDR on iOS < 18")
-        }
-    }
-
-    private var hdrBadgeColor: Color {
-        if #available(iOS 18.0, *) {
-            return Color.livmoAccent
-        } else {
-            return Color.orange
-        }
     }
 
     var body: some View {
@@ -764,41 +781,22 @@ struct DynamicPreviewPlayerCard: View {
                     }
                 }
             }
-            .frame(maxWidth: .infinity)
             .aspectRatio(previewAspectRatio, contentMode: .fit)
-            .frame(maxHeight: 340)
+            .frame(maxHeight: 280)
             .clipShape(RoundedRectangle(cornerRadius: 16))
             .contentShape(RoundedRectangle(cornerRadius: 16))
+            .frame(maxWidth: .infinity, alignment: .center)
             .onTapGesture {
-                if player == nil { loadAndPlay() }
+                if player != nil || isLoading {
+                    isLoading = false
+                    cleanupPlayer()
+                } else {
+                    loadAndPlay()
+                }
             }
             .onLongPressGesture(minimumDuration: 0.22) {
-                if player == nil { loadAndPlay() }
-            }
-
-            if hdrBadgeText != nil || player != nil {
-                HStack(spacing: 8) {
-                    if let badge = hdrBadgeText {
-                        Label(badge, systemImage: "sun.max.fill")
-                            .font(.caption2.weight(.semibold))
-                            .foregroundStyle(.white)
-                            .padding(.horizontal, 9)
-                            .padding(.vertical, 4)
-                            .background(hdrBadgeColor.opacity(0.9), in: Capsule())
-                    }
-                    Spacer()
-                    if let player {
-                        Button {
-                            player.seek(to: .zero)
-                            player.play()
-                        } label: {
-                            Label(L10n.previewReplay, systemImage: "arrow.counterclockwise")
-                                .font(.caption.weight(.medium))
-                                .padding(.vertical, 5)
-                                .padding(.horizontal, 10)
-                        }
-                        .livmoGlassButtonStyle()
-                    }
+                if player == nil && !isLoading {
+                    loadAndPlay()
                 }
             }
 
@@ -809,7 +807,7 @@ struct DynamicPreviewPlayerCard: View {
             }
         }
         .task(id: item.id) {
-            await loadCoverAndHdrInfo()
+            await loadCoverImage()
         }
         .onChange(of: item.id) { _ in
             cleanupPlayer()
@@ -819,42 +817,30 @@ struct DynamicPreviewPlayerCard: View {
         }
     }
 
-    private func loadCoverAndHdrInfo() async {
+    private func loadCoverImage() async {
         coverImage = nil
-        hasHdrGainMap = false
         if let localId = item.assetIdentifier {
             if let cached = PhotoThumbnailLoader.cached(localIdentifier: localId) {
                 coverImage = cached
             } else {
                 coverImage = await PhotoThumbnailLoader.load(localIdentifier: localId)
             }
-            if prefetchedHasHdr == nil,
-               let details = await PhotosGalleryService.loadAssetDetails(localIdentifier: localId) {
-                hasHdrGainMap = details.hasHdrGainMap
-            }
             return
         }
         guard let url = item.inputURL else { return }
-        let (thumb, hasHdr) = await Task.detached(priority: .utility) { () -> (UIImage?, Bool) in
+        let thumb = await Task.detached(priority: .utility) { () -> UIImage? in
             guard let source = CGImageSourceCreateWithURL(url as CFURL, nil) else {
-                return (nil, false)
+                return nil
             }
             let opts: [CFString: Any] = [
                 kCGImageSourceCreateThumbnailFromImageAlways: true,
                 kCGImageSourceCreateThumbnailWithTransform: true,
                 kCGImageSourceThumbnailMaxPixelSize: 640,
             ]
-            let img = CGImageSourceCreateThumbnailAtIndex(source, 0, opts as CFDictionary)
+            return CGImageSourceCreateThumbnailAtIndex(source, 0, opts as CFDictionary)
                 .map { UIImage(cgImage: $0) }
-            let hdr = CGImageSourceCopyAuxiliaryDataInfoAtIndex(
-                source,
-                0,
-                kCGImageAuxiliaryDataTypeHDRGainMap
-            ) != nil
-            return (img, hdr)
         }.value
         coverImage = thumb
-        hasHdrGainMap = hasHdr
     }
 
     private func cleanupPlayer() {
@@ -885,7 +871,8 @@ struct DynamicPreviewPlayerCard: View {
             let dir = FileManager.default.temporaryDirectory
                 .appendingPathComponent("livmo_preview_\(UUID().uuidString)", isDirectory: true)
             do {
-                let playableURL = try await Self.resolvePlayableVideoURL(for: targetItem, workingDir: dir)
+                let rawPlayableURL = try await Self.resolvePlayableVideoURL(for: targetItem, workingDir: dir)
+                let playableURL = await Self.ensureLegacyIOSAudioPlayable(rawPlayableURL, workingDir: dir)
                 let asset = AVURLAsset(url: playableURL)
                 let playable = (try? await asset.load(.isPlayable)) ?? true
                 if !playable {
@@ -976,12 +963,44 @@ struct DynamicPreviewPlayerCard: View {
         )
     }
 
+    nonisolated private static func ensureLegacyIOSAudioPlayable(_ url: URL, workingDir: URL) async -> URL {
+        guard ProcessInfo.processInfo.operatingSystemVersion.majorVersion < 16,
+              url.pathExtension.lowercased() == "mp4" else {
+            return url
+        }
+        return await Task.detached(priority: .userInitiated) {
+            try? FileManager.default.createDirectory(at: workingDir, withIntermediateDirectories: true)
+            let movDest = workingDir.appendingPathComponent("preview_ios15.mov")
+            try? FileManager.default.removeItem(at: movDest)
+            if (try? AppleMediaTranscoder.remuxPreviewMov(inputURL: url, outputURL: movDest)) != nil,
+               FileManager.default.fileExists(atPath: movDest.path) {
+                return movDest
+            }
+            return url
+        }.value
+    }
+
     nonisolated private static func extractNormalizedPreviewVideo(
         from sourceURL: URL,
         into destURL: URL
     ) throws -> URL {
         _ = try extractMotionVideo(inputPath: sourceURL.path, outputPath: destURL.path)
         return destURL
+    }
+}
+
+private struct HdrTagBadge: View {
+    let supported: Bool
+    var body: some View {
+        Label("HDR", systemImage: "sun.max.fill")
+            .font(.caption.weight(.semibold))
+            .padding(.horizontal, 10)
+            .padding(.vertical, 5)
+            .background(
+                (supported ? Color.livmoAccent : Color.orange).opacity(0.14),
+                in: Capsule()
+            )
+            .foregroundStyle(supported ? Color.livmoAccent : Color.orange)
     }
 }
 

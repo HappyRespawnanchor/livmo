@@ -89,6 +89,18 @@ final class AppleMediaTranscoder: FfiTranscoder, @unchecked Sendable {
         return try Data(contentsOf: outURL)
     }
 
+    /// Remux an MP4 preview clip into a native QuickTime `.mov` with standard Apple AAC-LC audio
+    /// (video stream copied bit-exact) so iOS 15 `AVPlayer` plays audio reliably for Android Motion Photos.
+    static func remuxPreviewMov(inputURL: URL, outputURL: URL) throws {
+        try remuxContainer(
+            inputURL: inputURL,
+            outputURL: outputURL,
+            fileType: .mov,
+            liveAssetId: nil,
+            stillImageTimeUs: nil
+        )
+    }
+
     /// Check whether ImageIO natively recognizes `{MakerApple}[17] == assetId` on `sourceURL`;
     /// if not (or if `preferHeic` is requested for iOS 15+ PhotoKit fallback), re-emit via ImageIO
     /// with canonical `kCGImagePropertyMakerAppleDictionary` metadata.
