@@ -177,11 +177,12 @@ object GalleryIndexCache {
         val movsByAssetId = HashMap<String, CachedVideoEntry>(snapshot.videos.size)
 
         for (video in snapshot.videos.values) {
+            if (video.assetId == GalleryScanner.NON_VIVO_MP4_MARKER) continue
             if (video.stemKey.isNotEmpty()) {
                 movsByStem.putIfAbsent(video.stemKey, video)
             }
             val aid = video.assetId?.lowercase()
-            if (!aid.isNullOrEmpty()) {
+            if (!aid.isNullOrEmpty() && video.assetId != GalleryScanner.VIVO_MP4_PAIR_MARKER) {
                 movsByAssetId.putIfAbsent(aid, video)
             }
         }
@@ -219,11 +220,13 @@ object GalleryIndexCache {
         val pairedVideoUri = paired?.let {
             ContentUris.withAppendedId(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, it.mediaId)
         }
+        val effectiveMotionVersion = motionVersion
+            ?: if (paired?.assetId == GalleryScanner.VIVO_MP4_PAIR_MARKER) "vivo_live" else null
         val report = FfiInspectReport(
             path = filePath ?: contentUri.toString(),
             kind = kind,
             imageFormat = imageFormat,
-            motionVersion = motionVersion,
+            motionVersion = effectiveMotionVersion,
             assetId = assetId,
             videoOffset = videoOffset?.toULong(),
             videoLength = videoLength?.toULong(),

@@ -24,6 +24,26 @@ pub fn has_vivo_ext_info_box(mp4_data: &[u8]) -> bool {
     })
 }
 
+/// Returns `true` if the MP4 is a companion video from a vivo two-file Live Photo pair
+/// (`.jpg` + `.mp4` sharing the same stem, where the `.mp4` carries `vivoMediaExtInfo`
+/// with `"live_photo"` metadata).
+pub fn has_vivo_live_photo_mp4_pair(mp4_data: &[u8]) -> bool {
+    let Ok(boxes) = iter_top_level_boxes_allowing_trailer(mp4_data) else {
+        return false;
+    };
+    boxes.iter().any(|b| {
+        if &b.box_type != b"uuid" {
+            return false;
+        }
+        let payload = b.payload(mp4_data);
+        payload.get(..16).is_some_and(|u| u == VIVO_EXT_INFO_UUID)
+            && (payload.windows(10).any(|w| w == b"live_photo")
+                || payload
+                    .windows(28)
+                    .any(|w| w == b"com.android.camera.livephoto"))
+    })
+}
+
 /// Build vivo's proprietary `uuid` (`vivoMediaExtInfo`) box to append to an embedded Motion Photo MP4.
 ///
 /// Layout observed on OriginOS (vivo S60 / X-series):

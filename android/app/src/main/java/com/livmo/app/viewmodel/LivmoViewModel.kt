@@ -94,22 +94,28 @@ data class MediaTaskItem(
     val isHuaweiLive: Boolean
         get() = report.kind == FfiMediaKind.MOTION_PHOTO && report.motionVersion == "huawei_live"
 
+    val isVivoLivePair: Boolean
+        get() = !isMotionPhoto && report.motionVersion == "vivo_live" &&
+            (pairedVideoPath != null || pairedVideoUri != null)
+
     val isVivoLive: Boolean
-        get() = report.kind == FfiMediaKind.MOTION_PHOTO && report.motionVersion == "vivo_live"
+        get() = (report.kind == FfiMediaKind.MOTION_PHOTO && report.motionVersion == "vivo_live") || isVivoLivePair
 
     val isGoogleMotion: Boolean
         get() = report.kind == FfiMediaKind.MOTION_PHOTO && !isHuaweiLive && !isVivoLive
 
     val isLivePhoto: Boolean
         get() = (report.kind == FfiMediaKind.LIVE_PHOTO_IMAGE || report.kind == FfiMediaKind.STILL_IMAGE) &&
+            !isVivoLivePair &&
             (pairedVideoPath != null || pairedVideoUri != null)
 
     fun alreadyMatchesTarget(target: TargetFormat): Boolean = when (target) {
         TargetFormat.Auto -> false
-        TargetFormat.LivePhoto -> isLivePhoto && !isMotionPhoto
+        TargetFormat.LivePhoto -> isLivePhoto && !isMotionPhoto &&
+            pairedVideoPath?.lowercase()?.endsWith(".mp4") != true
         TargetFormat.MotionPhoto -> isGoogleMotion && report.imageFormat == "jpeg"
         TargetFormat.HuaweiLive -> isHuaweiLive
-        TargetFormat.VivoLive -> isVivoLive
+        TargetFormat.VivoLive -> isMotionPhoto && report.motionVersion == "vivo_live"
     }
 }
 
@@ -1009,8 +1015,21 @@ class LivmoViewModel(application: Application) : AndroidViewModel(application) {
 
                                     when (resolvedTarget) {
                                         TargetFormat.LivePhoto -> {
+                                            val motionInputPath = if (resolvedVideoPath != null) {
+                                                val bridgeDir = File(itemTempDir, "pair_bridge").apply { mkdirs() }
+                                                convertLiveToMotion(
+                                                    imagePath = resolvedInputPath,
+                                                    videoPath = resolvedVideoPath,
+                                                    outputDir = bridgeDir.absolutePath,
+                                                    overwrite = true,
+                                                    mode = mode,
+                                                    transcoder = tc,
+                                                ).outputPath
+                                            } else {
+                                                resolvedInputPath
+                                            }
                                             val res = convertMotionToLive(
-                                                inputPath = resolvedInputPath,
+                                                inputPath = motionInputPath,
                                                 outputDir = itemOutDir.absolutePath,
                                                 overwrite = true,
                                                 assetId = null,

@@ -290,7 +290,7 @@ struct ExtractMotionVideoIntent: AppIntent {
     }
 }
 
-private func buildLivePhotoPairNatively(
+func buildLivePhotoPairNatively(
     imageURL: URL,
     videoURL: URL,
     outDir: URL,

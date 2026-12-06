@@ -64,6 +64,15 @@ object GalleryScanner {
     private const val CHECKPOINT_INTERVAL = 300
     private const val PRECHECK_HEAD_BYTES = 131_072
     private const val PRECHECK_TAIL_BYTES = 256
+    private const val VIVO_MP4_TAIL_BYTES = 4096
+    private const val MAX_VIVO_MP4_BYTES = 67_108_864L // 64 MiB
+
+    internal const val VIVO_MP4_PAIR_MARKER = "__vivo_live_mp4__"
+    internal const val NON_VIVO_MP4_MARKER = "__not_vivo_mp4__"
+
+    private val VIVO_EXT_BYTES = "vivoMediaExtInfo".toByteArray(Charsets.US_ASCII)
+    private val VIVO_LIVE_PHOTO_BYTES = "live_photo".toByteArray(Charsets.US_ASCII)
+    private val VIVO_CAM_LIVEPHOTO_BYTES = "com.android.camera.livephoto".toByteArray(Charsets.US_ASCII)
 
     private val HEAD_SIGNATURES = listOf(
         "MotionPhoto",
@@ -93,12 +102,15 @@ object GalleryScanner {
         val resolver = context.contentResolver
         if (!tempCacheDir.exists()) tempCacheDir.mkdirs()
 
-        // 1. Query .mov video candidates and diff against cached index
+        // 1. Query .mov and small .mp4 video candidates and diff against cached index
         val videoMap = ConcurrentHashMap<Long, CachedVideoEntry>()
         val pendingVideos = mutableListOf<MediaStoreVideoRow>()
+        val pendingMp4s = mutableListOf<MediaStoreVideoRow>()
 
         val videoSelection =
-            "(${MediaStore.Video.Media.MIME_TYPE} = ? OR LOWER(${MediaStore.Video.Media.DISPLAY_NAME}) LIKE '%.mov') AND ${MediaStore.Video.Media.SIZE} > 0"
+            "((${MediaStore.Video.Media.MIME_TYPE} = ? OR LOWER(${MediaStore.Video.Media.DISPLAY_NAME}) LIKE '%.mov') " +
+                "OR (LOWER(${MediaStore.Video.Media.DISPLAY_NAME}) LIKE '%.mp4' AND ${MediaStore.Video.Media.SIZE} <= $MAX_VIVO_MP4_BYTES)) " +
+                "AND ${MediaStore.Video.Media.SIZE} > 0"
         val videoProjection = arrayOf(
             MediaStore.Video.Media._ID,
             MediaStore.Video.Media.DISPLAY_NAME,
@@ -125,7 +137,10 @@ object GalleryScanner {
             while (cursor.moveToNext()) {
                 currentCoroutineContext().ensureActive()
                 val name = cursor.getString(nameCol) ?: continue
-                if (!name.lowercase().endsWith(".mov")) continue
+                val lowerName = name.lowercase()
+                val isMov = lowerName.endsWith(".mov")
+                val isMp4 = lowerName.endsWith(".mp4")
+                if (!isMov && !isMp4) continue
                 val vidId = cursor.getLong(idCol)
                 val size = if (sizeCol >= 0) cursor.getLong(sizeCol) else 0L
                 val dateModified = if (modCol >= 0) cursor.getLong(modCol) else 0L
@@ -137,7 +152,7 @@ object GalleryScanner {
                 if (cached != null && cached.dateModified == dateModified && cached.size == size) {
                     videoMap[vidId] = if (cached.stemKey == stemKey) cached else cached.copy(stemKey = stemKey)
                 } else {
-                    pendingVideos += MediaStoreVideoRow(
+                    val row = MediaStoreVideoRow(
                         mediaId = vidId,
                         displayName = name,
                         dataPath = dataPath,
@@ -145,6 +160,11 @@ object GalleryScanner {
                         size = size,
                         stemKey = stemKey,
                     )
+                    if (isMov) {
+                        pendingVideos += row
+                    } else {
+                        pendingMp4s += row
+                    }
                 }
             }
         }
@@ -188,13 +208,18 @@ object GalleryScanner {
         val movStems = HashSet<String>(videoMap.size)
         val movAssetIds = HashSet<String>(videoMap.size)
         for (video in videoMap.values) {
+            if (video.assetId == NON_VIVO_MP4_MARKER) continue
             if (video.stemKey.isNotEmpty()) movStems += video.stemKey
-            video.assetId?.lowercase()?.takeIf { it.isNotEmpty() }?.let { movAssetIds += it }
+            val aid = video.assetId?.lowercase()
+            if (!aid.isNullOrEmpty() && video.assetId != VIVO_MP4_PAIR_MARKER) {
+                movAssetIds += aid
+            }
         }
 
         // 2. Query candidate image rows (excluding PNG/GIF/WebP/tiny thumbnails in SQL)
         val imageMap = ConcurrentHashMap<Long, CachedImageEntry>()
         val pendingImages = mutableListOf<MediaStoreImageRow>()
+        val allImageStems = HashSet<String>()
         val dynamicCount = AtomicInteger(0)
 
         val imageSelection =
@@ -234,6 +259,7 @@ object GalleryScanner {
                 val size = if (sizeCol >= 0) cursor.getLong(sizeCol) else 0L
                 val relPath = if (relCol >= 0) cursor.getString(relCol) else null
                 val stemKey = computeStemKey(name, relPath, dataPath)
+                if (stemKey.isNotEmpty()) allImageStems += stemKey
 
                 val cached = initialSnapshot.images[imgId]
                 if (cached != null && cached.dateModified == dateModified && cached.size == size) {
@@ -253,6 +279,46 @@ object GalleryScanner {
                         stemKey = stemKey,
                     )
                 }
+            }
+        }
+
+        // 2b. Check small .mp4 files ONLY if they share a stem with an image (old vivo .jpg + .mp4 pairs)
+        val matchedMp4s = pendingMp4s.filter { it.stemKey.isNotEmpty() && allImageStems.contains(it.stemKey) }
+        if (matchedMp4s.isNotEmpty()) {
+            val semaphore = Semaphore(PARALLEL_WORKERS)
+            coroutineScope {
+                matchedMp4s.map { row ->
+                    async(Dispatchers.IO) {
+                        semaphore.withPermit {
+                            val uri = ContentUris.withAppendedId(
+                                MediaStore.Video.Media.EXTERNAL_CONTENT_URI,
+                                row.mediaId
+                            )
+                            val isVivo = precheckVivoLiveMp4(context, uri, row.dataPath)
+                            val readablePath = row.dataPath?.takeIf { File(it).canRead() }
+                            videoMap[row.mediaId] = CachedVideoEntry(
+                                mediaId = row.mediaId,
+                                dateModified = row.dateModified,
+                                size = row.size,
+                                displayName = row.displayName,
+                                filePath = readablePath,
+                                stemKey = row.stemKey,
+                                assetId = if (isVivo) VIVO_MP4_PAIR_MARKER else NON_VIVO_MP4_MARKER,
+                            )
+                            if (isVivo) {
+                                synchronized(movStems) { movStems += row.stemKey }
+                            }
+                        }
+                    }
+                }.awaitAll()
+            }
+            // Recount dynamicCount if any already-cached still images now pair with a newly detected vivo .mp4
+            if (movStems.isNotEmpty()) {
+                var recounted = 0
+                for (entry in imageMap.values) {
+                    if (isDynamicEntry(entry, movStems, movAssetIds)) recounted++
+                }
+                dynamicCount.set(recounted)
             }
         }
 
@@ -472,6 +538,49 @@ object GalleryScanner {
                 }
             } ?: true
         }.getOrDefault(true)
+    }
+
+    private fun precheckVivoLiveMp4(
+        context: Context,
+        uri: Uri,
+        dataPath: String?,
+    ): Boolean {
+        fun hasVivoLiveTag(tail: ByteArray): Boolean {
+            return indexOfBytes(tail, VIVO_EXT_BYTES) >= 0 &&
+                (indexOfBytes(tail, VIVO_LIVE_PHOTO_BYTES) >= 0 ||
+                    indexOfBytes(tail, VIVO_CAM_LIVEPHOTO_BYTES) >= 0)
+        }
+
+        if (!dataPath.isNullOrBlank()) {
+            val f = File(dataPath)
+            if (f.canRead()) {
+                return runCatching {
+                    RandomAccessFile(f, "r").use { raf ->
+                        val len = raf.length()
+                        val tailLen = minOf(len, VIVO_MP4_TAIL_BYTES.toLong()).toInt()
+                        val tail = ByteArray(tailLen)
+                        raf.seek(len - tailLen)
+                        raf.readFully(tail)
+                        hasVivoLiveTag(tail)
+                    }
+                }.getOrDefault(false)
+            }
+        }
+
+        return runCatching {
+            context.contentResolver.openFileDescriptor(uri, "r")?.use { pfd ->
+                FileInputStream(pfd.fileDescriptor).channel.use { ch ->
+                    val len = ch.size()
+                    val tailLen = minOf(len, VIVO_MP4_TAIL_BYTES.toLong()).toInt()
+                    val tailBuf = ByteBuffer.allocate(tailLen)
+                    ch.position(len - tailLen)
+                    while (tailBuf.hasRemaining()) {
+                        if (ch.read(tailBuf) <= 0) break
+                    }
+                    hasVivoLiveTag(tailBuf.array().copyOf(tailBuf.position()))
+                }
+            } ?: false
+        }.getOrDefault(false)
     }
 
     private fun containsAnySignature(data: ByteArray, signatures: List<ByteArray>): Boolean {

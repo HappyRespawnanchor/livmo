@@ -105,7 +105,8 @@ struct MediaTaskItem: Identifiable, Equatable {
         case .auto:
             return false
         case .livePhoto:
-            return isLivePhoto && !isMotionPhoto
+            let isMp4Pair = pairedVideoURL?.pathExtension.lowercased() == "mp4"
+            return isLivePhoto && !isMotionPhoto && !isMp4Pair
         case .motionPhoto:
             return isGoogleMotion && imageFormat == "jpeg"
         case .huaweiLive:
@@ -1201,14 +1202,29 @@ final class LivmoStore: ObservableObject {
 
         switch resolvedTarget {
         case .livePhoto:
-            let res = try convertMotionToLive(
-                inputPath: resolvedInputURL.path,
-                outputDir: itemOutDir.path,
-                overwrite: true,
-                assetId: nil,
-                mode: mode,
-                transcoder: transcoder
-            )
+            let res: FfiLivePhotoOutput
+            if let pairedVid = resolvedVideoURL {
+                let pair = try buildLivePhotoPairNatively(
+                    imageURL: resolvedInputURL,
+                    videoURL: pairedVid,
+                    outDir: itemOutDir,
+                    stillImageTimeUs: item.presentationTimestampUs ?? 0
+                )
+                res = FfiLivePhotoOutput(
+                    imagePath: pair.imageURL.path,
+                    videoPath: pair.videoURL.path,
+                    assetId: pair.assetId
+                )
+            } else {
+                res = try convertMotionToLive(
+                    inputPath: resolvedInputURL.path,
+                    outputDir: itemOutDir.path,
+                    overwrite: true,
+                    assetId: nil,
+                    mode: mode,
+                    transcoder: transcoder
+                )
+            }
             let imgOut = URL(fileURLWithPath: res.imagePath)
             let vidOut = URL(fileURLWithPath: res.videoPath)
             outs = [imgOut, vidOut]

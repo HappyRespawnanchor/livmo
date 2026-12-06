@@ -23,7 +23,7 @@ use crate::types::{
     ConvertMode, ConvertOptions, ImageFormat, InspectReport, LivePhotoOutput, MediaKind,
     MediaTranscoder, MotionPhotoOutput, MotionPhotoVersion,
 };
-use crate::vivo::{build_vivo_ext_info_box, has_vivo_ext_info_box};
+use crate::vivo::{build_vivo_ext_info_box, has_vivo_ext_info_box, has_vivo_live_photo_mp4_pair};
 use crate::xmp::{
     build_gainmap_only_xmp, build_motion_photo_xmp_with_gainmap,
     build_vivo_motion_photo_xmp_with_gainmap, parse_motion_photo_xmp, strip_motion_photo_xmp,
@@ -795,20 +795,28 @@ pub fn find_live_photo_video_pair(image_path: &Path) -> Option<PathBuf> {
         }
     }
 
-    // Fallback: case-insensitive scan of directory entries matching `<stem>.mov`.
+    // Fallback: case-insensitive scan of directory entries matching `<stem>.mov` (or old vivo `<stem>.mp4`).
     let mut sibling_movs = Vec::new();
+    let mut sibling_mp4_match: Option<PathBuf> = None;
     if let Ok(entries) = fs::read_dir(parent) {
         for entry in entries.flatten() {
             let p = entry.path();
-            if p.is_file()
-                && p.extension()
-                    .and_then(|e| e.to_str())
-                    .is_some_and(|e| e.eq_ignore_ascii_case("mov"))
-            {
+            if !p.is_file() {
+                continue;
+            }
+            let Some(ext) = p.extension().and_then(|e| e.to_str()) else {
+                continue;
+            };
+            if ext.eq_ignore_ascii_case("mov") {
                 if p.file_stem().and_then(|s| s.to_str()) == Some(stem) {
                     return Some(p);
                 }
                 sibling_movs.push(p);
+            } else if ext.eq_ignore_ascii_case("mp4")
+                && p.file_stem().and_then(|s| s.to_str()) == Some(stem)
+                && sibling_mp4_match.is_none()
+            {
+                sibling_mp4_match = Some(p);
             }
         }
     }
@@ -829,6 +837,23 @@ pub fn find_live_photo_video_pair(image_path: &Path) -> Option<PathBuf> {
                 return Some(mov);
             }
         }
+    }
+
+    // Older vivo two-file Live Photo pair: `<stem>.jpg` + `<stem>.mp4` carrying `vivoMediaExtInfo` live_photo metadata.
+    for ext in ["mp4", "MP4", "Mp4"] {
+        let candidate = parent.join(format!("{stem}.{ext}"));
+        if candidate.is_file()
+            && let Ok(bytes) = fs::read(&candidate)
+            && has_vivo_live_photo_mp4_pair(&bytes)
+        {
+            return Some(candidate);
+        }
+    }
+    if let Some(mp4) = sibling_mp4_match
+        && let Ok(bytes) = fs::read(&mp4)
+        && has_vivo_live_photo_mp4_pair(&bytes)
+    {
+        return Some(mp4);
     }
 
     None
