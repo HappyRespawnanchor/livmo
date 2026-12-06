@@ -314,6 +314,7 @@ struct GalleryTabView: View {
                                 GalleryPhotoTile(
                                     item: item,
                                     isSelectionMode: store.isGallerySelectionMode,
+                                    isFocused: !store.isGallerySelectionMode && store.selectedItemID == item.id,
                                     onPrimaryTap: {
                                         if store.isGallerySelectionMode {
                                             store.toggleGallerySelection(item.id)
@@ -546,12 +547,13 @@ private struct FilterPill: View {
 private struct GalleryPhotoTile: View, Equatable {
     let item: MediaTaskItem
     let isSelectionMode: Bool
+    let isFocused: Bool
     let onPrimaryTap: () -> Void
     let onInspect: () -> Void
     let onStartSelectionWithItem: () -> Void
 
     static func == (lhs: GalleryPhotoTile, rhs: GalleryPhotoTile) -> Bool {
-        lhs.item == rhs.item && lhs.isSelectionMode == rhs.isSelectionMode
+        lhs.item == rhs.item && lhs.isSelectionMode == rhs.isSelectionMode && lhs.isFocused == rhs.isFocused
     }
 
     @State private var thumbnail: UIImage? = nil
@@ -591,7 +593,7 @@ private struct GalleryPhotoTile: View, Equatable {
                 VStack {
                     HStack {
                         Spacer()
-                        if isSelectionMode || item.selected {
+                        if isSelectionMode || item.selected || isFocused {
                             selectionIndicator
                                 .padding(6)
                         }
@@ -648,12 +650,12 @@ private struct GalleryPhotoTile: View, Equatable {
             .padding(.vertical, 4)
         }
         .background(
-            item.selected ? Color.livmoAccent.opacity(0.16) : Color(.secondarySystemGroupedBackground),
+            (item.selected || isFocused) ? Color.livmoAccent.opacity(0.16) : Color(.secondarySystemGroupedBackground),
             in: RoundedRectangle(cornerRadius: 14)
         )
         .overlay(
             RoundedRectangle(cornerRadius: 14)
-                .strokeBorder(item.selected ? Color.livmoAccent : Color.clear, lineWidth: 2)
+                .strokeBorder((item.selected || isFocused) ? Color.livmoAccent : Color.clear, lineWidth: 2)
         )
         .clipShape(RoundedRectangle(cornerRadius: 14))
         .contextMenu {
@@ -685,7 +687,7 @@ private struct GalleryPhotoTile: View, Equatable {
 
     @ViewBuilder
     private var selectionIndicator: some View {
-        if item.selected {
+        if item.selected || isFocused {
             Image(systemName: "checkmark.circle.fill")
                 .font(.title3)
                 .foregroundStyle(Color.livmoAccent)

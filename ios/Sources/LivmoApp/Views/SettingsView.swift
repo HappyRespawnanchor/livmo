@@ -99,7 +99,7 @@ struct SettingsView: View {
                                 }
                                 Spacer()
                                 Image(systemName: "arrow.clockwise")
-                                    .foregroundStyle(.secondary)
+                                    .foregroundStyle(Color.livmoAccent)
                             }
                         }
                         .buttonStyle(.plain)
@@ -123,7 +123,7 @@ struct SettingsView: View {
                             }
                             Spacer()
                             Image(systemName: "trash")
-                                .foregroundStyle(.secondary)
+                                .foregroundStyle(.red)
                         }
                     }
                     .buttonStyle(.plain)

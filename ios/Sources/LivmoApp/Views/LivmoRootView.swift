@@ -349,21 +349,27 @@ struct LivmoConversionDock: View {
                     }
                 }
             } else if convertibleCount > 0 || !shareableURLs.isEmpty {
+                let allMatchTarget = !targetItems.isEmpty && targetItems.allSatisfy { $0.alreadyMatchesTarget(store.targetFormat) }
                 HStack(spacing: 10) {
                     if convertibleCount > 0 {
                         Button(action: onConvert) {
                             HStack(spacing: 6) {
-                                Image(systemName: "arrow.triangle.2.circlepath")
+                                Image(systemName: allMatchTarget ? "checkmark.circle" : "arrow.triangle.2.circlepath")
                                     .font(.subheadline.weight(.bold))
-                                Text(L10n.convertButtonTitle(targetLabel: resolvedTargetLabel, count: convertibleCount))
-                                    .font(.subheadline.weight(.semibold))
-                                    .lineLimit(1)
+                                Text(
+                                    allMatchTarget
+                                        ? L10n.s("已是目标格式（无需转换）", "Already \(resolvedTargetLabel)")
+                                        : L10n.convertButtonTitle(targetLabel: resolvedTargetLabel, count: convertibleCount)
+                                )
+                                .font(.subheadline.weight(.semibold))
+                                .lineLimit(1)
                             }
-                            .foregroundStyle(.white)
+                            .foregroundStyle(allMatchTarget ? Color.secondary : Color.white)
                             .frame(maxWidth: .infinity)
                             .padding(.vertical, 8)
                         }
-                        .livmoGlassButtonStyle(prominent: true)
+                        .livmoGlassButtonStyle(prominent: !allMatchTarget)
+                        .disabled(allMatchTarget)
                     }
 
                     if !shareableURLs.isEmpty {
@@ -473,19 +479,23 @@ struct InspectorPaneView: View {
                         .livmoGlassButtonStyle()
                     } else if item.isConvertible, let onRetry {
                         let targetLabel = store.resolvedConvertLabel(for: [item])
+                        let isAlreadyTarget = item.alreadyMatchesTarget(store.targetFormat)
+                        let isDisabled = store.isProcessing || isAlreadyTarget
                         Button(action: onRetry) {
                             Label(
                                 item.status == .converting
                                     ? L10n.s("正在转换…", "Converting…")
-                                    : L10n.s("转换为\(targetLabel)", "Convert to \(targetLabel)"),
-                                systemImage: "arrow.triangle.2.circlepath"
+                                    : isAlreadyTarget
+                                        ? L10n.s("已是目标格式（无需转换）", "Already \(targetLabel)")
+                                        : L10n.s("转换为\(targetLabel)", "Convert to \(targetLabel)"),
+                                systemImage: isAlreadyTarget ? "checkmark.circle" : "arrow.triangle.2.circlepath"
                             )
-                            .foregroundStyle(.white)
+                            .foregroundStyle(isDisabled ? Color.secondary : Color.white)
                             .frame(maxWidth: .infinity)
                             .padding(.vertical, 6)
                         }
-                        .livmoGlassButtonStyle(prominent: true)
-                        .disabled(store.isProcessing || item.alreadyMatchesTarget(store.targetFormat))
+                        .livmoGlassButtonStyle(prominent: !isDisabled)
+                        .disabled(isDisabled)
                     }
 
                     if !item.outputURLs.isEmpty {

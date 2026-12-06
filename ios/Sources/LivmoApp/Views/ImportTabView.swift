@@ -181,36 +181,34 @@ struct ImportTabView: View {
     private var emptyPlaceholder: some View {
         GeometryReader { proxy in
             let isCompactHeight = proxy.size.height < 220
-            ScrollView {
-                Group {
-                    if isCompactHeight {
-                        HStack(spacing: 14) {
-                            starIcon(size: 44, iconSize: 20)
-                            VStack(alignment: .leading, spacing: 4) {
-                                Text(L10n.emptyTitle)
-                                    .font(.headline)
-                                Text(L10n.emptyDesc)
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                            }
-                            Spacer(minLength: 0)
-                        }
-                        .padding(16)
-                    } else {
-                        VStack(spacing: 12) {
-                            starIcon(size: 60, iconSize: 28)
+            Group {
+                if isCompactHeight {
+                    HStack(spacing: 14) {
+                        starIcon(size: 44, iconSize: 20)
+                        VStack(alignment: .leading, spacing: 4) {
                             Text(L10n.emptyTitle)
                                 .font(.headline)
                             Text(L10n.emptyDesc)
-                                .font(.subheadline)
+                                .font(.caption)
                                 .foregroundStyle(.secondary)
-                                .multilineTextAlignment(.center)
                         }
-                        .padding(24)
+                        Spacer(minLength: 0)
                     }
+                    .padding(16)
+                } else {
+                    VStack(spacing: 12) {
+                        starIcon(size: 60, iconSize: 28)
+                        Text(L10n.emptyTitle)
+                            .font(.headline)
+                        Text(L10n.emptyDesc)
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                            .multilineTextAlignment(.center)
+                    }
+                    .padding(24)
                 }
-                .frame(maxWidth: .infinity, minHeight: proxy.size.height)
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 20))
         }
     }

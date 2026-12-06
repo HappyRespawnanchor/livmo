@@ -493,6 +493,8 @@ fun LivmoApp(vm: LivmoViewModel = viewModel()) {
             ModalBottomSheet(onDismissRequest = { showMobileInspector = false }) {
                 InspectorDetailPane(
                     item = state.selectedItem,
+                    targetFormat = state.targetFormat,
+                    isProcessing = state.isProcessing,
                     onRetry = { id -> vm.retryItem(id, isGallery = state.activeTab == AppTab.Gallery) },
                     onShare = shareOutputs,
                     modifier = Modifier.padding(bottom = 24.dp)
@@ -938,6 +940,8 @@ private fun GalleryTabContent(
             ) {
                 InspectorDetailPane(
                     item = state.selectedItem,
+                    targetFormat = state.targetFormat,
+                    isProcessing = state.isProcessing,
                     onRetry = onRetryItem,
                     onShare = onShare
                 )
@@ -1182,6 +1186,7 @@ private fun GalleryGridArea(
                         GalleryPhotoCard(
                             item = item,
                             isSelectionMode = state.isGallerySelectionMode,
+                            isFocused = !state.isGallerySelectionMode && state.selectedItemId == item.id,
                             onClick = {
                                 if (state.isGallerySelectionMode) {
                                     onToggleSelect(item)
@@ -1386,6 +1391,7 @@ private fun loadThumbnailBitmap(context: Context, item: MediaTaskItem, sizePx: I
 private fun GalleryPhotoCard(
     item: MediaTaskItem,
     isSelectionMode: Boolean,
+    isFocused: Boolean = false,
     onClick: () -> Unit,
     onInfoClick: () -> Unit,
 ) {
@@ -1394,7 +1400,7 @@ private fun GalleryPhotoCard(
     Card(
         shape = MaterialTheme.shapes.medium,
         colors = CardDefaults.cardColors(
-            containerColor = if (item.selected) {
+            containerColor = if (item.selected || isFocused) {
                 MaterialTheme.colorScheme.primaryContainer
             } else {
                 MaterialTheme.colorScheme.surfaceContainer
@@ -1446,7 +1452,7 @@ private fun GalleryPhotoCard(
                 }
 
                 // Selection indicator (top-right)
-                if (item.selected) {
+                if (item.selected || isFocused) {
                     Icon(
                         imageVector = Icons.Rounded.CheckCircle,
                         contentDescription = null,
@@ -1783,6 +1789,8 @@ private fun ImportTabContent(
             ) {
                 InspectorDetailPane(
                     item = state.selectedItem,
+                    targetFormat = state.targetFormat,
+                    isProcessing = state.isProcessing,
                     onRetry = onRetryItem,
                     onShare = onShare
                 )
@@ -2154,16 +2162,27 @@ private fun ConversionBottomDock(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     if (convertibleCount > 0) {
+                        val allMatchTarget = targetItems.isNotEmpty() && targetItems.all { it.alreadyMatchesTarget(targetFormat) }
+                        val isZh = Locale.getDefault().language.startsWith("zh")
                         Button(
                             onClick = onConvert,
+                            enabled = !allMatchTarget,
                             modifier = Modifier
                                 .weight(1f)
                                 .height(if (compact) 40.dp else 46.dp)
                         ) {
-                            Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Icon(
+                                imageVector = if (allMatchTarget) Icons.Rounded.Check else Icons.Rounded.PlayArrow,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
+                            )
                             Spacer(Modifier.width(4.dp))
                             Text(
-                                text = stringResource(R.string.convert_to_format, resolvedLabel, convertibleCount),
+                                text = if (allMatchTarget) {
+                                    if (isZh) "已是目标格式（无需转换）" else "Already $resolvedLabel"
+                                } else {
+                                    stringResource(R.string.convert_to_format, resolvedLabel, convertibleCount)
+                                },
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
@@ -2889,6 +2908,8 @@ private fun StatusLeadingIcon(status: TaskStatus, kind: FfiMediaKind) {
 @Composable
 private fun InspectorDetailPane(
     item: MediaTaskItem?,
+    targetFormat: TargetFormat = TargetFormat.Auto,
+    isProcessing: Boolean = false,
     onRetry: (String) -> Unit,
     onShare: (List<String>) -> Unit,
     modifier: Modifier = Modifier,
@@ -2953,8 +2974,10 @@ private fun InspectorDetailPane(
                 Text(stringResource(R.string.retry))
             }
         } else if (item.isConvertible && item.status != TaskStatus.Converting) {
+            val isAlreadyTarget = item.alreadyMatchesTarget(targetFormat)
             Button(
                 onClick = { onRetry(item.id) },
+                enabled = !isProcessing && !isAlreadyTarget,
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Icon(
@@ -2963,7 +2986,14 @@ private fun InspectorDetailPane(
                     modifier = Modifier.size(18.dp)
                 )
                 Spacer(Modifier.width(8.dp))
-                Text(if (isZh) "转换此照片" else "Convert this photo")
+                Text(
+                    when {
+                        isAlreadyTarget && isZh -> "已是目标格式（无需转换）"
+                        isAlreadyTarget -> "Already target format"
+                        isZh -> "转换此照片"
+                        else -> "Convert this photo"
+                    }
+                )
             }
         }
 
