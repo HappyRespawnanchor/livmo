@@ -1086,7 +1086,7 @@ class LivmoViewModel(application: Application) : AndroidViewModel(application) {
                                             if (saveGallery) {
                                                 savedUris += GalleryStorage.saveImageToGallery(ctx, File(res.outputPath), sourceDateTakenMs)
                                             }
-                                            infoMsg = if (isZh) "已转为 vivo 动态照片" else "Converted to vivo Live Photo"
+                                            infoMsg = if (isZh) "已转为新版 vivo 动态照片" else "Converted to vivo Live (New)"
                                         }
                                         TargetFormat.Auto -> error("Unreachable")
                                     }

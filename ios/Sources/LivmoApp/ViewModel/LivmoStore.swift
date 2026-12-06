@@ -84,8 +84,12 @@ struct MediaTaskItem: Identifiable, Equatable {
         kind == .motionPhoto && motionVersion == "huawei_live"
     }
 
+    var isVivoLivePair: Bool {
+        !isMotionPhoto && pairedVideoURL?.pathExtension.lowercased() == "mp4"
+    }
+
     var isVivoLive: Bool {
-        kind == .motionPhoto && motionVersion == "vivo_live"
+        (kind == .motionPhoto && motionVersion == "vivo_live") || isVivoLivePair
     }
 
     var isGoogleMotion: Bool {
@@ -93,11 +97,11 @@ struct MediaTaskItem: Identifiable, Equatable {
     }
 
     var isLivePhoto: Bool {
-        (kind == .livePhotoImage || kind == .stillImage) && (pairedVideoURL != nil || assetIdentifier != nil)
+        (kind == .livePhotoImage || kind == .stillImage) && !isVivoLivePair && (pairedVideoURL != nil || assetIdentifier != nil)
     }
 
     var isConvertible: Bool {
-        isMotionPhoto || isLivePhoto
+        isMotionPhoto || isLivePhoto || isVivoLivePair
     }
 
     func alreadyMatchesTarget(_ target: TargetFormat) -> Bool {
@@ -105,14 +109,13 @@ struct MediaTaskItem: Identifiable, Equatable {
         case .auto:
             return false
         case .livePhoto:
-            let isMp4Pair = pairedVideoURL?.pathExtension.lowercased() == "mp4"
-            return isLivePhoto && !isMotionPhoto && !isMp4Pair
+            return isLivePhoto && !isMotionPhoto
         case .motionPhoto:
             return isGoogleMotion && imageFormat == "jpeg"
         case .huaweiLive:
             return isHuaweiLive
         case .vivoLive:
-            return isVivoLive
+            return kind == .motionPhoto && motionVersion == "vivo_live"
         }
     }
 
@@ -1281,7 +1284,7 @@ final class LivmoStore: ObservableObject {
             if saveToPhotos {
                 try await PhotosGalleryService.saveMotionPhotoToLibrary(imageURL: vivoOut)
             }
-            msg = L10n.s("已转为 vivo 动态照片", "Converted to vivo Live Photo")
+            msg = L10n.s("已转为新版 vivo 动态照片", "Converted to vivo Live (New)")
         case .auto:
             fatalError("Unreachable")
         }

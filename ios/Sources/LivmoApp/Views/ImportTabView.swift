@@ -356,8 +356,11 @@ private struct ImportQueueRow: View {
         if item.isHuaweiLive {
             return L10n.s("华为动态照片 · 点击可预览", "Huawei Dynamic Photo · Tap to preview")
         }
+        if item.isVivoLivePair {
+            return L10n.s("旧版 vivo 动态（照片+视频）· 点击可预览", "vivo Live (Legacy) · Tap to preview")
+        }
         if item.isVivoLive {
-            return L10n.s("vivo 动态照片 · 点击可预览", "vivo Live Photo · Tap to preview")
+            return L10n.s("新版 vivo 动态 · 点击可预览", "vivo Live (New) · Tap to preview")
         }
         if item.isMotionPhoto {
             return L10n.s("谷歌/通用动态照片 · 点击可预览", "Google Motion Photo · Tap to preview")

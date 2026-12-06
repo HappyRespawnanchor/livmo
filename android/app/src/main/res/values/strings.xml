@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Livmo</string>
-    <string name="tagline">4-Way Live &amp; Motion Photo Converter</string>
+    <string name="tagline">Live &amp; Motion Photo Converter</string>
 
     <string name="tab_gallery">Gallery</string>
     <string name="tab_import">Import</string>
@@ -62,7 +62,8 @@
 
     <string name="kind_motion">Google Motion</string>
     <string name="kind_huawei_live">Huawei Dynamic</string>
-    <string name="kind_vivo_live">vivo Live</string>
+    <string name="kind_vivo_live">vivo Live (New)</string>
+    <string name="kind_vivo_legacy">vivo Live (Legacy)</string>
     <string name="kind_live">Apple Live</string>
     <string name="kind_still">Still Photo</string>
     <string name="kind_video">Video</string>
@@ -101,5 +102,5 @@
     <string name="target_format_live">Apple Live</string>
     <string name="target_format_motion">Google Motion</string>
     <string name="target_format_huawei">Huawei Dynamic</string>
-    <string name="target_format_vivo">vivo Live</string>
+    <string name="target_format_vivo">vivo Live (New)</string>
 </resources>

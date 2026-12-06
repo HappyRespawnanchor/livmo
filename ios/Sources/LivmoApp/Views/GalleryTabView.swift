@@ -576,6 +576,7 @@ private struct GalleryPhotoTile: View, Equatable {
 
     private var badgeTitle: String {
         if item.isHuaweiLive { return L10n.kindHuaweiLive }
+        if item.isVivoLivePair { return L10n.kindVivoLegacy }
         if item.isVivoLive { return L10n.kindVivoLive }
         if item.isMotionPhoto { return L10n.kindMotion }
         return L10n.kindLive

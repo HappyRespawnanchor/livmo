@@ -530,6 +530,7 @@ struct InspectorPaneView: View {
 
     private func friendlyKindLabel(_ item: MediaTaskItem) -> String {
         if item.isHuaweiLive { return L10n.kindHuaweiLive }
+        if item.isVivoLivePair { return L10n.kindVivoLegacy }
         if item.isVivoLive { return L10n.kindVivoLive }
         if item.isMotionPhoto { return L10n.kindMotion }
         if item.isLivePhoto { return L10n.kindLive }

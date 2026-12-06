@@ -1465,6 +1465,7 @@ private fun GalleryPhotoCard(
                     Text(
                         text = when {
                             item.isHuaweiLive -> stringResource(R.string.kind_huawei_live)
+                            item.isVivoLivePair -> stringResource(R.string.kind_vivo_legacy)
                             item.isVivoLive -> stringResource(R.string.kind_vivo_live)
                             item.isMotionPhoto -> stringResource(R.string.kind_motion)
                             else -> stringResource(R.string.kind_live)
@@ -2968,7 +2969,7 @@ private fun InspectorDetailPane(
             }
         }
 
-        if (item.isMotionPhoto || item.isLivePhoto) {
+        if (item.isMotionPhoto || item.isLivePhoto || item.isVivoLivePair) {
             DynamicPreviewCard(item = item)
         }
 
@@ -3291,7 +3292,8 @@ private fun formatSize(bytes: ULong): String {
 private fun friendlyKindLabel(item: MediaTaskItem, isZh: Boolean): String {
     return when {
         item.isHuaweiLive -> if (isZh) "华为动态照片" else "Huawei Dynamic"
-        item.isVivoLive -> if (isZh) "vivo 动态照片" else "vivo Live"
+        item.isVivoLivePair -> if (isZh) "旧版 vivo 动态" else "vivo Live (Legacy)"
+        item.isVivoLive -> if (isZh) "新版 vivo 动态" else "vivo Live (New)"
         item.isMotionPhoto -> if (isZh) "谷歌动态照片" else "Google Motion"
         item.isLivePhoto -> if (isZh) "苹果实况照片" else "Apple Live"
         item.report.kind == FfiMediaKind.LIVE_PHOTO_VIDEO || item.report.kind == FfiMediaKind.VIDEO ->
@@ -3305,7 +3307,8 @@ private fun kindSummary(item: MediaTaskItem): String {
     val isZh = LocalConfiguration.current.locales[0]?.language?.startsWith("zh") == true
     return when {
         item.isHuaweiLive -> if (isZh) "华为动态照片 · 可无损互转" else "Huawei Dynamic Photo · Ready"
-        item.isVivoLive -> if (isZh) "vivo 动态照片 · 可无损互转" else "vivo Live Photo · Ready"
+        item.isVivoLivePair -> if (isZh) "旧版 vivo 动态（照片+视频）· 可无损互转" else "vivo Live (Legacy) · Ready"
+        item.isVivoLive -> if (isZh) "新版 vivo 动态 · 可无损互转" else "vivo Live (New) · Ready"
         item.isMotionPhoto -> if (isZh) "谷歌动态照片 · 可无损互转" else "Google Motion Photo · Ready"
         item.isLivePhoto -> {
             val pairedName = item.pairedVideoPath?.let { File(it).name }

@@ -24,7 +24,7 @@ enum L10n {
     }
 
     static let appName = "Livmo"
-    static var tagline: String { s("实况与动态照片四向无损互转", "4-Way Live & Motion Photo Converter") }
+    static var tagline: String { s("实况与动态照片无损互转", "Live & Motion Photo Converter") }
 
     static var tabImport: String { s("导入", "Import") }
     static var tabGallery: String { s("相册", "Gallery") }
@@ -124,7 +124,8 @@ enum L10n {
 
     static var kindMotion: String { s("谷歌/通用动态", "Google Motion") }
     static var kindHuaweiLive: String { s("华为动态照片", "Huawei Dynamic") }
-    static var kindVivoLive: String { s("vivo 动态照片", "vivo Live") }
+    static var kindVivoLive: String { s("新版 vivo 动态", "vivo Live (New)") }
+    static var kindVivoLegacy: String { s("旧版 vivo 动态", "vivo Live (Legacy)") }
     static var kindLive: String { s("苹果实况照片", "Apple Live") }
     static var kindStill: String { s("普通照片", "Still Photo") }
     static var kindVideo: String { s("视频", "Video") }
@@ -136,7 +137,7 @@ enum L10n {
     static var targetFormatLive: String { s("苹果实况照片", "Apple Live") }
     static var targetFormatMotion: String { s("谷歌/通用动态", "Google Motion") }
     static var targetFormatHuawei: String { s("华为动态照片", "Huawei Dynamic") }
-    static var targetFormatVivo: String { s("vivo 动态照片", "vivo Live") }
+    static var targetFormatVivo: String { s("新版 vivo 动态", "vivo Live (New)") }
     static var compatMode: String { s("兼容模式", "Compatibility Mode") }
     static var compatSubtitle: String {
         s("自动适配 HEIC 图片与特殊音频编码（视频流 100% 无损直拷）", "Adapt HEIC & incompatible audio via ImageIO/AVFoundation (video copied bit-exact)")

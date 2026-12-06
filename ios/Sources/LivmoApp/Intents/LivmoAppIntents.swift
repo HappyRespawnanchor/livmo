@@ -19,7 +19,7 @@ enum ShortcutTargetFormatAppEnum: String, AppEnum {
         .livePhoto: "苹果实况照片 (Live Photo)",
         .motionPhoto: "谷歌动态照片 (Motion Photo)",
         .huaweiLive: "华为动态照片",
-        .vivoLive: "vivo 动态照片",
+        .vivoLive: "新版 vivo 动态",
     ]
 }
 
