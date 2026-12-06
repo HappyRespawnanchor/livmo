@@ -245,8 +245,12 @@ final class AppleMediaTranscoder: FfiTranscoder, @unchecked Sendable {
         var audioInput: AVAssetWriterInput?
 
         if let audioTrack = audioTracks.first {
+            let (_, channels) = resolveAudioParams(track: audioTrack)
+            let targetSampleRate: Double = 44_100
             let pcmSettings: [String: Any] = [
                 AVFormatIDKey: kAudioFormatLinearPCM,
+                AVSampleRateKey: targetSampleRate,
+                AVNumberOfChannelsKey: channels,
                 AVLinearPCMBitDepthKey: 16,
                 AVLinearPCMIsFloatKey: false,
                 AVLinearPCMIsBigEndianKey: false,
@@ -255,12 +259,11 @@ final class AppleMediaTranscoder: FfiTranscoder, @unchecked Sendable {
             let aOut = AVAssetReaderTrackOutput(track: audioTrack, outputSettings: pcmSettings)
             aOut.alwaysCopiesSampleData = false
             if reader.canAdd(aOut) {
-                let (sampleRate, channels) = resolveAudioParams(track: audioTrack)
                 let aacSettings: [String: Any] = [
                     AVFormatIDKey: kAudioFormatMPEG4AAC,
-                    AVSampleRateKey: sampleRate,
+                    AVSampleRateKey: targetSampleRate,
                     AVNumberOfChannelsKey: channels,
-                    AVEncoderBitRateKey: 128_000,
+                    AVEncoderBitRateKey: channels == 1 ? 64_000 : 128_000,
                 ]
                 let aIn = AVAssetWriterInput(mediaType: .audio, outputSettings: aacSettings)
                 aIn.expectsMediaDataInRealTime = false

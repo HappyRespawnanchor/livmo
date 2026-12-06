@@ -5,9 +5,11 @@ import android.app.RecoverableSecurityException
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.ImageDecoder
 import android.graphics.Matrix
 import android.graphics.SurfaceTexture
+import android.media.ExifInterface
 import android.media.MediaPlayer
 import android.net.Uri
 import android.os.Build
@@ -93,7 +95,9 @@ import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.UploadFile
+import androidx.compose.material.icons.rounded.WbSunny
 import androidx.compose.material3.AssistChip
+import androidx.compose.material3.AssistChipDefaults
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -780,6 +784,8 @@ private fun GalleryTabContent(
                     isError = state.statusBannerIsError,
                     showRetryFailed = state.lastFailedIds.isNotEmpty() && !state.isProcessing,
                     onRetryFailed = onRetryFailed,
+                    showDeleteOriginals = state.lastConvertedOriginalUris.isNotEmpty() && !state.isProcessing,
+                    onDeleteOriginals = onDeleteOriginals,
                     onDismiss = onDismissBanner
                 )
                 Spacer(Modifier.weight(1f))
@@ -3056,11 +3062,14 @@ private fun InspectorDetailPane(
     }
 
     val context = LocalContext.current
-    val isZh = LocalConfiguration.current.locales[0]?.language?.startsWith("zh") == true
+    val currentLocale = LocalConfiguration.current.locales[0] ?: Locale.getDefault()
+    val isZh = currentLocale.language.startsWith("zh")
     val hdrSupported = Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE
-    val hasHdrGainMap by produceState(initialValue = false, item.id) {
-        value = withContext(Dispatchers.IO) { detectItemHdrGainMap(context, item) }
+    val assetDetails by produceState<AndroidAssetDetails?>(initialValue = null, item.id) {
+        value = withContext(Dispatchers.IO) { loadAndroidAssetDetails(context, item) }
     }
+    val hasHdrGainMap = assetDetails?.hasHdrGainMap == true
+    val resolvedVideoSize = item.report.videoLength ?: assetDetails?.pairedVideoSize
 
     Column(
         modifier = modifier
@@ -3076,9 +3085,22 @@ private fun InspectorDetailPane(
                 AssistChip(onClick = {}, label = { Text(fmt.uppercase()) })
             }
             if (hasHdrGainMap) {
+                val hdrTint = if (hdrSupported) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error
                 AssistChip(
                     onClick = {},
-                    label = { Text("HDR") }
+                    leadingIcon = {
+                        Icon(
+                            imageVector = Icons.Rounded.WbSunny,
+                            contentDescription = null,
+                            tint = hdrTint,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    },
+                    label = { Text("HDR", color = hdrTint) },
+                    colors = AssistChipDefaults.assistChipColors(
+                        containerColor = hdrTint.copy(alpha = 0.12f)
+                    ),
+                    border = null
                 )
             }
         }
@@ -3087,7 +3109,12 @@ private fun InspectorDetailPane(
             DynamicPreviewCard(item = item)
         }
 
-        MetaRow(if (isZh) "文件大小" else "File Size", formatSize(item.report.fileSize))
+        MetaRow(if (isZh) "照片大小" else "Photo Size", formatSize(item.report.fileSize))
+        assetDetails?.let { d ->
+            if (d.pixelWidth > 0 && d.pixelHeight > 0) {
+                MetaRow(if (isZh) "分辨率" else "Resolution", "${d.pixelWidth} × ${d.pixelHeight}")
+            }
+        }
         if (hasHdrGainMap) {
             MetaRow(
                 if (isZh) "HDR 光影" else "HDR GainMap",
@@ -3099,7 +3126,7 @@ private fun InspectorDetailPane(
                 }
             )
         }
-        item.report.videoLength?.let {
+        resolvedVideoSize?.takeIf { it > 0u }?.let {
             MetaRow(
                 if (item.isMotionPhoto) {
                     if (isZh) "内嵌视频大小" else "Embedded Video"
@@ -3115,6 +3142,16 @@ private fun InspectorDetailPane(
         val pairedDisplay = item.pairedVideoPath?.let { File(it).name } ?: item.pairedVideoUri?.lastPathSegment
         pairedDisplay?.let {
             MetaRow(if (isZh) "配对视频" else "Paired Video", it)
+        }
+        assetDetails?.dateTakenMs?.takeIf { it > 0L }?.let { ts ->
+            val formatted = remember(ts, currentLocale) {
+                java.text.DateFormat.getDateTimeInstance(
+                    java.text.DateFormat.MEDIUM,
+                    java.text.DateFormat.SHORT,
+                    currentLocale
+                ).format(java.util.Date(ts))
+            }
+            MetaRow(if (isZh) "拍摄时间" else "Captured", formatted)
         }
         item.message?.let {
             MetaRow(if (isZh) "状态说明" else "Status", it)
@@ -3372,6 +3409,82 @@ private fun SeamlessLoopingVideoSurface(
             applyCenterCrop(tv)
         },
         modifier = modifier
+    )
+}
+
+private data class AndroidAssetDetails(
+    val pixelWidth: Int,
+    val pixelHeight: Int,
+    val dateTakenMs: Long?,
+    val pairedVideoSize: ULong?,
+    val hasHdrGainMap: Boolean,
+)
+
+private fun loadAndroidAssetDetails(context: Context, item: MediaTaskItem): AndroidAssetDetails {
+    var width = 0
+    var height = 0
+    runCatching {
+        val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        val orientation: Int = when {
+            item.inputPath.isNotEmpty() && File(item.inputPath).canRead() -> {
+                BitmapFactory.decodeFile(item.inputPath, opts)
+                runCatching {
+                    ExifInterface(item.inputPath).getAttributeInt(
+                        ExifInterface.TAG_ORIENTATION,
+                        ExifInterface.ORIENTATION_NORMAL
+                    )
+                }.getOrDefault(ExifInterface.ORIENTATION_NORMAL)
+            }
+            item.contentUri != null -> {
+                GalleryStorage.openOriginalInputStream(context, item.contentUri)?.use {
+                    BitmapFactory.decodeStream(it, null, opts)
+                }
+                runCatching {
+                    GalleryStorage.openOriginalInputStream(context, item.contentUri)?.use {
+                        ExifInterface(it).getAttributeInt(
+                            ExifInterface.TAG_ORIENTATION,
+                            ExifInterface.ORIENTATION_NORMAL
+                        )
+                    } ?: ExifInterface.ORIENTATION_NORMAL
+                }.getOrDefault(ExifInterface.ORIENTATION_NORMAL)
+            }
+            else -> ExifInterface.ORIENTATION_NORMAL
+        }
+        val swapped = orientation == ExifInterface.ORIENTATION_ROTATE_90 ||
+            orientation == ExifInterface.ORIENTATION_ROTATE_270 ||
+            orientation == ExifInterface.ORIENTATION_TRANSPOSE ||
+            orientation == ExifInterface.ORIENTATION_TRANSVERSE
+        if (opts.outWidth > 0 && opts.outHeight > 0) {
+            width = if (swapped) opts.outHeight else opts.outWidth
+            height = if (swapped) opts.outWidth else opts.outHeight
+        }
+    }
+
+    val dateTakenMs = GalleryStorage.resolveDateTakenMs(
+        context,
+        item.contentUri,
+        item.inputPath.takeIf { it.isNotEmpty() }
+    )
+
+    val pairedSize: ULong? = runCatching {
+        when {
+            !item.pairedVideoPath.isNullOrEmpty() && File(item.pairedVideoPath).canRead() ->
+                File(item.pairedVideoPath).length().takeIf { it > 0L }?.toULong()
+            item.pairedVideoUri != null ->
+                context.contentResolver.openAssetFileDescriptor(item.pairedVideoUri, "r")?.use { afd ->
+                    afd.length.takeIf { it > 0L }?.toULong()
+                }
+            else -> null
+        }
+    }.getOrNull()
+
+    val hasHdr = detectItemHdrGainMap(context, item)
+    return AndroidAssetDetails(
+        pixelWidth = width,
+        pixelHeight = height,
+        dateTakenMs = dateTakenMs,
+        pairedVideoSize = pairedSize,
+        hasHdrGainMap = hasHdr,
     )
 }
 

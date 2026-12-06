@@ -566,23 +566,67 @@ struct InspectorPaneView: View {
                 if let localId = item.assetIdentifier {
                     galleryDetails = await PhotosGalleryService.loadAssetDetails(localIdentifier: localId)
                 } else if let url = item.inputURL {
-                    localHasHdrGainMap = await Task.detached(priority: .utility) {
-                        if let source = CGImageSourceCreateWithURL(url as CFURL, nil),
-                           CGImageSourceCopyAuxiliaryDataInfoAtIndex(
-                               source,
-                               0,
-                               kCGImageAuxiliaryDataTypeHDRGainMap
-                           ) != nil {
-                            return true
+                    let pairedURL = item.pairedVideoURL
+                    let details = await Task.detached(priority: .utility) { () -> GalleryAssetDetails in
+                        var width = 0
+                        var height = 0
+                        var created: Date? = nil
+                        var hasHdr = false
+                        let fileSize = ((try? FileManager.default.attributesOfItem(atPath: url.path)[.size]) as? NSNumber)?.uint64Value ?? 0
+                        let pairedSize: UInt64? = pairedURL.flatMap { p in
+                            ((try? FileManager.default.attributesOfItem(atPath: p.path)[.size]) as? NSNumber)?.uint64Value
                         }
-                        if let handle = try? FileHandle(forReadingFrom: url) {
-                            defer { try? handle.close() }
-                            if let head = try? handle.read(upToCount: 262_144) {
-                                return PhotosGalleryService.dataContainsHdrGainMapMarker(head)
+
+                        if let source = CGImageSourceCreateWithURL(url as CFURL, nil) {
+                            if let props = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any] {
+                                let rawW = (props[kCGImagePropertyPixelWidth] as? NSNumber)?.intValue ?? 0
+                                let rawH = (props[kCGImagePropertyPixelHeight] as? NSNumber)?.intValue ?? 0
+                                let orient = (props[kCGImagePropertyOrientation] as? NSNumber)?.intValue ?? 1
+                                if orient >= 5 && orient <= 8 {
+                                    width = rawH
+                                    height = rawW
+                                } else {
+                                    width = rawW
+                                    height = rawH
+                                }
+                                if let exif = props[kCGImagePropertyExifDictionary] as? [CFString: Any],
+                                   let dtStr = (exif[kCGImagePropertyExifDateTimeOriginal] as? String)
+                                    ?? (exif[kCGImagePropertyExifDateTimeDigitized] as? String) {
+                                    let df = DateFormatter()
+                                    df.locale = Locale(identifier: "en_US_POSIX")
+                                    df.dateFormat = "yyyy:MM:dd HH:mm:ss"
+                                    created = df.date(from: dtStr)
+                                }
+                            }
+                            if CGImageSourceCopyAuxiliaryDataInfoAtIndex(
+                                source,
+                                0,
+                                kCGImageAuxiliaryDataTypeHDRGainMap
+                            ) != nil {
+                                hasHdr = true
                             }
                         }
-                        return false
+                        if created == nil {
+                            created = (try? FileManager.default.attributesOfItem(atPath: url.path)[.creationDate]) as? Date
+                        }
+                        if !hasHdr, let handle = try? FileHandle(forReadingFrom: url) {
+                            defer { try? handle.close() }
+                            if let head = try? handle.read(upToCount: 262_144) {
+                                hasHdr = PhotosGalleryService.dataContainsHdrGainMapMarker(head)
+                            }
+                        }
+                        return GalleryAssetDetails(
+                            fileSize: fileSize,
+                            pairedVideoSize: pairedSize,
+                            pairedVideoName: pairedURL?.lastPathComponent,
+                            pixelWidth: width,
+                            pixelHeight: height,
+                            creationDate: created,
+                            hasHdrGainMap: hasHdr
+                        )
                     }.value
+                    galleryDetails = details
+                    localHasHdrGainMap = details.hasHdrGainMap
                 }
             }
         } else {
@@ -984,6 +1028,31 @@ struct DynamicPreviewPlayerCard: View {
         from sourceURL: URL,
         into destURL: URL
     ) throws -> URL {
+        // On iOS 15, CoreMedia's MP4 demuxer can silently drop Android `mp4a` v0 / HE-AAC audio tracks,
+        // whereas QuickTime `.mov` with SoundSampleDescription v1 (`upgrade_mp4a_iso_to_qt`) plays reliably.
+        if ProcessInfo.processInfo.operatingSystemVersion.majorVersion < 16 {
+            let movDir = destURL.deletingLastPathComponent().appendingPathComponent("qt_preview", isDirectory: true)
+            try? FileManager.default.createDirectory(at: movDir, withIntermediateDirectories: true)
+            if let liveOut = try? convertMotionToLive(
+                inputPath: sourceURL.path,
+                outputDir: movDir.path,
+                overwrite: true,
+                assetId: nil,
+                mode: .lossless,
+                transcoder: nil
+            ) {
+                let qtMovURL = URL(fileURLWithPath: liveOut.videoPath)
+                let remuxedDest = destURL.deletingLastPathComponent().appendingPathComponent("preview_ios15.mov")
+                try? FileManager.default.removeItem(at: remuxedDest)
+                if (try? AppleMediaTranscoder.remuxPreviewMov(inputURL: qtMovURL, outputURL: remuxedDest)) != nil,
+                   FileManager.default.fileExists(atPath: remuxedDest.path) {
+                    return remuxedDest
+                }
+                if FileManager.default.fileExists(atPath: qtMovURL.path) {
+                    return qtMovURL
+                }
+            }
+        }
         _ = try extractMotionVideo(inputPath: sourceURL.path, outputPath: destURL.path)
         return destURL
     }
