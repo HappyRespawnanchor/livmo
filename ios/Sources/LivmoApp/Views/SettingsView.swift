@@ -102,6 +102,7 @@ struct SettingsView: View {
                                     .foregroundStyle(.secondary)
                             }
                         }
+                        .buttonStyle(.plain)
                     }
 
                     Button {
@@ -125,6 +126,7 @@ struct SettingsView: View {
                                 .foregroundStyle(.secondary)
                         }
                     }
+                    .buttonStyle(.plain)
                 }
 
                 Section(L10n.sectionAbout) {
@@ -171,6 +173,7 @@ struct SettingsView: View {
             }
             .onAppear { store.refreshCacheSize() }
         }
+        .tint(.primary)
     }
 
     private static var iosAppVersion: String {
