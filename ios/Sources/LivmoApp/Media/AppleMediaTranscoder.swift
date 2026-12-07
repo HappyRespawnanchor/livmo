@@ -186,7 +186,8 @@ final class AppleMediaTranscoder: FfiTranscoder, @unchecked Sendable {
         inputURL: URL,
         outputURL: URL,
         assetId: String,
-        stillImageTimeUs: Int64
+        stillImageTimeUs: Int64,
+        transcodeAudio: Bool = true
     ) throws {
         try? FileManager.default.removeItem(at: outputURL)
         try remuxContainer(
@@ -194,7 +195,8 @@ final class AppleMediaTranscoder: FfiTranscoder, @unchecked Sendable {
             outputURL: outputURL,
             fileType: .mov,
             liveAssetId: assetId,
-            stillImageTimeUs: stillImageTimeUs
+            stillImageTimeUs: stillImageTimeUs,
+            transcodeAudio: transcodeAudio
         )
     }
 
@@ -203,7 +205,8 @@ final class AppleMediaTranscoder: FfiTranscoder, @unchecked Sendable {
         outputURL: URL,
         fileType: AVFileType,
         liveAssetId: String?,
-        stillImageTimeUs: Int64?
+        stillImageTimeUs: Int64?,
+        transcodeAudio: Bool = true
     ) throws {
         let asset = AVURLAsset(url: inputURL)
 
@@ -245,33 +248,48 @@ final class AppleMediaTranscoder: FfiTranscoder, @unchecked Sendable {
         var audioInput: AVAssetWriterInput?
 
         if let audioTrack = audioTracks.first {
-            let (_, channels) = resolveAudioParams(track: audioTrack)
-            let targetSampleRate: Double = 44_100
-            let pcmSettings: [String: Any] = [
-                AVFormatIDKey: kAudioFormatLinearPCM,
-                AVSampleRateKey: targetSampleRate,
-                AVNumberOfChannelsKey: channels,
-                AVLinearPCMBitDepthKey: 16,
-                AVLinearPCMIsFloatKey: false,
-                AVLinearPCMIsBigEndianKey: false,
-                AVLinearPCMIsNonInterleaved: false,
-            ]
-            let aOut = AVAssetReaderTrackOutput(track: audioTrack, outputSettings: pcmSettings)
-            aOut.alwaysCopiesSampleData = false
-            if reader.canAdd(aOut) {
-                let aacSettings: [String: Any] = [
-                    AVFormatIDKey: kAudioFormatMPEG4AAC,
-                    AVSampleRateKey: targetSampleRate,
-                    AVNumberOfChannelsKey: channels,
-                    AVEncoderBitRateKey: channels == 1 ? 64_000 : 128_000,
-                ]
-                let aIn = AVAssetWriterInput(mediaType: .audio, outputSettings: aacSettings)
+            if !transcodeAudio {
+                let aOut = AVAssetReaderTrackOutput(track: audioTrack, outputSettings: nil)
+                aOut.alwaysCopiesSampleData = false
+                let audioHint = try? loadFormatDescriptionSynchronously(track: audioTrack)
+                let aIn = AVAssetWriterInput(mediaType: .audio, outputSettings: nil, sourceFormatHint: audioHint)
                 aIn.expectsMediaDataInRealTime = false
-                if writer.canAdd(aIn) {
+                if reader.canAdd(aOut), writer.canAdd(aIn) {
                     reader.add(aOut)
                     writer.add(aIn)
                     audioOutput = aOut
                     audioInput = aIn
+                }
+            }
+            if audioOutput == nil {
+                let (_, channels) = resolveAudioParams(track: audioTrack)
+                let targetSampleRate: Double = 44_100
+                let pcmSettings: [String: Any] = [
+                    AVFormatIDKey: kAudioFormatLinearPCM,
+                    AVSampleRateKey: targetSampleRate,
+                    AVNumberOfChannelsKey: channels,
+                    AVLinearPCMBitDepthKey: 16,
+                    AVLinearPCMIsFloatKey: false,
+                    AVLinearPCMIsBigEndianKey: false,
+                    AVLinearPCMIsNonInterleaved: false,
+                ]
+                let aOut = AVAssetReaderTrackOutput(track: audioTrack, outputSettings: pcmSettings)
+                aOut.alwaysCopiesSampleData = false
+                if reader.canAdd(aOut) {
+                    let aacSettings: [String: Any] = [
+                        AVFormatIDKey: kAudioFormatMPEG4AAC,
+                        AVSampleRateKey: targetSampleRate,
+                        AVNumberOfChannelsKey: channels,
+                        AVEncoderBitRateKey: channels == 1 ? 64_000 : 128_000,
+                    ]
+                    let aIn = AVAssetWriterInput(mediaType: .audio, outputSettings: aacSettings)
+                    aIn.expectsMediaDataInRealTime = false
+                    if writer.canAdd(aIn) {
+                        reader.add(aOut)
+                        writer.add(aIn)
+                        audioOutput = aOut
+                        audioInput = aIn
+                    }
                 }
             }
         }
@@ -328,47 +346,79 @@ final class AppleMediaTranscoder: FfiTranscoder, @unchecked Sendable {
         }
 
         let pumpGroup = DispatchGroup()
-        pumpGroup.enter()
-        let videoQueue = DispatchQueue(label: "com.livmo.transcode.video")
+        let pumpQueue = DispatchQueue(label: "com.livmo.transcode.pump")
         var videoFinished = false
-        videoInput.requestMediaDataWhenReady(on: videoQueue) {
-            if videoFinished { return }
-            while videoInput.isReadyForMoreMediaData {
-                if let sample = videoOutput.copyNextSampleBuffer() {
-                    if !videoInput.append(sample) {
-                        videoFinished = true
-                        videoInput.markAsFinished()
-                        pumpGroup.leave()
-                        return
-                    }
-                } else {
-                    videoFinished = true
-                    videoInput.markAsFinished()
-                    pumpGroup.leave()
-                    return
-                }
-            }
+        var audioFinished = (audioOutput == nil || audioInput == nil)
+
+        func finishVideo() {
+            guard !videoFinished else { return }
+            videoFinished = true
+            videoInput.markAsFinished()
+            pumpGroup.leave()
         }
 
-        if let aOut = audioOutput, let aIn = audioInput {
+        func finishAudio() {
+            guard !audioFinished else { return }
+            audioFinished = true
+            audioInput?.markAsFinished()
+            pumpGroup.leave()
+        }
+
+        func abortRemaining() {
+            finishVideo()
+            finishAudio()
+        }
+
+        pumpGroup.enter()
+        if audioOutput != nil && audioInput != nil {
             pumpGroup.enter()
-            let audioQueue = DispatchQueue(label: "com.livmo.transcode.audio")
-            var audioFinished = false
-            aIn.requestMediaDataWhenReady(on: audioQueue) {
-                if audioFinished { return }
-                while aIn.isReadyForMoreMediaData {
-                    if let sample = aOut.copyNextSampleBuffer() {
-                        if !aIn.append(sample) {
-                            audioFinished = true
-                            aIn.markAsFinished()
-                            pumpGroup.leave()
+        }
+
+        pumpQueue.sync {
+            videoInput.requestMediaDataWhenReady(on: pumpQueue) {
+                if videoFinished { return }
+                if writer.status != .writing {
+                    abortRemaining()
+                    return
+                }
+                while videoInput.isReadyForMoreMediaData {
+                    if writer.status != .writing {
+                        abortRemaining()
+                        return
+                    }
+                    if let sample = videoOutput.copyNextSampleBuffer() {
+                        if !videoInput.append(sample) {
+                            abortRemaining()
                             return
                         }
                     } else {
-                        audioFinished = true
-                        aIn.markAsFinished()
-                        pumpGroup.leave()
+                        finishVideo()
                         return
+                    }
+                }
+            }
+
+            if let aOut = audioOutput, let aIn = audioInput {
+                aIn.requestMediaDataWhenReady(on: pumpQueue) {
+                    if audioFinished { return }
+                    if writer.status != .writing {
+                        abortRemaining()
+                        return
+                    }
+                    while aIn.isReadyForMoreMediaData {
+                        if writer.status != .writing {
+                            abortRemaining()
+                            return
+                        }
+                        if let sample = aOut.copyNextSampleBuffer() {
+                            if !aIn.append(sample) {
+                                abortRemaining()
+                                return
+                            }
+                        } else {
+                            finishAudio()
+                            return
+                        }
                     }
                 }
             }
@@ -379,6 +429,12 @@ final class AppleMediaTranscoder: FfiTranscoder, @unchecked Sendable {
         if reader.status == .failed {
             writer.cancelWriting()
             throw FfiError.Message(message: reader.error?.localizedDescription ?? "AVAssetReader failed")
+        }
+
+        if writer.status != .writing {
+            let errMsg = writer.error?.localizedDescription ?? "AVAssetWriter failed before finishing"
+            writer.cancelWriting()
+            throw FfiError.Message(message: errMsg)
         }
 
         let finishSem = DispatchSemaphore(value: 0)
@@ -393,52 +449,35 @@ final class AppleMediaTranscoder: FfiTranscoder, @unchecked Sendable {
     }
 
     private static func loadTracksSynchronously(asset: AVAsset) throws -> ([AVAssetTrack], [AVAssetTrack]) {
+        // Use AVFoundation's GCD-backed loadValuesAsynchronously instead of Task.detached so
+        // waiting on a semaphore never blocks or deadlocks Swift Concurrency's cooperative pool.
         let sem = DispatchSemaphore(value: 0)
-        var result: Result<([AVAssetTrack], [AVAssetTrack]), Error>?
-        Task.detached(priority: .userInitiated) {
-            do {
-                let v = try await asset.loadTracks(withMediaType: .video)
-                let a = (try? await asset.loadTracks(withMediaType: .audio)) ?? []
-                result = .success((v, a))
-            } catch {
-                result = .failure(error)
-            }
+        asset.loadValuesAsynchronously(forKeys: ["tracks"]) {
             sem.signal()
         }
         sem.wait()
-        return try result!.get()
+
+        var loadError: NSError?
+        let status = asset.statusOfValue(forKey: "tracks", error: &loadError)
+        if status == .failed {
+            throw loadError ?? FfiError.Message(message: "Failed to load AVAsset tracks")
+        }
+        let v = asset.tracks(withMediaType: .video)
+        let a = asset.tracks(withMediaType: .audio)
+        return (v, a)
     }
 
     private static func loadFormatDescriptionSynchronously(track: AVAssetTrack) throws -> CMFormatDescription? {
-        let sem = DispatchSemaphore(value: 0)
-        var result: Result<[CMFormatDescription], Error>?
-        Task.detached {
-            do {
-                let descs = try await track.load(.formatDescriptions)
-                result = .success(descs)
-            } catch {
-                result = .failure(error)
+        for desc in track.formatDescriptions {
+            if CFGetTypeID(desc as CFTypeRef) == CMFormatDescriptionGetTypeID() {
+                return (desc as! CMFormatDescription)
             }
-            sem.signal()
         }
-        sem.wait()
-        return try result!.get().first
+        return nil
     }
 
     private static func loadPreferredTransformSynchronously(track: AVAssetTrack) throws -> CGAffineTransform {
-        let sem = DispatchSemaphore(value: 0)
-        var result: Result<CGAffineTransform, Error>?
-        Task.detached {
-            do {
-                let t = try await track.load(.preferredTransform)
-                result = .success(t)
-            } catch {
-                result = .failure(error)
-            }
-            sem.signal()
-        }
-        sem.wait()
-        return try result!.get()
+        return track.preferredTransform
     }
 
     private static func resolveAudioParams(track: AVAssetTrack) -> (Double, Int) {

@@ -294,14 +294,17 @@ fn run(cli: Cli, lang: Lang) -> Result<bool, String> {
             )
         }
         Some(Commands::Inspect { paths, json }) => {
-            let files = collect_files(&paths);
-            if files.is_empty() {
+            let (files, missing) = collect_files(&paths);
+            if files.is_empty() && missing.is_empty() {
                 return Err(i18n::msg_no_input_files_found(lang).into());
             }
-            let results: Vec<(PathBuf, Result<InspectReport, String>)> = files
+            let mut results: Vec<(PathBuf, Result<InspectReport, String>)> = files
                 .par_iter()
                 .map(|p| (p.clone(), inspect_path(p).map_err(|e| e.to_string())))
                 .collect();
+            for p in missing {
+                results.push((p, Err(missing_path_message(lang).to_string())));
+            }
 
             let mut had_err = false;
             if json {
@@ -570,8 +573,8 @@ fn find_cross_input_mov(
 }
 
 fn run_convert(req: ConvertRequest, lang: Lang) -> Result<bool, String> {
-    let files = collect_files_with_base(&req.inputs, true);
-    if files.is_empty() {
+    let (files, missing) = collect_files_with_base(&req.inputs, true);
+    if files.is_empty() && missing.is_empty() {
         return Err(i18n::msg_no_input_files_found(lang).into());
     }
     if req.asset_id.is_some() && files.len() > 1 {
@@ -582,7 +585,14 @@ fn run_convert(req: ConvertRequest, lang: Lang) -> Result<bool, String> {
     }
 
     let mut jobs: Vec<ConvertJob> = Vec::new();
-    let mut inspect_errors: Vec<(PathBuf, Result<JobOutcome, String>)> = Vec::new();
+    let mut inspect_errors: Vec<(PathBuf, Result<JobOutcome, String>)> = missing
+        .into_iter()
+        .map(|p| (p, Err(missing_path_message(lang).to_string())))
+        .collect();
+
+    if files.is_empty() {
+        return Ok(report_batch(req.label, &inspect_errors, req.quiet, lang));
+    }
 
     if let Some(video_path) = req.video.clone() {
         let item = files[0].clone();
@@ -994,8 +1004,8 @@ fn run_extract(
     if inputs.is_empty() {
         return Err(i18n::msg_no_inputs_specified(lang).into());
     }
-    let files = collect_files_with_base(&inputs, true);
-    if files.is_empty() {
+    let (files, missing) = collect_files_with_base(&inputs, true);
+    if files.is_empty() && missing.is_empty() {
         return Err(i18n::msg_no_input_files_found(lang).into());
     }
 
@@ -1005,7 +1015,10 @@ fn run_extract(
         .collect();
 
     let mut targets: Vec<&InputFile> = Vec::new();
-    let mut inspect_errors: Vec<(PathBuf, Result<JobOutcome, String>)> = Vec::new();
+    let mut inspect_errors: Vec<(PathBuf, Result<JobOutcome, String>)> = missing
+        .into_iter()
+        .map(|p| (p, Err(missing_path_message(lang).to_string())))
+        .collect();
 
     for (f, res) in inspected {
         match res {
@@ -1069,15 +1082,21 @@ fn run_extract(
     Ok(report_batch("extract", &outcomes, quiet, lang))
 }
 
-fn collect_files(inputs: &[PathBuf]) -> Vec<PathBuf> {
-    collect_files_with_base(inputs, false)
-        .into_iter()
-        .map(|f| f.path)
-        .collect()
+fn missing_path_message(lang: Lang) -> &'static str {
+    match lang {
+        Lang::Zh => "文件或目录不存在",
+        Lang::En => "no such file or directory",
+    }
 }
 
-fn collect_files_with_base(inputs: &[PathBuf], filter_dir_images: bool) -> Vec<InputFile> {
+fn collect_files(inputs: &[PathBuf]) -> (Vec<PathBuf>, Vec<PathBuf>) {
+    let (files, missing) = collect_files_with_base(inputs, false);
+    (files.into_iter().map(|f| f.path).collect(), missing)
+}
+
+fn collect_files_with_base(inputs: &[PathBuf], filter_dir_images: bool) -> (Vec<InputFile>, Vec<PathBuf>) {
     let mut files = Vec::new();
+    let mut missing = Vec::new();
     let mut seen = HashSet::new();
 
     for path in inputs {
@@ -1109,10 +1128,12 @@ fn collect_files_with_base(inputs: &[PathBuf], filter_dir_images: bool) -> Vec<I
                     }
                 }
             }
+        } else {
+            missing.push(path.clone());
         }
     }
     files.sort_by(|a, b| a.path.cmp(&b.path));
-    files
+    (files, missing)
 }
 
 fn is_ignored_dir_or_hidden(entry: &walkdir::DirEntry) -> bool {

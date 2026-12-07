@@ -43,6 +43,7 @@ impl MediaTranscoder for FfmpegTranscoder {
             Ok(output) if output.status.success() => {
                 let bytes = fs::read(&out_jpg.0)?;
                 if is_likely_truncated_heif_tile(heic_path, &bytes) {
+                    let _ = fs::remove_file(&out_jpg.0);
                     if let Some(fallback_bytes) = try_heic_fallback_transcoders(heic_path, &out_jpg.0) {
                         return Ok(fallback_bytes);
                     }

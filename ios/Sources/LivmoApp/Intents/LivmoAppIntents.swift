@@ -50,9 +50,8 @@ struct ConvertMediaIntent: AppIntent {
 
         let workDir = FileManager.default.temporaryDirectory
             .appendingPathComponent("livmo_shortcut_\(UUID().uuidString)", isDirectory: true)
-        let outDir = workDir.appendingPathComponent("out", isDirectory: true)
+        let outDir = try makeShortcutOutputDir()
         try FileManager.default.createDirectory(at: workDir, withIntermediateDirectories: true)
-        try FileManager.default.createDirectory(at: outDir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: workDir) }
 
         var savedInputs: [(URL, FfiInspectReport)] = []
@@ -100,7 +99,7 @@ struct ConvertMediaIntent: AppIntent {
 
             let resolvedTarget: ShortcutTargetFormatAppEnum
             if targetFormat == .auto {
-                resolvedTarget = (report.kind == .motionPhoto && pairedVideo == nil) ? .livePhoto : .motionPhoto
+                resolvedTarget = (report.kind == .livePhotoImage) ? .motionPhoto : .livePhoto
             } else {
                 resolvedTarget = targetFormat
             }
@@ -112,7 +111,8 @@ struct ConvertMediaIntent: AppIntent {
                         imageURL: url,
                         videoURL: vid,
                         outDir: itemOutDir,
-                        stillImageTimeUs: report.presentationTimestampUs ?? 0
+                        stillImageTimeUs: report.presentationTimestampUs ?? 0,
+                        compatMode: compatMode
                     )
                     res = FfiLivePhotoOutput(
                         imagePath: pair.imageURL.path,
@@ -142,8 +142,8 @@ struct ConvertMediaIntent: AppIntent {
                     )
                 }
                 let imgType: UTType = imgURL.pathExtension.lowercased() == "heic" ? .heic : .jpeg
-                outputs.append(IntentFile(data: try Data(contentsOf: imgURL), filename: imgURL.lastPathComponent, type: imgType))
-                outputs.append(IntentFile(data: try Data(contentsOf: vidURL), filename: vidURL.lastPathComponent, type: .quickTimeMovie))
+                outputs.append(IntentFile(fileURL: imgURL, filename: imgURL.lastPathComponent, type: imgType))
+                outputs.append(IntentFile(fileURL: vidURL, filename: vidURL.lastPathComponent, type: .quickTimeMovie))
             } else {
                 if report.kind != .motionPhoto && pairedVideo == nil {
                     continue
@@ -185,7 +185,7 @@ struct ConvertMediaIntent: AppIntent {
                 if saveToPhotos {
                     try await PhotosGalleryService.saveMotionPhotoToLibrary(imageURL: outURL)
                 }
-                outputs.append(IntentFile(data: try Data(contentsOf: outURL), filename: outURL.lastPathComponent, type: .jpeg))
+                outputs.append(IntentFile(fileURL: outURL, filename: outURL.lastPathComponent, type: .jpeg))
             }
         }
 
@@ -216,13 +216,17 @@ struct PairToLivePhotoIntent: AppIntent {
     func perform() async throws -> some IntentResult & ReturnsValue<[IntentFile]> {
         let workDir = FileManager.default.temporaryDirectory
             .appendingPathComponent("livmo_shortcut_\(UUID().uuidString)", isDirectory: true)
-        let outDir = workDir.appendingPathComponent("out", isDirectory: true)
+        let outDir = try makeShortcutOutputDir()
         try FileManager.default.createDirectory(at: workDir, withIntermediateDirectories: true)
-        try FileManager.default.createDirectory(at: outDir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: workDir) }
 
-        let imgName = image.filename.isEmpty ? "cover.jpg" : image.filename
-        let vidName = video.filename.isEmpty ? "clip.mp4" : video.filename
+        let rawImg = URL(fileURLWithPath: image.filename).lastPathComponent
+        let rawVid = URL(fileURLWithPath: video.filename).lastPathComponent
+        let imgName = rawImg.isEmpty || rawImg == "/" ? "cover.jpg" : rawImg
+        var vidName = rawVid.isEmpty || rawVid == "/" ? "clip.mp4" : rawVid
+        if vidName.lowercased() == imgName.lowercased() {
+            vidName = "video_\(vidName)"
+        }
         let imgIn = workDir.appendingPathComponent(imgName)
         let vidIn = workDir.appendingPathComponent(vidName)
         try image.data.write(to: imgIn, options: .atomic)
@@ -232,7 +236,8 @@ struct PairToLivePhotoIntent: AppIntent {
             imageURL: imgIn,
             videoURL: vidIn,
             outDir: outDir,
-            stillImageTimeUs: 0
+            stillImageTimeUs: 0,
+            compatMode: compatMode
         )
 
         let imgURL = pair.imageURL
@@ -247,8 +252,8 @@ struct PairToLivePhotoIntent: AppIntent {
         }
         let imgType: UTType = imgURL.pathExtension.lowercased() == "heic" ? .heic : .jpeg
         return .result(value: [
-            IntentFile(data: try Data(contentsOf: imgURL), filename: imgURL.lastPathComponent, type: imgType),
-            IntentFile(data: try Data(contentsOf: vidURL), filename: vidURL.lastPathComponent, type: .quickTimeMovie),
+            IntentFile(fileURL: imgURL, filename: imgURL.lastPathComponent, type: imgType),
+            IntentFile(fileURL: vidURL, filename: vidURL.lastPathComponent, type: .quickTimeMovie),
         ])
     }
 }
@@ -270,9 +275,8 @@ struct ExtractMotionVideoIntent: AppIntent {
         }
         let workDir = FileManager.default.temporaryDirectory
             .appendingPathComponent("livmo_shortcut_\(UUID().uuidString)", isDirectory: true)
-        let outDir = workDir.appendingPathComponent("out", isDirectory: true)
+        let outDir = try makeShortcutOutputDir()
         try FileManager.default.createDirectory(at: workDir, withIntermediateDirectories: true)
-        try FileManager.default.createDirectory(at: outDir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: workDir) }
 
         var videos: [IntentFile] = []
@@ -284,7 +288,7 @@ struct ExtractMotionVideoIntent: AppIntent {
             let stem = inURL.deletingPathExtension().lastPathComponent
             let outURL = uniqueShortcutURL(in: outDir, filename: "\(stem).mp4")
             _ = try extractMotionVideo(inputPath: inURL.path, outputPath: outURL.path)
-            videos.append(IntentFile(data: try Data(contentsOf: outURL), filename: outURL.lastPathComponent, type: .mpeg4Movie))
+            videos.append(IntentFile(fileURL: outURL, filename: outURL.lastPathComponent, type: .mpeg4Movie))
         }
         return .result(value: videos)
     }
@@ -294,7 +298,8 @@ func buildLivePhotoPairNatively(
     imageURL: URL,
     videoURL: URL,
     outDir: URL,
-    stillImageTimeUs: Int64
+    stillImageTimeUs: Int64,
+    compatMode: Bool = true
 ) throws -> (imageURL: URL, videoURL: URL, assetId: String) {
     let assetId = UUID().uuidString.uppercased()
     let stem = imageURL.deletingPathExtension().lastPathComponent
@@ -311,13 +316,40 @@ func buildLivePhotoPairNatively(
         inputURL: videoURL,
         outputURL: vidOut,
         assetId: assetId,
-        stillImageTimeUs: stillImageTimeUs
+        stillImageTimeUs: stillImageTimeUs,
+        transcodeAudio: compatMode
     )
     return (imgOut, vidOut, assetId)
 }
 
+/// Create a file-backed output directory for `IntentFile(fileURL:)` results so large batches
+/// avoid loading every output file into memory, while pruning stale outputs older than 1 hour.
+private func makeShortcutOutputDir() throws -> URL {
+    let fm = FileManager.default
+    let root = fm.temporaryDirectory.appendingPathComponent("livmo_shortcut_out", isDirectory: true)
+    try fm.createDirectory(at: root, withIntermediateDirectories: true)
+    let cutoff = Date().addingTimeInterval(-3600)
+    if let entries = try? fm.contentsOfDirectory(
+        at: root,
+        includingPropertiesForKeys: [.contentModificationDateKey],
+        options: .skipsHiddenFiles
+    ) {
+        for entry in entries {
+            let mtime = (try? entry.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
+            if mtime < cutoff {
+                try? fm.removeItem(at: entry)
+            }
+        }
+    }
+    let dir = root.appendingPathComponent(UUID().uuidString, isDirectory: true)
+    try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+    return dir
+}
+
 private func uniqueShortcutURL(in dir: URL, filename: String) -> URL {
-    var dest = dir.appendingPathComponent(filename)
+    let rawName = URL(fileURLWithPath: filename).lastPathComponent
+    let safeName = (rawName.isEmpty || rawName == "/" || rawName == "." || rawName == "..") ? "file" : rawName
+    var dest = dir.appendingPathComponent(safeName)
     if FileManager.default.fileExists(atPath: dest.path) {
         let stem = dest.deletingPathExtension().lastPathComponent
         let ext = dest.pathExtension

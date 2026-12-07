@@ -413,6 +413,11 @@ jobs:
           xcodebuild -project Livmo.xcodeproj -scheme Livmo -configuration Release -sdk iphoneos \
             -archivePath build/Livmo.xcarchive archive \
             CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY=""
+          APP_PATH="build/Livmo.xcarchive/Products/Applications/Livmo.app"
+          test -f "$APP_PATH/Info.plist"
+          plutil -p "$APP_PATH/Info.plist" | grep -q "NSPhotoLibraryUsageDescription"
+          plutil -p "$APP_PATH/Info.plist" | grep -q "CFBundleURLSchemes"
+          test -d "$APP_PATH/PlugIns/LivmoShareExtension.appex"
           mkdir -p build/ipa/Payload
           cp -R build/Livmo.xcarchive/Products/Applications/*.app build/ipa/Payload/
           cd build/ipa

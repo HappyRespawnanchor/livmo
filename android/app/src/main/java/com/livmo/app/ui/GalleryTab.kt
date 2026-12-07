@@ -357,7 +357,7 @@ internal fun GalleryTabContent(
         return
     }
 
-    val selectedItems = state.galleryItems.filter { it.selected && it.isConvertible }
+    val selectedItems = state.currentList.filter { it.selected && it.isConvertible }
     val focusedConvertibleItem = if (!state.isGallerySelectionMode) {
         state.selectedItem?.takeIf { it.isConvertible }
     } else {
@@ -764,6 +764,9 @@ private fun GalleryGridArea(
 ) {
     val viewConfig = LocalViewConfiguration.current
     val itemBounds = remember { mutableStateMapOf<String, Rect>() }
+    LaunchedEffect(state.galleryFilter) {
+        itemBounds.clear()
+    }
     val currentItems by rememberUpdatedState(state.currentList)
     val isSelectionMode by rememberUpdatedState(state.isGallerySelectionMode)
 
@@ -886,6 +889,11 @@ private fun GalleryGridArea(
                 contentPadding = PaddingValues(bottom = bottomReserveDp.dp)
             ) {
                 items(state.currentList, key = { it.id }) { item ->
+                    DisposableEffect(item.id) {
+                        onDispose {
+                            itemBounds.remove(item.id)
+                        }
+                    }
                     Box(
                         modifier = Modifier.onGloballyPositioned { coords ->
                             itemBounds[item.id] = coords.boundsInParent()
@@ -1054,8 +1062,9 @@ private object GalleryThumbnailCache {
 @Composable
 internal fun rememberTaskThumbnail(item: MediaTaskItem, sizePx: Int = 320): Bitmap? {
     val context = LocalContext.current
-    val key = remember(item.id, item.contentUri, item.inputPath) {
-        item.contentUri?.toString() ?: item.inputPath
+    val key = remember(item.id, item.contentUri, item.inputPath, sizePx) {
+        val base = item.contentUri?.toString() ?: item.inputPath
+        if (base.isNotEmpty()) "$base@$sizePx" else ""
     }
     val initialThumb = remember(key) {
         if (key.isNotEmpty()) GalleryThumbnailCache.get(key) else null

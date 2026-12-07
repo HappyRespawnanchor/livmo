@@ -105,22 +105,25 @@ fn parse_ifd(
     endian: Endian,
     base_offset: usize,
 ) -> Result<(Vec<IfdEntry>, u32), LivmoError> {
-    if ifd_offset + 2 > buf.len() {
-        return Err(LivmoError::InvalidExif("IFD offset out of bounds".into()));
-    }
+    let entries_start = ifd_offset
+        .checked_add(2)
+        .filter(|&end| end <= buf.len())
+        .ok_or_else(|| LivmoError::InvalidExif("IFD offset out of bounds".into()))?;
     let count = endian
-        .read_u16(&buf[ifd_offset..ifd_offset + 2])
+        .read_u16(&buf[ifd_offset..entries_start])
         .ok_or_else(|| LivmoError::InvalidExif("missing IFD entry count".into()))?
         as usize;
 
-    let entries_start = ifd_offset + 2;
     let table_bytes = count
         .checked_mul(12)
         .ok_or_else(|| LivmoError::InvalidExif("IFD entry count overflow".into()))?;
     let next_ifd_pos = entries_start
         .checked_add(table_bytes)
         .ok_or_else(|| LivmoError::InvalidExif("IFD offset overflow".into()))?;
-    if next_ifd_pos + 4 > buf.len() {
+    let next_ifd_end = next_ifd_pos
+        .checked_add(4)
+        .ok_or_else(|| LivmoError::InvalidExif("IFD offset overflow".into()))?;
+    if next_ifd_end > buf.len() {
         return Err(LivmoError::InvalidExif("IFD entries extend past buffer".into()));
     }
 
@@ -185,11 +188,8 @@ pub fn normalize_exif_orientation_to_1(exif_payload: &[u8]) -> Option<Vec<u8>> {
     };
     let tiff = &exif_payload[prefix_len..];
     let (endian, ifd0_offset) = parse_tiff_header(tiff).ok()?;
-    if ifd0_offset + 2 > tiff.len() {
-        return None;
-    }
-    let count = endian.read_u16(&tiff[ifd0_offset..ifd0_offset + 2])? as usize;
-    let entries_start = ifd0_offset + 2;
+    let entries_start = ifd0_offset.checked_add(2).filter(|&end| end <= tiff.len())?;
+    let count = endian.read_u16(&tiff[ifd0_offset..entries_start])? as usize;
     let table_bytes = count.checked_mul(12)?;
     if entries_start.checked_add(table_bytes)? > tiff.len() {
         return None;
@@ -309,7 +309,9 @@ pub fn write_apple_content_identifier(
             .map(|v| v as usize);
 
         let thumb_bytes = match (thumb_off, thumb_len) {
-            (Some(o), Some(l)) if o + l <= tiff.len() => tiff[o..o + l].to_vec(),
+            (Some(o), Some(l)) if o.checked_add(l).is_some_and(|end| end <= tiff.len()) => {
+                tiff[o..o + l].to_vec()
+            }
             _ => Vec::new(),
         };
         if thumb_bytes.is_empty() {

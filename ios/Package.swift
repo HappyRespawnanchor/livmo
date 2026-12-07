@@ -38,7 +38,11 @@ let package = Package(
                 .linkedFramework("Photos"),
                 .linkedFramework("PhotosUI"),
                 .linkedFramework("UniformTypeIdentifiers"),
-                .unsafeFlags(["-Xlinker", "-weak_framework", "-Xlinker", "AppIntents"]),
+                .unsafeFlags([
+                    "-Xlinker", "-weak_framework", "-Xlinker", "AppIntents",
+                    "-Xlinker", "-weak_framework", "-Xlinker", "CoreTransferable",
+                    "-Xlinker", "-weak_framework", "-Xlinker", "_PhotosUI_SwiftUI",
+                ]),
             ]
         ),
         .testTarget(

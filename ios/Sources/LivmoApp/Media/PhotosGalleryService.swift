@@ -469,6 +469,7 @@ enum PhotosGalleryService {
         }
 
         if pendingMotionCheck.isEmpty {
+            try Task.checkCancellation()
             if pruned || instantCount > 0 {
                 GalleryIndexStore.shared.save(index)
             }
@@ -529,11 +530,13 @@ enum PhotosGalleryService {
             }
 
             if checkpointCounter >= 240 {
+                try Task.checkCancellation()
                 checkpointCounter = 0
                 GalleryIndexStore.shared.save(index)
             }
         }
 
+        try Task.checkCancellation()
         GalleryIndexStore.shared.save(index)
         return buildDynamicList(from: index)
     }
@@ -673,93 +676,137 @@ enum PhotosGalleryService {
     }
 
     private static func precheckMotionSignature(resource: PHAssetResource, isHeic: Bool) async -> PrecheckResult {
+        if Task.isCancelled { return .unavailableLocally }
         let headLimit = 131_072
         let tailLimit = 4096
         let options = PHAssetResourceRequestOptions()
         options.isNetworkAccessAllowed = false
 
-        return await withCheckedContinuation { continuation in
+        final class RequestCancelBox: @unchecked Sendable {
             let lock = NSLock()
-            var head = Data()
-            head.reserveCapacity(headLimit)
-            var tail = Data()
-            tail.reserveCapacity(tailLimit * 2)
-            var finished = false
             var requestId: PHAssetResourceDataRequestID = PHInvalidAssetResourceDataRequestID
-            let manager = PHAssetResourceManager.default()
+            var cancelled = false
+            var onCancel: (() -> Void)?
+        }
+        let cancelBox = RequestCancelBox()
 
-            func finish(_ result: PrecheckResult, cancelRequest: Bool) {
-                lock.lock()
-                if finished {
-                    lock.unlock()
-                    return
-                }
-                finished = true
-                let req = requestId
-                lock.unlock()
-                if cancelRequest, req != PHInvalidAssetResourceDataRequestID {
-                    manager.cancelDataRequest(req)
-                }
-                continuation.resume(returning: result)
-            }
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                let lock = NSLock()
+                var head = Data()
+                head.reserveCapacity(headLimit)
+                var tail = Data()
+                tail.reserveCapacity(tailLimit * 2)
+                var finished = false
+                let manager = PHAssetResourceManager.default()
 
-            let id = manager.requestData(for: resource, options: options) { chunk in
-                lock.lock()
-                if finished {
+                func finish(_ result: PrecheckResult, cancelRequest: Bool) {
+                    lock.lock()
+                    if finished {
+                        lock.unlock()
+                        return
+                    }
+                    finished = true
                     lock.unlock()
-                    return
+
+                    cancelBox.lock.lock()
+                    let req = cancelBox.requestId
+                    cancelBox.onCancel = nil
+                    cancelBox.lock.unlock()
+
+                    if cancelRequest, req != PHInvalidAssetResourceDataRequestID {
+                        manager.cancelDataRequest(req)
+                    }
+                    continuation.resume(returning: result)
                 }
-                if head.count < headLimit {
-                    let take = min(headLimit - head.count, chunk.count)
-                    head.append(chunk.prefix(take))
-                }
-                if chunk.count >= tailLimit {
-                    tail = Data(chunk.suffix(tailLimit))
-                } else {
-                    tail.append(chunk)
-                    if tail.count > tailLimit {
-                        tail.removeFirst(tail.count - tailLimit)
+
+                cancelBox.lock.lock()
+                let cancelledBeforeStart = cancelBox.cancelled
+                if !cancelledBeforeStart {
+                    cancelBox.onCancel = {
+                        finish(.unavailableLocally, cancelRequest: true)
                     }
                 }
-                let headFull = head.count >= headLimit
-                let currentHead = head
-                lock.unlock()
+                cancelBox.lock.unlock()
 
-                if containsAny(currentHead, markers: headMarkers) {
-                    finish(.likelyMotion, cancelRequest: true)
-                    return
-                }
-                // Non-live Apple-shot HEIC photos never carry Android Motion Photo / Huawei `LIVE_` trailers.
-                // (Only apply to HEIC so Livmo-exported Huawei `.jpg` files converted from iPhone photos still reach the `LIVE_` tail check.)
-                if isHeic && headFull && containsAny(currentHead, markers: appleMakeMarkers) {
-                    finish(.confirmedStill, cancelRequest: true)
-                }
-            } completionHandler: { error in
-                lock.lock()
-                if finished {
-                    lock.unlock()
-                    return
-                }
-                let currentHead = head
-                let currentTail = tail
-                lock.unlock()
-
-                if error != nil {
+                if cancelledBeforeStart {
                     finish(.unavailableLocally, cancelRequest: false)
                     return
                 }
-                let matched = containsAny(currentHead, markers: headMarkers)
-                    || containsAny(currentTail, markers: tailMarkers)
-                finish(matched ? .likelyMotion : .confirmedStill, cancelRequest: false)
-            }
 
-            lock.lock()
-            requestId = id
-            let alreadyFinished = finished
-            lock.unlock()
-            if alreadyFinished && id != PHInvalidAssetResourceDataRequestID {
-                manager.cancelDataRequest(id)
+                let id = manager.requestData(for: resource, options: options) { chunk in
+                    lock.lock()
+                    if finished {
+                        lock.unlock()
+                        return
+                    }
+                    if head.count < headLimit {
+                        let take = min(headLimit - head.count, chunk.count)
+                        head.append(chunk.prefix(take))
+                    }
+                    if chunk.count >= tailLimit {
+                        tail = Data(chunk.suffix(tailLimit))
+                    } else {
+                        tail.append(chunk)
+                        if tail.count > tailLimit {
+                            tail.removeFirst(tail.count - tailLimit)
+                        }
+                    }
+                    let headFull = head.count >= headLimit
+                    let currentHead = head
+                    lock.unlock()
+
+                    if containsAny(currentHead, markers: headMarkers) {
+                        finish(.likelyMotion, cancelRequest: true)
+                        return
+                    }
+                    // Non-live Apple-shot HEIC photos never carry Android Motion Photo / Huawei `LIVE_` trailers.
+                    // (Only apply to HEIC so Livmo-exported Huawei `.jpg` files converted from iPhone photos still reach the `LIVE_` tail check.)
+                    if isHeic && headFull && containsAny(currentHead, markers: appleMakeMarkers) {
+                        finish(.confirmedStill, cancelRequest: true)
+                    }
+                } completionHandler: { error in
+                    lock.lock()
+                    if finished {
+                        lock.unlock()
+                        return
+                    }
+                    let currentHead = head
+                    let currentTail = tail
+                    lock.unlock()
+
+                    if error != nil {
+                        finish(.unavailableLocally, cancelRequest: false)
+                        return
+                    }
+                    let matched = containsAny(currentHead, markers: headMarkers)
+                        || containsAny(currentTail, markers: tailMarkers)
+                    finish(matched ? .likelyMotion : .confirmedStill, cancelRequest: false)
+                }
+
+                cancelBox.lock.lock()
+                cancelBox.requestId = id
+                let shouldCancelNow = cancelBox.cancelled
+                cancelBox.lock.unlock()
+
+                lock.lock()
+                let alreadyFinished = finished
+                lock.unlock()
+
+                if (alreadyFinished || shouldCancelNow) && id != PHInvalidAssetResourceDataRequestID {
+                    manager.cancelDataRequest(id)
+                }
             }
+        } onCancel: {
+            cancelBox.lock.lock()
+            cancelBox.cancelled = true
+            let req = cancelBox.requestId
+            let cancelClosure = cancelBox.onCancel
+            cancelBox.lock.unlock()
+            if req != PHInvalidAssetResourceDataRequestID {
+                PHAssetResourceManager.default().cancelDataRequest(req)
+            }
+            cancelClosure?()
         }
     }
 
@@ -769,6 +816,7 @@ enum PhotosGalleryService {
         stem: String,
         modTs: TimeInterval
     ) async -> CachedGalleryVideoEntry? {
+        if Task.isCancelled { return nil }
         let resources = PHAssetResource.assetResources(for: asset)
         guard let videoRes = resources.first(where: { $0.type == .fullSizeVideo })
             ?? resources.first(where: { $0.type == .video })
@@ -790,35 +838,89 @@ enum PhotosGalleryService {
         let options = PHAssetResourceRequestOptions()
         options.isNetworkAccessAllowed = false
 
-        let tailData: Data? = await withCheckedContinuation { continuation in
+        final class VideoCancelBox: @unchecked Sendable {
             let lock = NSLock()
-            var tail = Data()
-            tail.reserveCapacity(tailLimit * 2)
-            var finished = false
-            PHAssetResourceManager.default().requestData(for: videoRes, options: options) { chunk in
-                lock.lock()
-                if !finished {
-                    if chunk.count >= tailLimit {
-                        tail = Data(chunk.suffix(tailLimit))
-                    } else {
-                        tail.append(chunk)
-                        if tail.count > tailLimit {
-                            tail.removeFirst(tail.count - tailLimit)
-                        }
+            var requestId: PHAssetResourceDataRequestID = PHInvalidAssetResourceDataRequestID
+            var cancelled = false
+            var onCancel: (() -> Void)?
+        }
+        let cancelBox = VideoCancelBox()
+
+        let tailData: Data? = await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                let lock = NSLock()
+                var tail = Data()
+                tail.reserveCapacity(tailLimit * 2)
+                var finished = false
+                let manager = PHAssetResourceManager.default()
+
+                func finish(_ result: Data?) {
+                    lock.lock()
+                    if finished {
+                        lock.unlock()
+                        return
+                    }
+                    finished = true
+                    lock.unlock()
+                    cancelBox.lock.lock()
+                    cancelBox.onCancel = nil
+                    cancelBox.lock.unlock()
+                    continuation.resume(returning: result)
+                }
+
+                cancelBox.lock.lock()
+                let cancelledBeforeStart = cancelBox.cancelled
+                if !cancelledBeforeStart {
+                    cancelBox.onCancel = {
+                        finish(nil)
                     }
                 }
-                lock.unlock()
-            } completionHandler: { error in
-                lock.lock()
-                if finished {
-                    lock.unlock()
+                cancelBox.lock.unlock()
+
+                if cancelledBeforeStart {
+                    finish(nil)
                     return
                 }
-                finished = true
-                let result = error == nil ? tail : nil
-                lock.unlock()
-                continuation.resume(returning: result)
+
+                let id = manager.requestData(for: videoRes, options: options) { chunk in
+                    lock.lock()
+                    if !finished {
+                        if chunk.count >= tailLimit {
+                            tail = Data(chunk.suffix(tailLimit))
+                        } else {
+                            tail.append(chunk)
+                            if tail.count > tailLimit {
+                                tail.removeFirst(tail.count - tailLimit)
+                            }
+                        }
+                    }
+                    lock.unlock()
+                } completionHandler: { error in
+                    lock.lock()
+                    let result = error == nil ? tail : nil
+                    lock.unlock()
+                    finish(result)
+                }
+
+                cancelBox.lock.lock()
+                cancelBox.requestId = id
+                let shouldCancelNow = cancelBox.cancelled
+                cancelBox.lock.unlock()
+
+                if shouldCancelNow && id != PHInvalidAssetResourceDataRequestID {
+                    manager.cancelDataRequest(id)
+                }
             }
+        } onCancel: {
+            cancelBox.lock.lock()
+            cancelBox.cancelled = true
+            let req = cancelBox.requestId
+            let cancelClosure = cancelBox.onCancel
+            cancelBox.lock.unlock()
+            if req != PHInvalidAssetResourceDataRequestID {
+                PHAssetResourceManager.default().cancelDataRequest(req)
+            }
+            cancelClosure?()
         }
 
         guard let tailData else { return nil }
@@ -908,6 +1010,7 @@ enum PhotosGalleryService {
         allowNetwork: Bool,
         onProgress: (@Sendable (Double) -> Void)? = nil
     ) async throws {
+        try Task.checkCancellation()
         let options = PHAssetResourceRequestOptions()
         options.isNetworkAccessAllowed = allowNetwork
         if allowNetwork, let onProgress {
@@ -915,22 +1018,95 @@ enum PhotosGalleryService {
                 onProgress(progress)
             }
         }
-        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+
+        final class RequestState: @unchecked Sendable {
             let lock = NSLock()
+            var requestID: PHAssetResourceDataRequestID = PHInvalidAssetResourceDataRequestID
+            var cancelled = false
             var resumed = false
-            PHAssetResourceManager.default().writeData(for: resource, toFile: url, options: options) { error in
-                lock.lock()
-                if resumed {
-                    lock.unlock()
+            var writeError: Error?
+            var fileHandle: FileHandle?
+        }
+
+        let state = RequestState()
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+                FileManager.default.createFile(atPath: url.path, contents: nil)
+                guard let handle = try? FileHandle(forWritingTo: url) else {
+                    continuation.resume(throwing: NSError(
+                        domain: "LivmoPhotos",
+                        code: 5,
+                        userInfo: [NSLocalizedDescriptionKey: "Failed to open destination file for PhotoKit export"]
+                    ))
                     return
                 }
-                resumed = true
-                lock.unlock()
-                if let error {
-                    continuation.resume(throwing: error)
-                } else {
-                    continuation.resume(returning: ())
+                state.lock.lock()
+                if state.cancelled {
+                    state.resumed = true
+                    state.lock.unlock()
+                    try? handle.close()
+                    try? FileManager.default.removeItem(at: url)
+                    continuation.resume(throwing: CancellationError())
+                    return
                 }
+                state.fileHandle = handle
+                state.lock.unlock()
+
+                let reqID = PHAssetResourceManager.default().requestData(
+                    for: resource,
+                    options: options,
+                    dataReceivedHandler: { chunk in
+                        state.lock.lock()
+                        defer { state.lock.unlock() }
+                        guard !state.cancelled, state.writeError == nil, let fh = state.fileHandle else { return }
+                        do {
+                            try fh.write(contentsOf: chunk)
+                        } catch {
+                            state.writeError = error
+                        }
+                    },
+                    completionHandler: { error in
+                        state.lock.lock()
+                        let fh = state.fileHandle
+                        state.fileHandle = nil
+                        let ioError = state.writeError
+                        let wasCancelled = state.cancelled
+                        if state.resumed {
+                            state.lock.unlock()
+                            try? fh?.close()
+                            return
+                        }
+                        state.resumed = true
+                        state.lock.unlock()
+
+                        try? fh?.close()
+                        if wasCancelled {
+                            try? FileManager.default.removeItem(at: url)
+                            continuation.resume(throwing: CancellationError())
+                        } else if let finalErr = ioError ?? error {
+                            try? FileManager.default.removeItem(at: url)
+                            continuation.resume(throwing: finalErr)
+                        } else {
+                            continuation.resume(returning: ())
+                        }
+                    }
+                )
+
+                state.lock.lock()
+                state.requestID = reqID
+                let shouldCancelNow = state.cancelled
+                state.lock.unlock()
+                if shouldCancelNow && reqID != PHInvalidAssetResourceDataRequestID {
+                    PHAssetResourceManager.default().cancelDataRequest(reqID)
+                }
+            }
+        } onCancel: {
+            state.lock.lock()
+            state.cancelled = true
+            let reqID = state.requestID
+            state.lock.unlock()
+            if reqID != PHInvalidAssetResourceDataRequestID {
+                PHAssetResourceManager.default().cancelDataRequest(reqID)
             }
         }
     }

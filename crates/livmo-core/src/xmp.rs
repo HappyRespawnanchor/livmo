@@ -113,7 +113,128 @@ pub fn build_vivo_motion_photo_xmp_with_gainmap(
     )
 }
 
+/// Maximum XMP payload size (in bytes) that fits inside a JPEG APP1 segment
+/// alongside the 29-byte `http://ns.adobe.com/xap/1.0/\0` header and 2-byte length field.
+const MAX_JPEG_XMP_BYTES: usize = 65535 - 2 - 29;
+
+/// Build or merge a Google Motion Photo v1 XMP packet, preserving third-party XMP metadata
+/// (such as Lightroom/dc/xmp tags) from `existing_xmp` when present.
+pub fn merge_motion_photo_xmp(
+    existing_xmp: Option<&str>,
+    image_mime: &str,
+    video_len: u64,
+    presentation_timestamp_us: i64,
+    gainmap_len: Option<u64>,
+) -> String {
+    let gainmap = gainmap_len.filter(|&n| n > 0);
+    let desc = build_motion_photo_description(
+        image_mime,
+        video_len,
+        presentation_timestamp_us,
+        false,
+        gainmap,
+    );
+    let standalone = wrap_xmp_packet(&desc);
+    merge_xmp_description(existing_xmp, &standalone, &desc, gainmap.is_some())
+}
+
+/// Build or merge a vivo-compatible Motion Photo v1 XMP packet, preserving third-party XMP
+/// metadata from `existing_xmp` when present.
+pub fn merge_vivo_motion_photo_xmp(
+    existing_xmp: Option<&str>,
+    image_mime: &str,
+    video_len: u64,
+    presentation_timestamp_us: i64,
+    gainmap_len: Option<u64>,
+) -> String {
+    let gainmap = gainmap_len.filter(|&n| n > 0);
+    let desc = build_motion_photo_description(
+        image_mime,
+        video_len,
+        presentation_timestamp_us,
+        true,
+        gainmap,
+    );
+    let standalone = wrap_xmp_packet(&desc);
+    merge_xmp_description(existing_xmp, &standalone, &desc, gainmap.is_some())
+}
+
+/// Build or merge an Ultra HDR GainMap-only XMP packet, preserving third-party XMP metadata
+/// from `existing_xmp` when present.
+pub fn merge_gainmap_only_xmp(existing_xmp: Option<&str>, gainmap_len: u64) -> String {
+    let desc = build_gainmap_only_description(gainmap_len);
+    let standalone = wrap_xmp_packet(&desc);
+    merge_xmp_description(existing_xmp, &standalone, &desc, true)
+}
+
+fn wrap_xmp_packet(description_xml: &str) -> String {
+    format!(
+        r#"<?xpacket begin="" id="W5M0MpCehiHzreSzNTczkc9d"?>
+<x:xmpmeta xmlns:x="adobe:ns:meta/" x:xmptk="livmo">
+ <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+{description_xml}
+ </rdf:RDF>
+</x:xmpmeta>
+<?xpacket end="w"?>"#
+    )
+}
+
+fn merge_xmp_description(
+    existing_xmp: Option<&str>,
+    standalone: &str,
+    new_description: &str,
+    strip_hdrgm: bool,
+) -> String {
+    let Some(existing) = existing_xmp else {
+        return standalone.to_string();
+    };
+    let Some(mut cleaned) = strip_motion_photo_xmp(existing) else {
+        return standalone.to_string();
+    };
+    if strip_hdrgm {
+        cleaned = remove_element_block(&cleaned, "hdrgm:Version");
+        cleaned = remove_attribute(&cleaned, "hdrgm:Version");
+        if !cleaned.contains("hdrgm:") {
+            cleaned = remove_attribute(&cleaned, "xmlns:hdrgm");
+        }
+        if !has_remaining_xmp_content(&cleaned) {
+            return standalone.to_string();
+        }
+    }
+    let Some(close_idx) = cleaned.rfind("</rdf:RDF>") else {
+        return standalone.to_string();
+    };
+    let mut merged = String::with_capacity(cleaned.len() + new_description.len() + 2);
+    merged.push_str(&cleaned[..close_idx]);
+    if !merged.ends_with('\n') {
+        merged.push('\n');
+    }
+    merged.push_str(new_description);
+    merged.push('\n');
+    merged.push_str(&cleaned[close_idx..]);
+    if merged.len() > MAX_JPEG_XMP_BYTES {
+        return standalone.to_string();
+    }
+    merged
+}
+
 fn build_motion_photo_xmp_inner(
+    image_mime: &str,
+    video_len: u64,
+    presentation_timestamp_us: i64,
+    include_vivo: bool,
+    gainmap_len: Option<u64>,
+) -> String {
+    wrap_xmp_packet(&build_motion_photo_description(
+        image_mime,
+        video_len,
+        presentation_timestamp_us,
+        include_vivo,
+        gainmap_len,
+    ))
+}
+
+fn build_motion_photo_description(
     image_mime: &str,
     video_len: u64,
     presentation_timestamp_us: i64,
@@ -147,10 +268,7 @@ fn build_motion_photo_xmp_inner(
         None => String::new(),
     };
     format!(
-        r#"<?xpacket begin="" id="W5M0MpCehiHzreSzNTczkc9d"?>
-<x:xmpmeta xmlns:x="adobe:ns:meta/" x:xmptk="livmo">
- <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
-  <rdf:Description rdf:about=""{hdrgm_ns}
+        r#"  <rdf:Description rdf:about=""{hdrgm_ns}
     xmlns:GCamera="http://ns.google.com/photos/1.0/camera/"
     xmlns:Container="http://ns.google.com/photos/1.0/container/"
     xmlns:Item="http://ns.google.com/photos/1.0/container/item/"{vivo_ns}{hdrgm_attr}
@@ -175,20 +293,18 @@ fn build_motion_photo_xmp_inner(
      </rdf:li>
     </rdf:Seq>
    </Container:Directory>
-  </rdf:Description>
- </rdf:RDF>
-</x:xmpmeta>
-<?xpacket end="w"?>"#
+  </rdf:Description>"#
     )
 }
 
 /// Build an Ultra HDR GainMap-only XMP packet (used when converting a Motion Photo with GainMap to Apple Live Photo or Huawei).
 pub fn build_gainmap_only_xmp(gainmap_len: u64) -> String {
+    wrap_xmp_packet(&build_gainmap_only_description(gainmap_len))
+}
+
+fn build_gainmap_only_description(gainmap_len: u64) -> String {
     format!(
-        r#"<?xpacket begin="" id="W5M0MpCehiHzreSzNTczkc9d"?>
-<x:xmpmeta xmlns:x="adobe:ns:meta/" x:xmptk="livmo">
- <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
-  <rdf:Description rdf:about=""
+        r#"  <rdf:Description rdf:about=""
     xmlns:hdrgm="http://ns.adobe.com/hdr-gain-map/1.0/"
     xmlns:Container="http://ns.google.com/photos/1.0/container/"
     xmlns:Item="http://ns.google.com/photos/1.0/container/item/"
@@ -211,10 +327,7 @@ pub fn build_gainmap_only_xmp(gainmap_len: u64) -> String {
      </rdf:li>
     </rdf:Seq>
    </Container:Directory>
-  </rdf:Description>
- </rdf:RDF>
-</x:xmpmeta>
-<?xpacket end="w"?>"#
+  </rdf:Description>"#
     )
 }
 
@@ -224,8 +337,9 @@ pub fn build_gainmap_only_xmp(gainmap_len: u64) -> String {
 pub fn strip_motion_photo_xmp(xml: &str) -> Option<String> {
     let mut cleaned = xml.to_string();
 
-    // Remove <Container:Directory>...</Container:Directory> block.
+    // Remove <Container:Directory> and legacy <GContainer:Directory> blocks.
     cleaned = remove_element_block(&cleaned, "Container:Directory");
+    cleaned = remove_element_block(&cleaned, "GContainer:Directory");
 
     // Remove GCamera / VCamera MotionPhoto / MicroVideo child elements if present.
     for tag in [
@@ -244,8 +358,14 @@ pub fn strip_motion_photo_xmp(xml: &str) -> Option<String> {
         cleaned = remove_attribute(&cleaned, tag);
     }
 
-    // Remove namespace declarations only used for Container / Item / GCamera / VCamera if empty.
-    for ns in ["xmlns:Container", "xmlns:Item", "xmlns:GCamera", "xmlns:VCamera"] {
+    // Remove namespace declarations only used for Container / GContainer / Item / GCamera / VCamera if empty.
+    for ns in [
+        "xmlns:Container",
+        "xmlns:GContainer",
+        "xmlns:Item",
+        "xmlns:GCamera",
+        "xmlns:VCamera",
+    ] {
         if !cleaned.contains(&format!("{}:", ns.trim_start_matches("xmlns:"))) {
             cleaned = remove_attribute(&cleaned, ns);
         }
@@ -350,20 +470,27 @@ fn read_xml_attr(xml: &str, name: &str) -> Option<String> {
 fn read_xml_elem(xml: &str, name: &str) -> Option<String> {
     let open = format!("<{name}");
     let close = format!("</{name}>");
-    let start = xml.find(&open)?;
-    let after_open = &xml[start + open.len()..];
-    // Ensure tag boundary.
-    let first = after_open.as_bytes().first().copied()?;
-    if first != b'>' && !first.is_ascii_whitespace() {
-        return None;
+    let mut search_from = 0;
+    while let Some(rel) = xml[search_from..].find(&open) {
+        let start = search_from + rel;
+        let after_open = &xml[start + open.len()..];
+        let Some(first) = after_open.as_bytes().first().copied() else {
+            break;
+        };
+        if first != b'>' && !first.is_ascii_whitespace() {
+            search_from = start + open.len();
+            continue;
+        }
+        let gt = after_open.find('>')?;
+        if gt > 0 && after_open.as_bytes()[gt - 1] == b'/' {
+            search_from = start + open.len() + gt + 1;
+            continue;
+        }
+        let body_start = start + open.len() + gt + 1;
+        let body_end_rel = xml[body_start..].find(&close)?;
+        return Some(xml[body_start..body_start + body_end_rel].trim().to_string());
     }
-    let gt = after_open.find('>')?;
-    if gt > 0 && after_open.as_bytes()[gt - 1] == b'/' {
-        return None;
-    }
-    let body_start = start + open.len() + gt + 1;
-    let body_end_rel = xml[body_start..].find(&close)?;
-    Some(xml[body_start..body_start + body_end_rel].trim().to_string())
+    None
 }
 
 fn extract_element_block<'a>(xml: &'a str, tag: &str) -> Option<&'a str> {
@@ -378,11 +505,14 @@ fn remove_element_block(xml: &str, tag: &str) -> String {
     let mut out = xml.to_string();
     let open = format!("<{tag}");
     let close = format!("</{tag}>");
-    while let Some(start) = out.find(&open) {
+    let mut search_from = 0;
+    while let Some(rel) = out[search_from..].find(&open) {
+        let start = search_from + rel;
         let after = start + open.len();
         let next_byte = out.as_bytes().get(after).copied();
         if !matches!(next_byte, Some(b'>' | b'/' | b' ' | b'\t' | b'\r' | b'\n')) {
-            break;
+            search_from = after;
+            continue;
         }
         if let Some(end_rel) = out[start..].find(&close) {
             let end = start + end_rel + close.len();
@@ -473,4 +603,68 @@ fn has_remaining_xmp_content(xml: &str) -> bool {
         s = s.replace(tag, "");
     }
     !s.trim().is_empty()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn merge_motion_photo_xmp_preserves_third_party_tags() {
+        let existing = r#"<?xpacket begin="" id="W5M0MpCehiHzreSzNTczkc9d"?>
+<x:xmpmeta xmlns:x="adobe:ns:meta/">
+ <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+  <rdf:Description rdf:about=""
+    xmlns:xmp="http://ns.adobe.com/xap/1.0/"
+    xmlns:dc="http://purl.org/dc/elements/1.1/"
+    xmp:Rating="5">
+   <dc:subject><rdf:Bag><rdf:li>Travel</rdf:li></rdf:Bag></dc:subject>
+  </rdf:Description>
+ </rdf:RDF>
+</x:xmpmeta>
+<?xpacket end="w"?>"#;
+
+        let merged = merge_motion_photo_xmp(Some(existing), "image/jpeg", 12345, 500_000, None);
+        assert!(merged.contains("xmp:Rating=\"5\""));
+        assert!(merged.contains("<rdf:li>Travel</rdf:li>"));
+        let parsed = parse_motion_photo_xmp(&merged).expect("merged XMP should parse");
+        assert_eq!(parsed.version, MotionPhotoVersion::V1);
+        assert_eq!(parsed.video_length, 12345);
+        assert_eq!(parsed.presentation_timestamp_us, 500_000);
+    }
+
+    #[test]
+    fn merge_xmp_replaces_stale_motion_tags_and_keeps_third_party() {
+        let existing = r#"<x:xmpmeta xmlns:x="adobe:ns:meta/">
+ <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+  <rdf:Description rdf:about=""
+    xmlns:xmp="http://ns.adobe.com/xap/1.0/"
+    xmlns:GCamera="http://ns.google.com/photos/1.0/camera/"
+    xmp:CreatorTool="Lightroom"
+    GCamera:MotionPhoto="1"
+    GCamera:MotionPhotoVersion="1"
+    GCamera:MotionPhotoPresentationTimestampUs="987654"/>
+ </rdf:RDF>
+</x:xmpmeta>"#;
+
+        let merged = merge_vivo_motion_photo_xmp(Some(existing), "image/jpeg", 8888, 250_000, None);
+        assert!(merged.contains("xmp:CreatorTool=\"Lightroom\""));
+        assert!(!merged.contains("987654"));
+        let parsed = parse_motion_photo_xmp(&merged).expect("vivo merged XMP should parse");
+        assert_eq!(parsed.version, MotionPhotoVersion::VivoLive);
+        assert_eq!(parsed.video_length, 8888);
+        assert_eq!(parsed.presentation_timestamp_us, 250_000);
+    }
+
+    #[test]
+    fn merge_xmp_falls_back_when_oversized() {
+        let huge = format!(
+            "<x:xmpmeta xmlns:x=\"adobe:ns:meta/\"><rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\"><rdf:Description rdf:about=\"\" xmlns:xmp=\"http://ns.adobe.com/xap/1.0/\" xmp:Label=\"{}\"/></rdf:RDF></x:xmpmeta>",
+            "a".repeat(MAX_JPEG_XMP_BYTES)
+        );
+        let merged = merge_motion_photo_xmp(Some(&huge), "image/jpeg", 4096, 0, None);
+        assert!(merged.len() <= MAX_JPEG_XMP_BYTES);
+        let parsed = parse_motion_photo_xmp(&merged).expect("fallback XMP should parse");
+        assert_eq!(parsed.video_length, 4096);
+    }
 }

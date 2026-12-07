@@ -6,6 +6,7 @@ import android.media.MediaCodec
 import android.media.MediaCodecInfo
 import android.media.MediaExtractor
 import android.media.MediaFormat
+import android.media.MediaMetadataRetriever
 import android.media.MediaMuxer
 import android.os.Build
 import uniffi.livmo_ffi.FfiException
@@ -137,14 +138,13 @@ class AndroidMediaTranscoder(private val cacheDir: File) : FfiTranscoder {
             }
 
             val encodedAacPackets = if (audioTrackIdx != -1) {
-                runCatching {
-                    encodeAudioTrackToAac(inFile, audioTrackIdx)
-                }.getOrNull()
+                encodeAudioTrackToAac(inFile, audioTrackIdx)
             } else {
                 null
             }
 
             muxer = MediaMuxer(outFile.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+            applyVideoMetadataToMuxer(inFile, videoFmt, muxer)
             val muxVideoTrack = muxer.addTrack(videoFmt)
             var muxAudioTrack = -1
             if (encodedAacPackets != null && encodedAacPackets.samples.isNotEmpty()) {
@@ -176,6 +176,8 @@ class AndroidMediaTranscoder(private val cacheDir: File) : FfiTranscoder {
                     muxer.writeSampleData(muxAudioTrack, ByteBuffer.wrap(pkt.data), pkt.info)
                 }
             }
+            muxer.stop()
+            muxerStarted = false
         } finally {
             if (muxerStarted) {
                 runCatching { muxer?.stop() }
@@ -185,87 +187,139 @@ class AndroidMediaTranscoder(private val cacheDir: File) : FfiTranscoder {
         }
     }
 
+    private fun applyVideoMetadataToMuxer(inFile: File, videoFmt: MediaFormat, muxer: MediaMuxer) {
+        var rotation = if (videoFmt.containsKey(MediaFormat.KEY_ROTATION)) {
+            runCatching { videoFmt.getInteger(MediaFormat.KEY_ROTATION) }.getOrDefault(0)
+        } else {
+            0
+        }
+        var locationStr: String? = null
+        val retriever = MediaMetadataRetriever()
+        try {
+            retriever.setDataSource(inFile.absolutePath)
+            if (rotation == 0) {
+                rotation = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)
+                    ?.toIntOrNull()
+                    ?: 0
+            }
+            locationStr = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_LOCATION)
+        } catch (_: Throwable) {
+            // Best-effort metadata preservation.
+        } finally {
+            runCatching { retriever.release() }
+        }
+        if (rotation == 90 || rotation == 180 || rotation == 270) {
+            runCatching { muxer.setOrientationHint(rotation) }
+        }
+        parseIso6709Location(locationStr)?.let { (lat, lon) ->
+            runCatching { muxer.setLocation(lat, lon) }
+        }
+    }
+
+    private fun parseIso6709Location(raw: String?): Pair<Float, Float>? {
+        if (raw.isNullOrBlank()) return null
+        val match = ISO_6709_REGEX.find(raw.trim()) ?: return null
+        val lat = match.groupValues[1].toFloatOrNull() ?: return null
+        val lon = match.groupValues[2].toFloatOrNull() ?: return null
+        if (lat < -90f || lat > 90f || lon < -180f || lon > 180f) return null
+        return lat to lon
+    }
+
     private data class EncodedSample(val data: ByteArray, val info: MediaCodec.BufferInfo)
     private data class EncodedAudioResult(val outputFormat: MediaFormat, val samples: List<EncodedSample>)
 
     private fun encodeAudioTrackToAac(inFile: File, audioTrackIdx: Int): EncodedAudioResult {
         val extractor = MediaExtractor()
-        extractor.setDataSource(inFile.absolutePath)
-        extractor.selectTrack(audioTrackIdx)
-        val inFmt = extractor.getTrackFormat(audioTrackIdx)
-        val inMime = inFmt.getString(MediaFormat.KEY_MIME).orEmpty()
-
-        val sampleRate = if (inFmt.containsKey(MediaFormat.KEY_SAMPLE_RATE)) {
-            inFmt.getInteger(MediaFormat.KEY_SAMPLE_RATE)
-        } else {
-            44100
-        }
-        val channelCount = if (inFmt.containsKey(MediaFormat.KEY_CHANNEL_COUNT)) {
-            inFmt.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
-        } else {
-            1
-        }
-
-        val isRawPcm = inMime == MediaFormat.MIMETYPE_AUDIO_RAW
-        val decoder = if (!isRawPcm) {
-            MediaCodec.createDecoderByType(inMime).apply {
-                configure(inFmt, null, null, 0)
-                start()
-            }
-        } else {
-            null
-        }
-
-        val aacFormat = MediaFormat.createAudioFormat(
-            MediaFormat.MIMETYPE_AUDIO_AAC,
-            sampleRate,
-            channelCount
-        ).apply {
-            setInteger(MediaFormat.KEY_AAC_PROFILE, MediaCodecInfo.CodecProfileLevel.AACObjectLC)
-            setInteger(MediaFormat.KEY_BIT_RATE, 128_000)
-            setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, 256 * 1024)
-        }
-        val encoder = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_AUDIO_AAC).apply {
-            configure(aacFormat, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
-            start()
-        }
-
-        val samples = mutableListOf<EncodedSample>()
-        var outputFormat = aacFormat
-        val encInfo = MediaCodec.BufferInfo()
-        val decInfo = MediaCodec.BufferInfo()
-        var extractorDone = false
-        var encoderInputDone = false
-        var encoderOutputDone = false
-
-        var pendingPcmBytes: ByteArray? = null
-        var pendingPcmOffset = 0
-        var pendingPtsUs = 0L
-        var pendingEos = false
-        var noProgressIterations = 0
-
+        var decoderToRelease: MediaCodec? = null
+        var encoderToRelease: MediaCodec? = null
         try {
+            extractor.setDataSource(inFile.absolutePath)
+            extractor.selectTrack(audioTrackIdx)
+            val inFmt = extractor.getTrackFormat(audioTrackIdx)
+            val inMime = inFmt.getString(MediaFormat.KEY_MIME).orEmpty()
+
+            val sampleRate = if (inFmt.containsKey(MediaFormat.KEY_SAMPLE_RATE)) {
+                inFmt.getInteger(MediaFormat.KEY_SAMPLE_RATE)
+            } else {
+                44100
+            }
+            val channelCount = if (inFmt.containsKey(MediaFormat.KEY_CHANNEL_COUNT)) {
+                inFmt.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
+            } else {
+                1
+            }
+
+            val isRawPcm = inMime == MediaFormat.MIMETYPE_AUDIO_RAW
+            val decoder = if (!isRawPcm) {
+                MediaCodec.createDecoderByType(inMime).also {
+                    decoderToRelease = it
+                    it.configure(inFmt, null, null, 0)
+                    it.start()
+                }
+            } else {
+                null
+            }
+
+            val aacFormat = MediaFormat.createAudioFormat(
+                MediaFormat.MIMETYPE_AUDIO_AAC,
+                sampleRate,
+                channelCount
+            ).apply {
+                setInteger(MediaFormat.KEY_AAC_PROFILE, MediaCodecInfo.CodecProfileLevel.AACObjectLC)
+                setInteger(MediaFormat.KEY_BIT_RATE, 128_000)
+                setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, 256 * 1024)
+            }
+            val encoder = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_AUDIO_AAC).also {
+                encoderToRelease = it
+                it.configure(aacFormat, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+                it.start()
+            }
+
+            val samples = mutableListOf<EncodedSample>()
+            var outputFormat = aacFormat
+            val encInfo = MediaCodec.BufferInfo()
+            val decInfo = MediaCodec.BufferInfo()
+            var extractorDone = false
+            var encoderInputDone = false
+            var encoderOutputDone = false
+
+            var pendingPcmBytes: ByteArray? = null
+            var pendingPcmOffset = 0
+            var pendingPtsUs = 0L
+            var pendingEos = false
+            var pcmSampleRate = sampleRate
+            var pcmChannelCount = channelCount
+            var rawReadBuf = ByteBuffer.allocate(65_536)
+            var noProgressIterations = 0
+
             while (!encoderOutputDone) {
                 var madeProgress = false
 
                 if (decoder == null) {
-                    // Feed raw PCM directly from MediaExtractor into AAC MediaCodec encoder
-                    if (!encoderInputDone) {
-                        val inIdx = encoder.dequeueInputBuffer(10_000)
-                        if (inIdx >= 0) {
-                            val inBuf = encoder.getInputBuffer(inIdx)!!
-                            val sz = extractor.readSampleData(inBuf, 0)
-                            if (sz < 0) {
-                                encoder.queueInputBuffer(
-                                    inIdx, 0, 0, 0, MediaCodec.BUFFER_FLAG_END_OF_STREAM
-                                )
-                                encoderInputDone = true
-                            } else {
-                                encoder.queueInputBuffer(inIdx, 0, sz, extractor.sampleTime, 0)
-                                extractor.advance()
-                            }
-                            madeProgress = true
+                    // Read raw PCM samples from MediaExtractor into a resizable buffer, then
+                    // chunk into the AAC encoder's input buffer (which may be smaller than an LPCM sample).
+                    if (pendingPcmBytes == null && !pendingEos) {
+                        val sampleSize = extractor.sampleSize
+                        if (sampleSize > rawReadBuf.capacity()) {
+                            rawReadBuf = ByteBuffer.allocate(sampleSize.toInt())
                         }
+                        rawReadBuf.clear()
+                        val sz = extractor.readSampleData(rawReadBuf, 0)
+                        if (sz < 0) {
+                            pendingPcmBytes = ByteArray(0)
+                            pendingPcmOffset = 0
+                            pendingPtsUs = 0L
+                            pendingEos = true
+                        } else {
+                            val bytes = ByteArray(sz)
+                            rawReadBuf.position(0)
+                            rawReadBuf.get(bytes, 0, sz)
+                            pendingPcmBytes = bytes
+                            pendingPcmOffset = 0
+                            pendingPtsUs = extractor.sampleTime.coerceAtLeast(0L)
+                            extractor.advance()
+                        }
+                        madeProgress = true
                     }
                 } else {
                     if (!extractorDone) {
@@ -288,7 +342,16 @@ class AndroidMediaTranscoder(private val cacheDir: File) : FfiTranscoder {
 
                     if (pendingPcmBytes == null && !pendingEos) {
                         val decOutIdx = decoder.dequeueOutputBuffer(decInfo, 5_000)
-                        if (decOutIdx >= 0) {
+                        if (decOutIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
+                            val decFmt = decoder.outputFormat
+                            if (decFmt.containsKey(MediaFormat.KEY_SAMPLE_RATE)) {
+                                pcmSampleRate = decFmt.getInteger(MediaFormat.KEY_SAMPLE_RATE).coerceAtLeast(1)
+                            }
+                            if (decFmt.containsKey(MediaFormat.KEY_CHANNEL_COUNT)) {
+                                pcmChannelCount = decFmt.getInteger(MediaFormat.KEY_CHANNEL_COUNT).coerceAtLeast(1)
+                            }
+                            madeProgress = true
+                        } else if (decOutIdx >= 0) {
                             val decBuf = decoder.getOutputBuffer(decOutIdx)!!
                             val bytes = if (decInfo.size > 0) {
                                 ByteArray(decInfo.size).also {
@@ -306,38 +369,45 @@ class AndroidMediaTranscoder(private val cacheDir: File) : FfiTranscoder {
                             madeProgress = true
                         }
                     }
+                }
 
-                    val buffered = pendingPcmBytes
-                    if (!encoderInputDone && (buffered != null || pendingEos)) {
-                        val encInIdx = encoder.dequeueInputBuffer(10_000)
-                        if (encInIdx >= 0) {
-                            val encBuf = encoder.getInputBuffer(encInIdx)!!
-                            encBuf.clear()
-                            val totalBytes = buffered?.size ?: 0
-                            val remaining = totalBytes - pendingPcmOffset
-                            val chunkSize = minOf(remaining, encBuf.remaining())
-                            if (buffered != null && chunkSize > 0) {
-                                encBuf.put(buffered, pendingPcmOffset, chunkSize)
-                            }
-                            pendingPcmOffset += chunkSize
-                            val finishedBuffer = pendingPcmOffset >= totalBytes
-                            val isEosNow = finishedBuffer && pendingEos
-                            encoder.queueInputBuffer(
-                                encInIdx,
-                                0,
-                                chunkSize,
-                                pendingPtsUs,
-                                if (isEosNow) MediaCodec.BUFFER_FLAG_END_OF_STREAM else 0
-                            )
-                            if (finishedBuffer) {
-                                pendingPcmBytes = null
-                                pendingPcmOffset = 0
-                                if (isEosNow) {
-                                    encoderInputDone = true
-                                }
-                            }
-                            madeProgress = true
+                val buffered = pendingPcmBytes
+                if (!encoderInputDone && (buffered != null || pendingEos)) {
+                    val encInIdx = encoder.dequeueInputBuffer(10_000)
+                    if (encInIdx >= 0) {
+                        val encBuf = encoder.getInputBuffer(encInIdx)!!
+                        encBuf.clear()
+                        val totalBytes = buffered?.size ?: 0
+                        val remaining = totalBytes - pendingPcmOffset
+                        val chunkSize = minOf(remaining, encBuf.remaining())
+                        if (buffered != null && chunkSize > 0) {
+                            encBuf.put(buffered, pendingPcmOffset, chunkSize)
                         }
+                        val chunkPtsUs = pendingPtsUs
+                        pendingPcmOffset += chunkSize
+                        if (chunkSize > 0) {
+                            val bytesPerSec = pcmSampleRate.toLong() * pcmChannelCount.toLong() * 2L
+                            if (bytesPerSec > 0L) {
+                                pendingPtsUs += (chunkSize.toLong() * 1_000_000L) / bytesPerSec
+                            }
+                        }
+                        val finishedBuffer = pendingPcmOffset >= totalBytes
+                        val isEosNow = finishedBuffer && pendingEos
+                        encoder.queueInputBuffer(
+                            encInIdx,
+                            0,
+                            chunkSize,
+                            chunkPtsUs,
+                            if (isEosNow) MediaCodec.BUFFER_FLAG_END_OF_STREAM else 0
+                        )
+                        if (finishedBuffer) {
+                            pendingPcmBytes = null
+                            pendingPcmOffset = 0
+                            if (isEosNow) {
+                                encoderInputDone = true
+                            }
+                        }
+                        madeProgress = true
                     }
                 }
 
@@ -371,14 +441,17 @@ class AndroidMediaTranscoder(private val cacheDir: File) : FfiTranscoder {
                     throw FfiException.Message("Audio transcoding timed out")
                 }
             }
+            return EncodedAudioResult(outputFormat, samples)
         } finally {
-            runCatching { decoder?.stop() }
-            runCatching { decoder?.release() }
-            runCatching { encoder.stop() }
-            runCatching { encoder.release() }
+            runCatching { decoderToRelease?.stop() }
+            runCatching { decoderToRelease?.release() }
+            runCatching { encoderToRelease?.stop() }
+            runCatching { encoderToRelease?.release() }
             runCatching { extractor.release() }
         }
+    }
 
-        return EncodedAudioResult(outputFormat, samples)
+    companion object {
+        private val ISO_6709_REGEX = Regex("^([+-]\\d+(?:\\.\\d+)?)([+-]\\d+(?:\\.\\d+)?)")
     }
 }

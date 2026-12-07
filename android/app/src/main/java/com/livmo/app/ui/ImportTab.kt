@@ -233,7 +233,11 @@ internal fun ImportTabContent(
                 isDropTargeted = false
                 val dragEvent = event.toAndroidDragEvent()
                 val clipData = dragEvent.clipData ?: return false
-                val perms = (context as? Activity)?.requestDragAndDropPermissions(dragEvent)
+                var actCtx: android.content.Context? = context
+                while (actCtx is android.content.ContextWrapper && actCtx !is Activity) {
+                    actCtx = actCtx.baseContext
+                }
+                val perms = (actCtx as? Activity)?.requestDragAndDropPermissions(dragEvent)
                 val uris = buildList {
                     for (i in 0 until clipData.itemCount) {
                         clipData.getItemAt(i)?.uri?.let(::add)

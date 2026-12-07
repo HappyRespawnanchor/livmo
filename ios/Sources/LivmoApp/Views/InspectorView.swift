@@ -343,6 +343,7 @@ struct DynamicPreviewPlayerCard: View {
     @State private var isVideoReady = false
     @State private var errorMessage: String?
     @State private var coverImage: UIImage?
+    @State private var loadTask: Task<Void, Never>?
 
     private var previewAspectRatio: CGFloat {
         guard let coverImage, coverImage.size.height > 0 else { return 4.0 / 3.0 }
@@ -457,6 +458,9 @@ struct DynamicPreviewPlayerCard: View {
     }
 
     private func cleanupPlayer() {
+        loadTask?.cancel()
+        loadTask = nil
+        isLoading = false
         player?.pause()
         if let obs = endObserver {
             NotificationCenter.default.removeObserver(obs)
@@ -480,14 +484,26 @@ struct DynamicPreviewPlayerCard: View {
         isLoading = true
         let targetItem = item
 
-        Task {
+        loadTask = Task {
             let dir = FileManager.default.temporaryDirectory
                 .appendingPathComponent("livmo_preview_\(UUID().uuidString)", isDirectory: true)
             do {
                 let rawPlayableURL = try await Self.resolvePlayableVideoURL(for: targetItem, workingDir: dir)
+                if Task.isCancelled {
+                    try? FileManager.default.removeItem(at: dir)
+                    return
+                }
                 let playableURL = await Self.ensureLegacyIOSAudioPlayable(rawPlayableURL, workingDir: dir)
+                if Task.isCancelled {
+                    try? FileManager.default.removeItem(at: dir)
+                    return
+                }
                 let asset = AVURLAsset(url: playableURL)
                 let playable = (try? await asset.load(.isPlayable)) ?? true
+                if Task.isCancelled {
+                    try? FileManager.default.removeItem(at: dir)
+                    return
+                }
                 if !playable {
                     throw NSError(
                         domain: "LivmoPreview",
@@ -496,10 +512,13 @@ struct DynamicPreviewPlayerCard: View {
                     )
                 }
 
-                try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .default)
-                try? AVAudioSession.sharedInstance().setActive(true)
-
                 await MainActor.run {
+                    guard !Task.isCancelled else {
+                        try? FileManager.default.removeItem(at: dir)
+                        return
+                    }
+                    try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .default)
+                    try? AVAudioSession.sharedInstance().setActive(true)
                     tempPreviewDir = dir
                     let playerItem = AVPlayerItem(asset: asset)
                     let avPlayer = AVPlayer(playerItem: playerItem)
@@ -516,12 +535,15 @@ struct DynamicPreviewPlayerCard: View {
                     }
                     player = avPlayer
                     isLoading = false
+                    loadTask = nil
                     avPlayer.play()
                 }
             } catch {
                 try? FileManager.default.removeItem(at: dir)
+                if Task.isCancelled { return }
                 await MainActor.run {
                     isLoading = false
+                    loadTask = nil
                     errorMessage = error.localizedDescription
                 }
             }

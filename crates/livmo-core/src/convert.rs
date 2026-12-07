@@ -28,8 +28,8 @@ use crate::vivo::{
     has_vivo_live_photo_mp4_pair,
 };
 use crate::xmp::{
-    build_gainmap_only_xmp, build_motion_photo_xmp_with_gainmap,
-    build_vivo_motion_photo_xmp_with_gainmap, parse_motion_photo_xmp, strip_motion_photo_xmp,
+    merge_gainmap_only_xmp, merge_motion_photo_xmp, merge_vivo_motion_photo_xmp,
+    parse_motion_photo_xmp, strip_motion_photo_xmp,
 };
 
 /// Inspect a file and classify whether it is a Google Motion Photo, Apple Live Photo component, still image, or video.
@@ -139,7 +139,7 @@ pub fn inspect_path(path: &Path) -> Result<InspectReport, LivmoError> {
             asset_id: mov.content_identifier,
             video_offset: None,
             video_length: Some(file_size),
-            presentation_timestamp_us: mov.duration_us,
+            presentation_timestamp_us: mov.still_image_time_us,
             has_still_image_time: mov.has_still_image_time,
             file_size,
         });
@@ -160,28 +160,37 @@ pub fn inspect_path(path: &Path) -> Result<InspectReport, LivmoError> {
 }
 
 /// Extract and normalize the embedded MP4 video stream from any Motion Photo (`.jpg` or `.heic`)
-/// into a clean, standalone, universally playable `.mp4` file (normalizing `hev1` -> `hvc1`,
-/// stripping vendor trailers, metadata tracks, and 0-sample dummy tracks).
+/// or paired Live Photo (`.jpg`/`.heic` + `.mov`/`.mp4`) into a clean, standalone, universally
+/// playable `.mp4` file (normalizing `hev1` -> `hvc1`, stripping vendor trailers, metadata tracks,
+/// and 0-sample dummy tracks).
 pub fn extract_motion_video(input: &Path, output_mp4: &Path) -> Result<u64, LivmoError> {
     let data = fs::read(input)?;
-    let raw_slice: &[u8] = if data.starts_with(&[0xFF, 0xD8]) {
+    let raw_slice: std::borrow::Cow<'_, [u8]> = if data.starts_with(&[0xFF, 0xD8]) {
         let layout = scan_jpeg_layout(&data)?;
-        let (v_start, v_len, _, _) =
+        if let Some((v_start, v_len, _, _)) =
             locate_motion_video_slices(&data, layout.xmp, layout.trailing_data)
-                .ok_or_else(|| LivmoError::MissingVideo(input.to_path_buf()))?;
-        &data[v_start..v_start + v_len]
-    } else if is_heic(&data) {
-        let heic = inspect_heic(&data)?;
-        let (Some(v_off), Some(v_len)) = (heic.trailing_video_offset, heic.trailing_video_length)
-        else {
-            return Err(LivmoError::MissingVideo(input.to_path_buf()));
-        };
-        let start = v_off as usize;
-        let len = v_len as usize;
-        if start + len > data.len() {
+        {
+            std::borrow::Cow::Borrowed(&data[v_start..v_start + v_len])
+        } else if let Some(pair) = find_live_photo_video_pair(input) {
+            std::borrow::Cow::Owned(fs::read(pair)?)
+        } else {
             return Err(LivmoError::MissingVideo(input.to_path_buf()));
         }
-        &data[start..start + len]
+    } else if is_heic(&data) {
+        let heic = inspect_heic(&data)?;
+        if let (Some(v_off), Some(v_len)) = (heic.trailing_video_offset, heic.trailing_video_length)
+        {
+            let start = v_off as usize;
+            let len = v_len as usize;
+            if start.checked_add(len).is_none_or(|end| end > data.len()) {
+                return Err(LivmoError::MissingVideo(input.to_path_buf()));
+            }
+            std::borrow::Cow::Borrowed(&data[start..start + len])
+        } else if let Some(pair) = find_live_photo_video_pair(input) {
+            std::borrow::Cow::Owned(fs::read(pair)?)
+        } else {
+            return Err(LivmoError::MissingVideo(input.to_path_buf()));
+        }
     } else {
         return Err(LivmoError::MissingVideo(input.to_path_buf()));
     };
@@ -192,7 +201,7 @@ pub fn extract_motion_video(input: &Path, output_mp4: &Path) -> Result<u64, Livm
         fs::create_dir_all(parent)?;
     }
     atomic_write_file(output_mp4, |writer| {
-        mov_to_motion_mp4_writer(raw_slice, writer)
+        mov_to_motion_mp4_writer(&raw_slice, writer)
     })
 }
 
@@ -391,7 +400,7 @@ fn build_and_write_live_pair(
         let updated_exif = write_apple_content_identifier(jpeg.find_exif(), &asset_id)?;
         jpeg.set_exif(updated_exif)?;
         let next_xmp = if let Some(gm) = &gainmap {
-            Some(build_gainmap_only_xmp(gm.len() as u64))
+            Some(merge_gainmap_only_xmp(jpeg.find_xmp(), gm.len() as u64))
         } else {
             jpeg.find_xmp().and_then(strip_motion_photo_xmp)
         };
@@ -464,7 +473,8 @@ pub fn live_to_motion_with_transcoder(
         mp4_bytes = tc.transcode_audio_to_aac(&mp4_bytes)?;
     }
 
-    let xmp_xml = build_motion_photo_xmp_with_gainmap(
+    let xmp_xml = merge_motion_photo_xmp(
+        jpeg.find_xmp(),
         "image/jpeg",
         mp4_bytes.len() as u64,
         pts_us,
@@ -523,7 +533,7 @@ pub fn to_huawei_live_with_transcoder(
     // Strip any Google Motion Photo XMP so Huawei / HarmonyOS gallery reads the `LIVE_` footer cleanly,
     // while preserving GainMap XMP if present.
     let next_xmp = if let Some(gm) = &gainmap {
-        Some(build_gainmap_only_xmp(gm.len() as u64))
+        Some(merge_gainmap_only_xmp(jpeg.find_xmp(), gm.len() as u64))
     } else {
         jpeg.find_xmp().and_then(strip_motion_photo_xmp)
     };
@@ -585,7 +595,8 @@ pub fn to_vivo_live_with_transcoder(
     let vivo_box = build_vivo_ext_info_box(pts_us);
     mp4_bytes.extend_from_slice(&vivo_box);
 
-    let xmp_xml = build_vivo_motion_photo_xmp_with_gainmap(
+    let xmp_xml = merge_vivo_motion_photo_xmp(
+        jpeg.find_xmp(),
         "image/jpeg",
         mp4_bytes.len() as u64,
         pts_us,
@@ -788,7 +799,10 @@ fn transcode_heic_still_to_jpeg(
 
 /// Find a paired `.mov` / `.MOV` file for `image_path` by same stem, or by matching EXIF/QuickTime `AssetIdentifier`.
 pub fn find_live_photo_video_pair(image_path: &Path) -> Option<PathBuf> {
-    let parent = image_path.parent()?;
+    let parent = match image_path.parent() {
+        Some(p) if !p.as_os_str().is_empty() => p,
+        _ => Path::new("."),
+    };
     let stem = image_path.file_stem()?.to_str()?;
 
     for ext in ["mov", "MOV", "Mov"] {
@@ -911,8 +925,10 @@ fn locate_motion_video_slices(
 
     // 1. Google Motion Photo v1 / vivo / Legacy MicroVideo XMP
     if let Some(mp) = xmp.and_then(parse_motion_photo_xmp) {
-        let len = mp.video_length as usize;
-        if len >= 12 && data.len() >= len {
+        if let Ok(len) = usize::try_from(mp.video_length)
+            && len >= 12
+            && data.len() >= len
+        {
             let start = data.len() - len;
             if is_valid_mp4_start(&data[start..]) {
                 let version = if mp.version == MotionPhotoVersion::V1

@@ -328,11 +328,11 @@ object GalleryScanner {
             }
         }
 
-        val hadDeletions =
-            videoMap.keys != initialSnapshot.videos.keys || imageMap.keys != initialSnapshot.images.keys
+        val hadChanges =
+            videoMap != initialSnapshot.videos || imageMap != initialSnapshot.images
 
         // Fast path: nothing new/modified/deleted in MediaStore -> 0 file opens!
-        if (pendingVideos.isEmpty() && pendingImages.isEmpty() && !hadDeletions) {
+        if (pendingVideos.isEmpty() && pendingMp4s.isEmpty() && pendingImages.isEmpty() && !hadChanges) {
             val existingList = GalleryIndexCache.buildDynamicMediaList(initialSnapshot)
             return initialSnapshot to existingList
         }

@@ -611,3 +611,47 @@ fn cli_extract_subdir_preservation_cross_pairing_and_non_image_skip() {
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn cli_reports_nonexistent_path_when_mixed_with_valid_input() {
+    let bin = env!("CARGO_BIN_EXE_livmo");
+    let dir = temp_dir("missing_mixed");
+    let valid = dir.join("valid.jpg");
+    let missing = dir.join("does_not_exist.jpg");
+    let out_dir = dir.join("out");
+    fs::write(&valid, sample_motion_photo()).unwrap();
+
+    // Convert with one valid input and one nonexistent input:
+    // valid file still converts, but CLI reports error and exits non-zero.
+    let out = Command::new(bin)
+        .env("LC_ALL", "C")
+        .args([
+            valid.to_str().unwrap(),
+            missing.to_str().unwrap(),
+            "-t",
+            "live",
+            "-o",
+            out_dir.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(!out.status.success(), "expected non-zero exit when a path is missing");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("does_not_exist.jpg"),
+        "expected missing path in stderr, got: {stderr}"
+    );
+    assert!(out_dir.join("valid.jpg").exists());
+    assert!(out_dir.join("valid.mov").exists());
+
+    // Inspect with mixed valid + missing path also reports error and exits non-zero.
+    let inspect_out = Command::new(bin)
+        .env("LC_ALL", "C")
+        .args(["inspect", valid.to_str().unwrap(), missing.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(!inspect_out.status.success());
+    assert!(String::from_utf8_lossy(&inspect_out.stderr).contains("does_not_exist.jpg"));
+
+    let _ = fs::remove_dir_all(&dir);
+}

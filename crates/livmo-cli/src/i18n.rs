@@ -158,7 +158,7 @@ pub fn localize_command(cmd: Command, lang: Lang) -> Command {
         })
         .mut_arg("output", |a| {
             a.value_name("目录")
-                .help("输出目录（默认输出到各输入文件所在目录）")
+                .help("输出目录（默认输出到各输入文件所在目录下的 livmo_out/）")
         })
         .mut_arg("overwrite", |a| a.help("覆盖已存在的输出文件"))
         .mut_arg("compat", |a| {

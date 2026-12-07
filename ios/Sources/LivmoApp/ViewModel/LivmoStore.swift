@@ -38,7 +38,9 @@ final class LivmoStore: ObservableObject {
     @Published var importItems: [MediaTaskItem] = []
     @Published var recentGalleryOutputs: [URL] = []
     @Published var selectedItemID: String? = nil
+    @Published var isImporting: Bool = false
     @Published var isProcessing: Bool = false
+    var activeImportCount: Int = 0
     @Published var convertDone: Int = 0
     @Published var convertTotal: Int = 0
     @Published var convertStageText: String? = nil
@@ -52,7 +54,10 @@ final class LivmoStore: ObservableObject {
     let transcoder = AppleMediaTranscoder()
     var lastFailedIsGallery: Bool = true
     private var scanTask: Task<Void, Never>? = nil
+    private var scanToken = UUID()
     var conversionTask: Task<Void, Never>? = nil
+    var conversionToken = UUID()
+    var activeWorkDirNames: Set<String> = []
     private var photoObserver: PhotoLibraryObserver? = nil
 
     lazy var workRoot: URL = {
@@ -154,6 +159,7 @@ final class LivmoStore: ObservableObject {
             ensurePhotoObserverRegistered()
             scanGallery()
         }
+        drainPendingSharedInbox()
     }
 
     private func ensurePhotoObserverRegistered() {
@@ -189,6 +195,7 @@ final class LivmoStore: ObservableObject {
             ensurePhotoObserverRegistered()
             scanGallery()
         }
+        drainPendingSharedInbox()
     }
 
     func requestGalleryAccessAndScan() {
@@ -249,19 +256,24 @@ final class LivmoStore: ObservableObject {
         }
         scanProgressText = L10n.galleryScanning
 
+        let myScanToken = UUID()
+        scanToken = myScanToken
         scanTask = Task { [weak self] in
             guard let self else { return }
             defer {
-                self.isScanningGallery = false
-                self.isRefreshingGallery = false
-                self.scanProgressText = nil
-                self.scanTask = nil
+                if self.scanToken == myScanToken {
+                    self.isScanningGallery = false
+                    self.isRefreshingGallery = false
+                    self.scanProgressText = nil
+                    self.scanTask = nil
+                }
             }
             do {
                 let results = try await PhotosGalleryService.scanIncremental(
                     onProgress: { [weak self] done, total, found in
                         Task { @MainActor in
-                            self?.scanProgressText = L10n.s(
+                            guard let self, self.scanToken == myScanToken else { return }
+                            self.scanProgressText = L10n.s(
                                 "正在扫描 \(done) / \(total) · 已发现 \(found) 张",
                                 "Scanning \(done) / \(total) · \(found) found"
                             )
@@ -269,20 +281,24 @@ final class LivmoStore: ObservableObject {
                     },
                     onPartialResults: { [weak self] partial in
                         Task { @MainActor in
-                            self?.applyGalleryScanResults(partial)
+                            guard let self, self.scanToken == myScanToken else { return }
+                            self.applyGalleryScanResults(partial)
                         }
                     }
                 )
+                guard self.scanToken == myScanToken else { return }
                 self.applyGalleryScanResults(results)
             } catch is CancellationError {
                 // Deliberately cancelled by user rebuild
             } catch {
+                guard self.scanToken == myScanToken else { return }
                 self.setBanner(error.localizedDescription, isError: true)
             }
         }
     }
 
     func forceFullGalleryRescan() {
+        scanToken = UUID()
         scanTask?.cancel()
         scanTask = nil
         isScanningGallery = false

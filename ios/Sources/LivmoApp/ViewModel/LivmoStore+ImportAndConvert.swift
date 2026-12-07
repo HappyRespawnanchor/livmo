@@ -15,7 +15,7 @@ extension LivmoStore {
            url.host?.lowercased() == "import",
            let components = URLComponents(url: url, resolvingAgainstBaseURL: false),
            let batchID = components.queryItems?.first(where: { $0.name == "batch" })?.value,
-           !batchID.isEmpty,
+           UUID(uuidString: batchID) != nil,
            let container = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: "group.com.livmo.app") {
             let batchDir = container
                 .appendingPathComponent("SharedInbox", isDirectory: true)
@@ -38,11 +38,41 @@ extension LivmoStore {
         }
     }
 
+    func drainPendingSharedInbox() {
+        guard let container = FileManager.default.containerURL(
+            forSecurityApplicationGroupIdentifier: "group.com.livmo.app"
+        ) else { return }
+        let inbox = container.appendingPathComponent("SharedInbox", isDirectory: true)
+        guard let batchDirs = try? FileManager.default.contentsOfDirectory(
+            at: inbox,
+            includingPropertiesForKeys: [.isDirectoryKey],
+            options: [.skipsHiddenFiles]
+        ) else { return }
+        for batchDir in batchDirs where batchDir.hasDirectoryPath {
+            guard UUID(uuidString: batchDir.lastPathComponent) != nil else { continue }
+            let files = (try? FileManager.default.contentsOfDirectory(
+                at: batchDir,
+                includingPropertiesForKeys: nil
+            ))?.filter { !$0.hasDirectoryPath } ?? []
+            if files.isEmpty {
+                try? FileManager.default.removeItem(at: batchDir)
+                continue
+            }
+            activeTab = .import
+            importFileURLs(files, cleanupDir: batchDir)
+        }
+    }
+
     @available(iOS 16.0, *)
     func importPickedPhotoItems(_ items: [PhotosPickerItem]) {
         guard !items.isEmpty else { return }
         Task {
-            isProcessing = true
+            activeImportCount += 1
+            isImporting = true
+            defer {
+                activeImportCount = max(0, activeImportCount - 1)
+                isImporting = activeImportCount > 0
+            }
             dismissStatusBanner()
             let batchDir = workRoot.appendingPathComponent("import_\(Int(Date().timeIntervalSince1970 * 1000))", isDirectory: true)
             try? FileManager.default.createDirectory(at: batchDir, withIntermediateDirectories: true)
@@ -57,27 +87,33 @@ extension LivmoStore {
                    let (imgURL, vidURL) = try? await PhotosGalleryService.exportAssetFiles(localIdentifier: assetId, workingDir: batchDir),
                    let report = try? await Task.detached(priority: .userInitiated, operation: {
                        try inspectFile(path: imgURL.path)
-                   }).value,
-                   (report.kind == .motionPhoto || vidURL != nil)
+                   }).value
                 {
-                    pending.append(
-                        MediaTaskItem(
-                            id: UUID().uuidString,
-                            assetIdentifier: nil,
-                            inputURL: imgURL,
-                            displayName: imgURL.lastPathComponent,
-                            kind: report.kind,
-                            imageFormat: report.imageFormat,
-                            motionVersion: report.motionVersion,
-                            fileSize: report.fileSize,
-                            assetId: report.assetId,
-                            videoOffset: report.videoOffset,
-                            videoLength: report.videoLength,
-                            presentationTimestampUs: report.presentationTimestampUs,
-                            pairedVideoURL: vidURL,
-                            status: .ready
+                    if report.kind == .motionPhoto || vidURL != nil {
+                        pending.append(
+                            MediaTaskItem(
+                                id: UUID().uuidString,
+                                assetIdentifier: nil,
+                                inputURL: imgURL,
+                                displayName: imgURL.lastPathComponent,
+                                kind: report.kind,
+                                imageFormat: report.imageFormat,
+                                motionVersion: report.motionVersion,
+                                fileSize: report.fileSize,
+                                assetId: report.assetId,
+                                videoOffset: report.videoOffset,
+                                videoLength: report.videoLength,
+                                presentationTimestampUs: report.presentationTimestampUs,
+                                pairedVideoURL: vidURL,
+                                status: .ready
+                            )
                         )
-                    )
+                    } else {
+                        // Preserve original filename stem so legacy vivo `<stem>.jpg` + `<stem>.mp4`
+                        // pairs cleanly via `mergeImportedFiles` without leaking duplicate files.
+                        let vivoId = Self.extractVivoLivePhotoId(from: imgURL)
+                        copiedForPairing.append((imgURL, report, vivoId))
+                    }
                     continue
                 }
 
@@ -169,14 +205,18 @@ extension LivmoStore {
             } else if selectedItemID == nil {
                 selectedItemID = importItems.first?.id
             }
-            isProcessing = false
         }
     }
 
     func importFileURLs(_ urls: [URL], cleanupDir: URL? = nil) {
         guard !urls.isEmpty else { return }
         Task {
-            isProcessing = true
+            activeImportCount += 1
+            isImporting = true
+            defer {
+                activeImportCount = max(0, activeImportCount - 1)
+                isImporting = activeImportCount > 0
+            }
             dismissStatusBanner()
             let batchDir = workRoot.appendingPathComponent("import_\(Int(Date().timeIntervalSince1970 * 1000))", isDirectory: true)
             try? FileManager.default.createDirectory(at: batchDir, withIntermediateDirectories: true)
@@ -222,7 +262,6 @@ extension LivmoStore {
             }.value
 
             mergeImportedFiles(copied, failedItems: failedItems)
-            isProcessing = false
         }
     }
 
@@ -461,6 +500,7 @@ extension LivmoStore {
     }
 
     func cancelConversion() {
+        conversionToken = UUID()
         conversionTask?.cancel()
         conversionTask = nil
         isProcessing = false
@@ -488,6 +528,13 @@ extension LivmoStore {
     }
 
     func clearAppCache() {
+        if isProcessing || isScanningGallery || isImporting {
+            settingsMessage = L10n.s(
+                "请等待当前扫描或转换完成后再清理缓存",
+                "Wait for scan or conversion to finish before clearing cache"
+            )
+            return
+        }
         let activePaths = Set(importItems.flatMap { item -> [String] in
             var paths: [String] = []
             if let p = item.inputURL?.path { paths.append(p) }
@@ -495,6 +542,7 @@ extension LivmoStore {
             paths.append(contentsOf: item.outputURLs.map(\.path))
             return paths
         })
+        let protectedDirs = activeWorkDirNames
 
         let root = workRoot
         recentGalleryOutputs = []
@@ -502,6 +550,9 @@ extension LivmoStore {
             let fm = FileManager.default
             if let children = try? fm.contentsOfDirectory(at: root, includingPropertiesForKeys: nil) {
                 for child in children {
+                    if protectedDirs.contains(child.lastPathComponent) {
+                        continue
+                    }
                     let subpaths = fm.subpaths(atPath: child.path) ?? []
                     let hasActive = subpaths.contains { sub in
                         activePaths.contains(child.appendingPathComponent(sub).path)
@@ -531,6 +582,8 @@ extension LivmoStore {
         let tmpDir = workRoot.appendingPathComponent("convert_tmp_\(batchToken)", isDirectory: true)
         try? FileManager.default.createDirectory(at: outRootDir, withIntermediateDirectories: true)
         try? FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+        activeWorkDirNames.insert(outRootDir.lastPathComponent)
+        activeWorkDirNames.insert(tmpDir.lastPathComponent)
 
         isProcessing = true
         convertDone = 0
@@ -541,15 +594,21 @@ extension LivmoStore {
             recentGalleryOutputs = []
         }
 
+        let myConversionToken = UUID()
+        conversionToken = myConversionToken
         conversionTask = Task { [weak self] in
             guard let self else { return }
             defer {
                 try? FileManager.default.removeItem(at: tmpDir)
-                isProcessing = false
-                convertDone = 0
-                convertTotal = 0
-                convertStageText = nil
-                conversionTask = nil
+                self.activeWorkDirNames.remove(tmpDir.lastPathComponent)
+                self.activeWorkDirNames.remove(outRootDir.lastPathComponent)
+                if self.conversionToken == myConversionToken {
+                    isProcessing = false
+                    convertDone = 0
+                    convertTotal = 0
+                    convertStageText = nil
+                    conversionTask = nil
+                }
             }
 
             var okCount = 0
@@ -644,6 +703,11 @@ extension LivmoStore {
                 }
 
                 for await outcome in group {
+                    guard self.conversionToken == myConversionToken else {
+                        cancelled = true
+                        group.cancelAll()
+                        break
+                    }
                     self.convertStageText = nil
                     switch outcome {
                     case .skipped:
@@ -685,15 +749,14 @@ extension LivmoStore {
                 }
             }
 
-            if Task.isCancelled {
+            if Task.isCancelled || self.conversionToken != myConversionToken {
                 cancelled = true
             }
 
-            if isGallery {
-                recentGalleryOutputs = batchGalleryOuts
-            }
-
-            if !cancelled {
+            if !cancelled && self.conversionToken == myConversionToken {
+                if isGallery {
+                    recentGalleryOutputs = batchGalleryOuts
+                }
                 lastFailedItemIDs = failedIds
                 lastFailedIsGallery = isGallery
                 lastConvertedOriginalAssetIDs = convertedAssetIds
@@ -770,7 +833,8 @@ extension LivmoStore {
                     imageURL: resolvedInputURL,
                     videoURL: pairedVid,
                     outDir: itemOutDir,
-                    stillImageTimeUs: item.presentationTimestampUs ?? 0
+                    stillImageTimeUs: item.presentationTimestampUs ?? 0,
+                    compatMode: mode == .compat
                 )
                 res = FfiLivePhotoOutput(
                     imagePath: pair.imageURL.path,

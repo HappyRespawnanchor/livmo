@@ -152,8 +152,8 @@ struct ImportTabView: View {
             handleDroppedProviders(providers)
         }
         .sheet(isPresented: $showLegacyPicker) {
-            LegacyPhotosPickerSheet { urls in
-                store.importFileURLs(urls)
+            LegacyPhotosPickerSheet { urls, cleanupDir in
+                store.importFileURLs(urls, cleanupDir: cleanupDir)
             }
         }
         .fileImporter(
@@ -206,10 +206,7 @@ struct ImportTabView: View {
                 provider.loadFileRepresentation(forTypeIdentifier: typeId) { srcURL, _ in
                     defer { group.leave() }
                     guard let srcURL else { return }
-                    let dest = uniqueDroppedURL(in: tmpDir, filename: srcURL.lastPathComponent)
-                    if (try? FileManager.default.copyItem(at: srcURL, to: dest)) != nil {
-                        collector.append(dest)
-                    }
+                    collector.copyUnique(from: srcURL, into: tmpDir, preferredName: srcURL.lastPathComponent)
                 }
             } else if provider.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) {
                 group.enter()
@@ -225,10 +222,7 @@ struct ImportTabView: View {
                     guard let srcURL = url else { return }
                     let accessed = srcURL.startAccessingSecurityScopedResource()
                     defer { if accessed { srcURL.stopAccessingSecurityScopedResource() } }
-                    let dest = uniqueDroppedURL(in: tmpDir, filename: srcURL.lastPathComponent)
-                    if (try? FileManager.default.copyItem(at: srcURL, to: dest)) != nil {
-                        collector.append(dest)
-                    }
+                    collector.copyUnique(from: srcURL, into: tmpDir, preferredName: srcURL.lastPathComponent)
                 }
             }
         }
@@ -534,7 +528,7 @@ private struct ModernPhotosPickerButton: View {
 }
 
 private struct LegacyPhotosPickerSheet: UIViewControllerRepresentable {
-    let onPicked: ([URL]) -> Void
+    let onPicked: ([URL], URL) -> Void
     @Environment(\.dismiss) private var dismiss
 
     func makeCoordinator() -> Coordinator {
@@ -555,10 +549,10 @@ private struct LegacyPhotosPickerSheet: UIViewControllerRepresentable {
     func updateUIViewController(_ uiViewController: PHPickerViewController, context: Context) {}
 
     final class Coordinator: NSObject, PHPickerViewControllerDelegate {
-        let onPicked: ([URL]) -> Void
+        let onPicked: ([URL], URL) -> Void
         let dismiss: DismissAction
 
-        init(onPicked: @escaping ([URL]) -> Void, dismiss: DismissAction) {
+        init(onPicked: @escaping ([URL], URL) -> Void, dismiss: DismissAction) {
             self.onPicked = onPicked
             self.dismiss = dismiss
         }
@@ -607,17 +601,16 @@ private struct LegacyPhotosPickerSheet: UIViewControllerRepresentable {
                 provider.loadFileRepresentation(forTypeIdentifier: typeIdentifier) { srcURL, _ in
                     defer { group.leave() }
                     guard let srcURL else { return }
-                    let dest = Self.uniqueDestination(in: tmpDir, filename: srcURL.lastPathComponent)
-                    if (try? FileManager.default.copyItem(at: srcURL, to: dest)) != nil {
-                        collector.append(dest)
-                    }
+                    collector.copyUnique(from: srcURL, into: tmpDir, preferredName: srcURL.lastPathComponent)
                 }
             }
 
             group.notify(queue: .main) {
                 let collected = collector.snapshot()
                 if !collected.isEmpty {
-                    self.onPicked(collected)
+                    self.onPicked(collected, tmpDir)
+                } else {
+                    try? FileManager.default.removeItem(at: tmpDir)
                 }
             }
         }
@@ -648,6 +641,26 @@ private final class PickedURLCollector: @unchecked Sendable {
         lock.lock()
         urls.append(url)
         lock.unlock()
+    }
+
+    func copyUnique(from srcURL: URL, into dir: URL, preferredName: String) {
+        lock.lock()
+        defer { lock.unlock() }
+        let safeName = preferredName.isEmpty ? "dropped_media" : URL(fileURLWithPath: preferredName).lastPathComponent
+        var candidate = dir.appendingPathComponent(safeName)
+        if FileManager.default.fileExists(atPath: candidate.path) {
+            let base = candidate.deletingPathExtension().lastPathComponent
+            let ext = candidate.pathExtension
+            var n = 1
+            while FileManager.default.fileExists(atPath: candidate.path) {
+                let name = ext.isEmpty ? "\(base)_\(n)" : "\(base)_\(n).\(ext)"
+                candidate = dir.appendingPathComponent(name)
+                n += 1
+            }
+        }
+        if (try? FileManager.default.copyItem(at: srcURL, to: candidate)) != nil {
+            urls.append(candidate)
+        }
     }
 
     func snapshot() -> [URL] {

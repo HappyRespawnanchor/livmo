@@ -30,11 +30,14 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.withPermit
 import java.util.Collections
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 import uniffi.livmo_ffi.FfiConvertMode
 import uniffi.livmo_ffi.FfiInspectReport
 import uniffi.livmo_ffi.FfiMediaKind
@@ -226,6 +229,9 @@ class LivmoViewModel(application: Application) : AndroidViewModel(application) {
     private var cachedSnapshot: GalleryIndexSnapshot = GalleryIndexSnapshot()
     private var galleryScanJob: Job? = null
     private var conversionJob: Job? = null
+    private val conversionToken = AtomicLong(0L)
+    private val activeWorkDirs = Collections.synchronizedSet(mutableSetOf<String>())
+    private val importMutex = Mutex()
 
     init {
         viewModelScope.launch(Dispatchers.IO) {
@@ -457,11 +463,33 @@ class LivmoViewModel(application: Application) : AndroidViewModel(application) {
 
     fun clearAppCache() {
         viewModelScope.launch(Dispatchers.IO) {
-            val activePaths = _uiState.value.importItems.flatMap { item ->
-                listOfNotNull(item.inputPath, item.pairedVideoPath) + item.outputFiles
-            }.toSet()
+            val snapshot = _uiState.value
+            if (snapshot.isProcessing || snapshot.isScanningGallery) {
+                _uiState.update {
+                    it.copy(
+                        settingsMessage = if (isZh) {
+                            "请等待当前扫描或转换完成后再清理缓存"
+                        } else {
+                            "Wait for scan or conversion to finish before clearing cache"
+                        },
+                    )
+                }
+                return@launch
+            }
+            val activePaths = buildSet {
+                snapshot.importItems.forEach { item ->
+                    if (item.inputPath.isNotEmpty()) add(item.inputPath)
+                    item.pairedVideoPath?.let(::add)
+                    addAll(item.outputFiles)
+                }
+                snapshot.galleryItems.forEach { item ->
+                    addAll(item.outputFiles)
+                }
+                addAll(snapshot.recentGalleryOutputs)
+            }
+            val protectedDirs = activeWorkDirs.toSet()
             workRoot.listFiles()?.forEach { child ->
-                if (child.name == "transcode") return@forEach
+                if (child.name == "transcode" || child.name in protectedDirs) return@forEach
                 val containsActive = child.walkBottomUp().any { it.absolutePath in activePaths }
                 if (!containsActive) {
                     child.deleteRecursively()
@@ -488,9 +516,11 @@ class LivmoViewModel(application: Application) : AndroidViewModel(application) {
             _uiState.update { it.copy(hasGalleryPermission = false) }
             return
         }
-        galleryScanJob?.cancel()
+        val prevJob = galleryScanJob
         galleryScanJob = null
+        prevJob?.cancel()
         viewModelScope.launch(Dispatchers.IO) {
+            prevJob?.join()
             GalleryIndexCache.clear(ctx)
             cachedSnapshot = GalleryIndexSnapshot()
             _uiState.update {
@@ -529,9 +559,9 @@ class LivmoViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun onGalleryPermissionResult(granted: Boolean) {
+    fun onGalleryPermissionResult(@Suppress("UNUSED_PARAMETER") granted: Boolean) {
         val app = getApplication<Application>()
-        val actual = granted || checkGalleryPermission(app)
+        val actual = checkGalleryPermission(app)
         val partial = isPartialGalleryPermission(app)
         _uiState.update {
             it.copy(
@@ -702,6 +732,7 @@ class LivmoViewModel(application: Application) : AndroidViewModel(application) {
         }
         val ctx = getApplication<Application>()
         viewModelScope.launch(Dispatchers.IO) {
+            importMutex.withLock {
             try {
                 _uiState.update { it.copy(isProcessing = true, statusBanner = null) }
             val batchDir = File(workRoot, "import_${System.currentTimeMillis()}").apply { mkdirs() }
@@ -947,23 +978,41 @@ class LivmoViewModel(application: Application) : AndroidViewModel(application) {
             }
 
             val finalExisting = updatedExisting.filterNot { it.id in consumedExistingIds }
+                val hasPhotoPickerUri = uris.any { uri ->
+                    (uri.authority == android.provider.MediaStore.AUTHORITY && uri.path?.startsWith("/picker") == true) ||
+                        uri.authority?.contains("photopicker", ignoreCase = true) == true
+                }
+                val pickerGpsNotice = if (hasPhotoPickerUri && (pending.isNotEmpty() || updatedExisting.size > existingItems.size)) {
+                    if (isZh) {
+                        "提示：系统「选照片」会出于隐私移除照片拍摄地点，如需保留位置请改用「图库」页或「选文件」"
+                    } else {
+                        "Note: Android Photo Picker strips GPS location; use the Gallery tab or \"Files\" to preserve location metadata"
+                    }
+                } else {
+                    null
+                }
                 _uiState.update { state ->
                     val merged = finalExisting + pending + failedItems
                     state.copy(
                         importItems = merged,
                         selectedItemId = state.selectedItemId ?: merged.firstOrNull()?.id,
-                        isProcessing = false,
+                        statusBanner = pickerGpsNotice ?: state.statusBanner,
+                        statusBannerIsError = if (pickerGpsNotice != null) false else state.statusBannerIsError,
                     )
                 }
             } finally {
+                if (conversionJob?.isActive != true) {
+                    _uiState.update { it.copy(isProcessing = false) }
+                }
                 onFinished()
+            }
             }
         }
     }
 
     fun convertSelectedGalleryItems() {
         val state = _uiState.value
-        val targets = state.galleryItems.filter { it.selected && it.isConvertible }
+        val targets = state.currentList.filter { it.selected && it.isConvertible }
         runBatchConvert(targets, isGallery = true)
     }
 
@@ -995,6 +1044,7 @@ class LivmoViewModel(application: Application) : AndroidViewModel(application) {
 
     fun cancelConversion() {
         val job = conversionJob ?: return
+        conversionToken.incrementAndGet()
         job.cancel()
         conversionJob = null
         _uiState.update { state ->
@@ -1023,6 +1073,7 @@ class LivmoViewModel(application: Application) : AndroidViewModel(application) {
         val saveGallery = state.autoSaveToGallery
 
         val selectedTargetFormat = state.targetFormat
+        val myToken = conversionToken.incrementAndGet()
 
         conversionJob = viewModelScope.launch(Dispatchers.IO) {
             _uiState.update {
@@ -1040,6 +1091,8 @@ class LivmoViewModel(application: Application) : AndroidViewModel(application) {
             val batchTs = System.currentTimeMillis()
             val outRootDir = File(workRoot, "out_$batchTs").apply { mkdirs() }
             val convertTempDir = File(workRoot, "convert_tmp_$batchTs").apply { mkdirs() }
+            activeWorkDirs.add(outRootDir.name)
+            activeWorkDirs.add(convertTempDir.name)
             val okCount = AtomicInteger(0)
             val skipCount = AtomicInteger(0)
             val failCount = AtomicInteger(0)
@@ -1055,7 +1108,7 @@ class LivmoViewModel(application: Application) : AndroidViewModel(application) {
                     targets.mapIndexed { index, item ->
                         async(Dispatchers.IO) {
                             semaphore.withPermit {
-                                if (!isActive) {
+                                if (!isActive || conversionToken.get() != myToken) {
                                     cancelled.set(true)
                                     return@withPermit
                                 }
@@ -1064,18 +1117,22 @@ class LivmoViewModel(application: Application) : AndroidViewModel(application) {
                                 if (item.alreadyMatchesTarget(resolvedTarget)) {
                                     val skipNow = skipCount.incrementAndGet()
                                     val skipMsg = if (isZh) "已是目标格式，已跳过" else "Already target format; skipped"
-                                    updateItem(item.id, isGallery) {
-                                        it.copy(
-                                            status = if (isGallery) TaskStatus.Ready else TaskStatus.Skipped,
-                                            selected = false,
-                                            message = skipMsg,
-                                        )
+                                    if (conversionToken.get() == myToken) {
+                                        updateItem(item.id, isGallery) {
+                                            it.copy(
+                                                status = if (isGallery) TaskStatus.Ready else TaskStatus.Skipped,
+                                                selected = false,
+                                                message = skipMsg,
+                                            )
+                                        }
+                                        _uiState.update { it.copy(convertDone = okCount.get() + skipNow + failCount.get()) }
                                     }
-                                    _uiState.update { it.copy(convertDone = okCount.get() + skipNow + failCount.get()) }
                                     return@withPermit
                                 }
 
-                                updateItem(item.id, isGallery) { it.copy(status = TaskStatus.Converting, message = null) }
+                                if (conversionToken.get() == myToken) {
+                                    updateItem(item.id, isGallery) { it.copy(status = TaskStatus.Converting, message = null) }
+                                }
                                 val itemOutDir = File(outRootDir, "$index").apply { mkdirs() }
                                 val itemTempDir = File(convertTempDir, "$index").apply { mkdirs() }
                                 try {
@@ -1083,7 +1140,21 @@ class LivmoViewModel(application: Application) : AndroidViewModel(application) {
                                     val savedUris = mutableListOf<Uri>()
                                     val infoMsg: String
 
-                                    val resolvedInputPath = if (item.inputPath.isNotEmpty() && File(item.inputPath).canRead()) {
+                                    val resolvedInputPath = if (
+                                        isGallery &&
+                                        item.contentUri != null &&
+                                        item.contentUri.authority == android.provider.MediaStore.AUTHORITY
+                                    ) {
+                                        runCatching {
+                                            GalleryStorage.importUriToCache(ctx, item.contentUri, itemTempDir).absolutePath
+                                        }.getOrElse { err ->
+                                            if (item.inputPath.isNotEmpty() && File(item.inputPath).canRead()) {
+                                                item.inputPath
+                                            } else {
+                                                throw err
+                                            }
+                                        }
+                                    } else if (item.inputPath.isNotEmpty() && File(item.inputPath).canRead()) {
                                         item.inputPath
                                     } else {
                                         val uri = item.contentUri ?: error("Missing media URI for ${item.displayName}")
@@ -1091,6 +1162,18 @@ class LivmoViewModel(application: Application) : AndroidViewModel(application) {
                                     }
 
                                     val resolvedVideoPath = when {
+                                        isGallery &&
+                                            item.pairedVideoUri != null &&
+                                            item.pairedVideoUri.authority == android.provider.MediaStore.AUTHORITY ->
+                                            runCatching {
+                                                GalleryStorage.importUriToCache(ctx, item.pairedVideoUri, itemTempDir).absolutePath
+                                            }.getOrElse { err ->
+                                                if (item.pairedVideoPath != null && File(item.pairedVideoPath).canRead()) {
+                                                    item.pairedVideoPath
+                                                } else {
+                                                    throw err
+                                                }
+                                            }
                                         item.pairedVideoPath != null && File(item.pairedVideoPath).canRead() -> item.pairedVideoPath
                                         item.pairedVideoUri != null ->
                                             GalleryStorage.importUriToCache(ctx, item.pairedVideoUri, itemTempDir).absolutePath
@@ -1126,6 +1209,7 @@ class LivmoViewModel(application: Application) : AndroidViewModel(application) {
                                                 transcoder = tc,
                                             )
                                             outputPaths += listOf(res.imagePath, res.videoPath)
+                                            if (!isActive || conversionToken.get() != myToken) throw CancellationException("Conversion cancelled")
                                             if (saveGallery) {
                                                 savedUris += GalleryStorage.saveImageToGallery(ctx, File(res.imagePath), sourceDateTakenMs)
                                                 savedUris += GalleryStorage.saveVideoToGallery(ctx, File(res.videoPath), sourceDateTakenMs)
@@ -1142,6 +1226,7 @@ class LivmoViewModel(application: Application) : AndroidViewModel(application) {
                                                 transcoder = tc,
                                             )
                                             outputPaths += res.outputPath
+                                            if (!isActive || conversionToken.get() != myToken) throw CancellationException("Conversion cancelled")
                                             if (saveGallery) {
                                                 savedUris += GalleryStorage.saveImageToGallery(ctx, File(res.outputPath), sourceDateTakenMs)
                                             }
@@ -1157,6 +1242,7 @@ class LivmoViewModel(application: Application) : AndroidViewModel(application) {
                                                 transcoder = tc,
                                             )
                                             outputPaths += res.outputPath
+                                            if (!isActive || conversionToken.get() != myToken) throw CancellationException("Conversion cancelled")
                                             if (saveGallery) {
                                                 savedUris += GalleryStorage.saveImageToGallery(ctx, File(res.outputPath), sourceDateTakenMs)
                                             }
@@ -1172,6 +1258,7 @@ class LivmoViewModel(application: Application) : AndroidViewModel(application) {
                                                 transcoder = tc,
                                             )
                                             outputPaths += res.outputPath
+                                            if (!isActive || conversionToken.get() != myToken) throw CancellationException("Conversion cancelled")
                                             if (saveGallery) {
                                                 savedUris += GalleryStorage.saveImageToGallery(ctx, File(res.outputPath), sourceDateTakenMs)
                                             }
@@ -1180,6 +1267,7 @@ class LivmoViewModel(application: Application) : AndroidViewModel(application) {
                                         TargetFormat.Auto -> error("Unreachable")
                                     }
 
+                                    if (!isActive || conversionToken.get() != myToken) throw CancellationException("Conversion cancelled")
                                     okCount.incrementAndGet()
                                     if (isGallery) {
                                         batchGalleryOuts.addAll(outputPaths)
@@ -1199,7 +1287,9 @@ class LivmoViewModel(application: Application) : AndroidViewModel(application) {
                                     }
                                 } catch (e: CancellationException) {
                                     cancelled.set(true)
-                                    updateItem(item.id, isGallery) { it.copy(status = TaskStatus.Ready) }
+                                    if (conversionToken.get() == myToken) {
+                                        updateItem(item.id, isGallery) { it.copy(status = TaskStatus.Ready) }
+                                    }
                                     throw e
                                 } catch (t: Throwable) {
                                     failCount.incrementAndGet()
@@ -1214,14 +1304,18 @@ class LivmoViewModel(application: Application) : AndroidViewModel(application) {
                                     } else {
                                         rawMsg
                                     }
-                                    updateItem(item.id, isGallery) {
-                                        it.copy(
-                                            status = TaskStatus.Failed,
-                                            message = readable,
-                                        )
+                                    if (conversionToken.get() == myToken) {
+                                        updateItem(item.id, isGallery) {
+                                            it.copy(
+                                                status = TaskStatus.Failed,
+                                                message = readable,
+                                            )
+                                        }
                                     }
                                 } finally {
-                                    _uiState.update { it.copy(convertDone = okCount.get() + skipCount.get() + failCount.get()) }
+                                    if (conversionToken.get() == myToken) {
+                                        _uiState.update { it.copy(convertDone = okCount.get() + skipCount.get() + failCount.get()) }
+                                    }
                                 }
                             }
                         }
@@ -1229,10 +1323,14 @@ class LivmoViewModel(application: Application) : AndroidViewModel(application) {
                 }
             } finally {
                 convertTempDir.deleteRecursively()
-                conversionJob = null
+                activeWorkDirs.remove(convertTempDir.name)
+                activeWorkDirs.remove(outRootDir.name)
+                if (conversionJob == coroutineContext[Job]) {
+                    conversionJob = null
+                }
             }
 
-            if (!cancelled.get()) {
+            if (!cancelled.get() && isActive && conversionToken.get() == myToken) {
                 val ok = okCount.get()
                 val skip = skipCount.get()
                 val fail = failCount.get()

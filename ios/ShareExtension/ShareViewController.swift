@@ -144,7 +144,8 @@ final class ShareViewController: UIViewController {
     }
 
     private func uniqueDestination(in dir: URL, filename: String) -> URL {
-        let safeName = filename.isEmpty ? UUID().uuidString : URL(fileURLWithPath: filename).lastPathComponent
+        let rawName = URL(fileURLWithPath: filename).lastPathComponent
+        let safeName = (rawName.isEmpty || rawName == "." || rawName == "..") ? UUID().uuidString : rawName
         var dest = dir.appendingPathComponent(safeName)
         if FileManager.default.fileExists(atPath: dest.path) {
             let stem = dest.deletingPathExtension().lastPathComponent
@@ -185,14 +186,13 @@ final class ShareViewController: UIViewController {
             }
         }
         if !opened {
+            // Avoid referencing UIApplication.open(_:options:completionHandler:) directly
+            // because it is marked unavailable under APPLICATION_EXTENSION_API_ONLY = YES.
+            let selector = NSSelectorFromString("openURL:")
             var responder: UIResponder? = self
             while let current = responder {
-                if let application = current as? UIApplication {
-                    _ = await withCheckedContinuation { (continuation: CheckedContinuation<Bool, Never>) in
-                        application.open(url, options: [:]) { success in
-                            continuation.resume(returning: success)
-                        }
-                    }
+                if current.responds(to: selector) {
+                    _ = current.perform(selector, with: url)
                     break
                 }
                 responder = current.next

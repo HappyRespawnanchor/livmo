@@ -179,7 +179,6 @@ fn find_eoi_after_sos(data: &[u8], sos_start: usize) -> Result<usize, LivmoError
                 pos += 1;
                 continue;
             }
-            let marker_start = pos;
             while pos < data.len() && data[pos] == 0xFF {
                 pos += 1;
             }
@@ -196,7 +195,7 @@ fn find_eoi_after_sos(data: &[u8], sos_start: usize) -> Result<usize, LivmoError
             }
             // Progressive JPEG can have additional markers (DHT/DQT/DRI/SOS) between scans.
             if m == 0xDA {
-                pos = marker_start;
+                pos -= 2;
                 break;
             }
             // Variable-length segment between progressive scans.
@@ -356,7 +355,8 @@ impl ParsedJpeg {
                     _ => return,
                 };
                 let read_u16 = |b: &[u8], off: usize| -> Option<u16> {
-                    let s = b.get(off..off + 2)?;
+                    let end = off.checked_add(2)?;
+                    let s = b.get(off..end)?;
                     Some(if big_endian {
                         u16::from_be_bytes([s[0], s[1]])
                     } else {
@@ -364,7 +364,8 @@ impl ParsedJpeg {
                     })
                 };
                 let read_u32 = |b: &[u8], off: usize| -> Option<u32> {
-                    let s = b.get(off..off + 4)?;
+                    let end = off.checked_add(4)?;
+                    let s = b.get(off..end)?;
                     Some(if big_endian {
                         u32::from_be_bytes([s[0], s[1], s[2], s[3]])
                     } else {
@@ -372,7 +373,9 @@ impl ParsedJpeg {
                     })
                 };
                 let write_u32 = |b: &mut [u8], off: usize, v: u32| {
-                    if let Some(s) = b.get_mut(off..off + 4) {
+                    if let Some(end) = off.checked_add(4)
+                        && let Some(s) = b.get_mut(off..end)
+                    {
                         let bytes = if big_endian {
                             v.to_be_bytes()
                         } else {
@@ -389,18 +392,31 @@ impl ParsedJpeg {
                     return;
                 };
                 for i in 0..count {
-                    let entry_off = ifd_off + 2 + i * 12;
+                    let Some(entry_off) = ifd_off
+                        .checked_add(2)
+                        .and_then(|v| i.checked_mul(12).and_then(|d| v.checked_add(d)))
+                    else {
+                        break;
+                    };
                     let Some(tag) = read_u16(tiff, entry_off) else {
                         break;
                     };
                     if tag == 0xB002 {
-                        let Some(byte_count) = read_u32(tiff, entry_off + 4).map(|v| v as usize) else {
+                        let Some(byte_count_off) = entry_off.checked_add(4) else {
                             break;
                         };
-                        let Some(arr_off) = read_u32(tiff, entry_off + 8).map(|v| v as usize) else {
+                        let Some(byte_count) = read_u32(tiff, byte_count_off).map(|v| v as usize) else {
                             break;
                         };
-                        if byte_count >= 32 && arr_off + 32 <= tiff.len() {
+                        let Some(arr_off_field) = entry_off.checked_add(8) else {
+                            break;
+                        };
+                        let Some(arr_off) = read_u32(tiff, arr_off_field).map(|v| v as usize) else {
+                            break;
+                        };
+                        if byte_count >= 32
+                            && arr_off.checked_add(32).is_some_and(|end| end <= tiff.len())
+                        {
                             // Entry 0: Primary image
                             write_u32(tiff, arr_off + 4, primary_len as u32);
                             write_u32(tiff, arr_off + 8, 0);

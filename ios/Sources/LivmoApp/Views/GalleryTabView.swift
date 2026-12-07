@@ -528,6 +528,10 @@ private struct ScrollViewSwipeSelectBridge: UIViewRepresentable {
         }
     }
 
+    static func dismantleUIView(_ uiView: UIView, coordinator: Coordinator) {
+        coordinator.detach()
+    }
+
     final class Coordinator: NSObject, UIGestureRecognizerDelegate {
         var isEnabled: Bool = false
         var visibleIds: [String] = []
@@ -542,7 +546,26 @@ private struct ScrollViewSwipeSelectBridge: UIViewRepresentable {
         private var targetSelected: Bool = true
         private var baseline: [String: Bool] = [:]
 
+        deinit {
+            if let existing = panRecognizer, let oldSv = attachedScrollView {
+                DispatchQueue.main.async {
+                    oldSv.removeGestureRecognizer(existing)
+                }
+            }
+        }
+
+        func detach() {
+            if let existing = panRecognizer, let oldSv = attachedScrollView {
+                oldSv.removeGestureRecognizer(existing)
+            }
+            panRecognizer = nil
+            attachedScrollView = nil
+            anchorId = nil
+            baseline = [:]
+        }
+
         func attachIfNeeded(from view: UIView) {
+            guard view.window != nil else { return }
             var cursor: UIView? = view.superview
             while let current = cursor {
                 if let sv = current as? UIScrollView {

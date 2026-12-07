@@ -65,6 +65,9 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.livmo.app.R
 import com.livmo.app.data.TargetFormat
 import com.livmo.app.media.GalleryStorage
@@ -357,9 +360,25 @@ private fun SeamlessLoopingVideoSurface(
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     val playerHolder = remember(uri) { arrayOfNulls<MediaPlayer>(1) }
+    val surfaceHolder = remember(uri) { arrayOfNulls<Surface>(1) }
+    val isPreparedHolder = remember(uri) { booleanArrayOf(false) }
     val videoSize = remember(uri) { intArrayOf(0, 0) }
     var textureViewRef by remember(uri) { mutableStateOf<TextureView?>(null) }
+
+    fun releasePlayerAndSurface() {
+        isPreparedHolder[0] = false
+        playerHolder[0]?.let { mp ->
+            runCatching { mp.stop() }
+            runCatching { mp.release() }
+        }
+        playerHolder[0] = null
+        surfaceHolder[0]?.let { s ->
+            runCatching { s.release() }
+        }
+        surfaceHolder[0] = null
+    }
 
     fun applyCenterCrop(tv: TextureView) {
         val vw = videoSize[0].toFloat()
@@ -376,15 +395,28 @@ private fun SeamlessLoopingVideoSurface(
         tv.setTransform(matrix)
     }
 
-    DisposableEffect(uri) {
-        onDispose {
-            playerHolder[0]?.let { mp ->
-                runCatching {
-                    mp.stop()
-                    mp.release()
+    DisposableEffect(uri, lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            val mp = playerHolder[0] ?: return@LifecycleEventObserver
+            if (!isPreparedHolder[0]) return@LifecycleEventObserver
+            when (event) {
+                Lifecycle.Event.ON_PAUSE, Lifecycle.Event.ON_STOP -> {
+                    runCatching {
+                        if (mp.isPlaying) mp.pause()
+                    }
                 }
+                Lifecycle.Event.ON_RESUME -> {
+                    runCatching {
+                        if (!mp.isPlaying) mp.start()
+                    }
+                }
+                else -> Unit
             }
-            playerHolder[0] = null
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            releasePlayerAndSurface()
         }
     }
 
@@ -396,32 +428,49 @@ private fun SeamlessLoopingVideoSurface(
                 isOpaque = false
                 surfaceTextureListener = object : TextureView.SurfaceTextureListener {
                     override fun onSurfaceTextureAvailable(st: SurfaceTexture, w: Int, h: Int) {
+                        releasePlayerAndSurface()
                         val surface = Surface(st)
-                        val mp = MediaPlayer().apply {
-                            setDataSource(context, uri)
-                            setSurface(surface)
-                            isLooping = true
-                            setOnVideoSizeChangedListener { _, width, height ->
+                        surfaceHolder[0] = surface
+                        val mp = MediaPlayer()
+                        val started = runCatching {
+                            mp.setDataSource(context, uri)
+                            mp.setSurface(surface)
+                            mp.isLooping = true
+                            mp.setOnVideoSizeChangedListener { _, width, height ->
                                 videoSize[0] = width
                                 videoSize[1] = height
                                 applyCenterCrop(tv)
                             }
-                            setOnInfoListener { _, what, _ ->
+                            mp.setOnInfoListener { _, what, _ ->
                                 if (what == MediaPlayer.MEDIA_INFO_VIDEO_RENDERING_START) {
                                     onFirstFrameRendered()
                                 }
                                 false
                             }
-                            setOnPreparedListener { prepared ->
+                            mp.setOnErrorListener { _, _, _ ->
+                                releasePlayerAndSurface()
+                                onFirstFrameRendered()
+                                true
+                            }
+                            mp.setOnPreparedListener { prepared ->
+                                isPreparedHolder[0] = true
                                 videoSize[0] = prepared.videoWidth
                                 videoSize[1] = prepared.videoHeight
                                 applyCenterCrop(tv)
-                                prepared.start()
+                                if (lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
+                                    prepared.start()
+                                }
                                 onFirstFrameRendered()
                             }
-                            prepareAsync()
+                            mp.prepareAsync()
                         }
-                        playerHolder[0] = mp
+                        if (started.isSuccess) {
+                            playerHolder[0] = mp
+                        } else {
+                            runCatching { mp.release() }
+                            releasePlayerAndSurface()
+                            onFirstFrameRendered()
+                        }
                     }
 
                     override fun onSurfaceTextureSizeChanged(st: SurfaceTexture, w: Int, h: Int) {
@@ -429,13 +478,7 @@ private fun SeamlessLoopingVideoSurface(
                     }
 
                     override fun onSurfaceTextureDestroyed(st: SurfaceTexture): Boolean {
-                        playerHolder[0]?.let { mp ->
-                            runCatching {
-                                mp.stop()
-                                mp.release()
-                            }
-                        }
-                        playerHolder[0] = null
+                        releasePlayerAndSurface()
                         return true
                     }
 
@@ -527,14 +570,27 @@ private fun loadAndroidAssetDetails(context: Context, item: MediaTaskItem): Andr
     )
 }
 
+private fun readUpTo(input: java.io.InputStream, maxBytes: Int): ByteArray {
+    val out = java.io.ByteArrayOutputStream(minOf(maxBytes, 32 * 1024))
+    val buf = ByteArray(16 * 1024)
+    var remaining = maxBytes
+    while (remaining > 0) {
+        val n = input.read(buf, 0, minOf(buf.size, remaining))
+        if (n <= 0) break
+        out.write(buf, 0, n)
+        remaining -= n
+    }
+    return out.toByteArray()
+}
+
 private fun detectItemHdrGainMap(context: Context, item: MediaTaskItem): Boolean {
     return runCatching {
         val bytes = when {
             item.inputPath.isNotEmpty() && File(item.inputPath).canRead() -> {
-                File(item.inputPath).inputStream().use { it.readNBytes(256 * 1024) }
+                File(item.inputPath).inputStream().use { readUpTo(it, 256 * 1024) }
             }
             item.contentUri != null -> {
-                GalleryStorage.openOriginalInputStream(context, item.contentUri)?.use { it.readNBytes(256 * 1024) }
+                GalleryStorage.openOriginalInputStream(context, item.contentUri)?.use { readUpTo(it, 256 * 1024) }
             }
             else -> null
         } ?: return false
@@ -582,6 +638,7 @@ private fun resolvePreviewVideoUri(context: Context, item: MediaTaskItem): Uri? 
                 outFile.exists() && outFile.length() > 0L
             }.getOrDefault(false)
             if (ok) return Uri.fromFile(outFile)
+            outFile.delete()
         }
     }
 
@@ -597,9 +654,10 @@ private fun resolvePreviewVideoUri(context: Context, item: MediaTaskItem): Uri? 
                     outFile.exists() && outFile.length() > 0L
                 }.getOrDefault(false)
                 if (ok) return Uri.fromFile(outFile)
+                outFile.delete()
             }
         } catch (_: Throwable) {
-            // Fall through
+            outFile.delete()
         } finally {
             tmpInput.delete()
         }

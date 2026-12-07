@@ -251,43 +251,80 @@ fun LivmoApp(vm: LivmoViewModel = viewModel()) {
         vm.importUris(uris)
     }
 
-    var pendingDeleteCount by remember { mutableStateOf(0) }
-    val deleteOriginalsLauncher = rememberLauncherForActivityResult(
+    var pendingDeleteCount by rememberSaveable { mutableStateOf(0) }
+    var pendingApi29DeleteUris by rememberSaveable { mutableStateOf(emptyList<String>()) }
+    var api29DeletedSoFar by rememberSaveable { mutableStateOf(0) }
+
+    lateinit var deleteOriginalsLauncher: androidx.activity.compose.ManagedActivityResultLauncher<IntentSenderRequest, androidx.activity.result.ActivityResult>
+
+    fun drainApi29DeleteQueue(queue: List<String>, deletedAcc: Int) {
+        var deleted = deletedAcc
+        for (idx in queue.indices) {
+            val uri = Uri.parse(queue[idx])
+            try {
+                if (context.contentResolver.delete(uri, null, null) > 0) {
+                    deleted++
+                }
+            } catch (sec: SecurityException) {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && sec is RecoverableSecurityException) {
+                    api29DeletedSoFar = deleted
+                    pendingApi29DeleteUris = ArrayList(queue.subList(idx, queue.size))
+                    deleteOriginalsLauncher.launch(
+                        IntentSenderRequest.Builder(sec.userAction.actionIntent.intentSender).build()
+                    )
+                    return
+                }
+            }
+        }
+        pendingApi29DeleteUris = emptyList()
+        api29DeletedSoFar = 0
+        if (deleted > 0) {
+            vm.onOriginalsDeleted(deleted)
+        }
+    }
+
+    deleteOriginalsLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartIntentSenderForResult()
     ) { res ->
-        if (res.resultCode == Activity.RESULT_OK && pendingDeleteCount > 0) {
-            vm.onOriginalsDeleted(pendingDeleteCount)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            if (res.resultCode == Activity.RESULT_OK && pendingDeleteCount > 0) {
+                vm.onOriginalsDeleted(pendingDeleteCount)
+            }
+            pendingDeleteCount = 0
+        } else if (pendingApi29DeleteUris.isNotEmpty()) {
+            if (res.resultCode == Activity.RESULT_OK) {
+                val queue = pendingApi29DeleteUris
+                var deleted = api29DeletedSoFar
+                runCatching {
+                    if (context.contentResolver.delete(Uri.parse(queue[0]), null, null) > 0) {
+                        deleted++
+                    }
+                }
+                drainApi29DeleteQueue(queue.drop(1), deleted)
+            } else {
+                val deleted = api29DeletedSoFar
+                pendingApi29DeleteUris = emptyList()
+                api29DeletedSoFar = 0
+                if (deleted > 0) {
+                    vm.onOriginalsDeleted(deleted)
+                }
+            }
         }
-        pendingDeleteCount = 0
     }
 
     val requestDeleteOriginals: () -> Unit = {
         val uris = state.lastConvertedOriginalUris
         if (uris.isNotEmpty()) {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                pendingDeleteCount = uris.size
-                val pi = MediaStore.createDeleteRequest(context.contentResolver, uris)
-                deleteOriginalsLauncher.launch(IntentSenderRequest.Builder(pi.intentSender).build())
+                runCatching {
+                    pendingDeleteCount = uris.size
+                    val pi = MediaStore.createDeleteRequest(context.contentResolver, uris)
+                    deleteOriginalsLauncher.launch(IntentSenderRequest.Builder(pi.intentSender).build())
+                }.onFailure {
+                    pendingDeleteCount = 0
+                }
             } else {
-                var deleted = 0
-                for (uri in uris) {
-                    try {
-                        if (context.contentResolver.delete(uri, null, null) > 0) {
-                            deleted++
-                        }
-                    } catch (sec: SecurityException) {
-                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && sec is RecoverableSecurityException) {
-                            pendingDeleteCount = 1
-                            deleteOriginalsLauncher.launch(
-                                IntentSenderRequest.Builder(sec.userAction.actionIntent.intentSender).build()
-                            )
-                            break
-                        }
-                    }
-                }
-                if (deleted > 0) {
-                    vm.onOriginalsDeleted(deleted)
-                }
+                drainApi29DeleteQueue(uris.map { it.toString() }, 0)
             }
         }
     }

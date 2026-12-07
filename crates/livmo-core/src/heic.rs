@@ -68,6 +68,11 @@ pub fn inspect_heic(data: &[u8]) -> Result<HeicInfo, LivmoError> {
         parse_iinf(iinf.payload(meta_children_slice), &mut item_types);
     }
 
+    let idat_payload = meta_children
+        .iter()
+        .find(|b| &b.box_type == b"idat")
+        .map(|b| b.payload(meta_children_slice));
+
     let mut info = HeicInfo::default();
     if let Some(iloc) = meta_children.iter().find(|b| &b.box_type == b"iloc") {
         let locations = parse_iloc(iloc.payload(meta_children_slice), 0)?;
@@ -75,11 +80,9 @@ pub fn inspect_heic(data: &[u8]) -> Result<HeicInfo, LivmoError> {
             let Some(kind) = item_types.get(&loc.item_id) else {
                 continue;
             };
-            let end = loc.offset.saturating_add(loc.length);
-            if end > data.len() {
+            let Some(item_bytes) = resolve_iloc_slice(data, idat_payload, &loc) else {
                 continue;
-            }
-            let item_bytes = &data[loc.offset..end];
+            };
             match kind {
                 ItemKind::Exif => {
                     // HEIF Exif items start with a 4-byte offset before the TIFF header.
@@ -186,20 +189,23 @@ pub fn read_heic_exif_bytes(data: &[u8]) -> Result<Option<Vec<u8>>, LivmoError> 
     if let Some(iinf) = meta_children.iter().find(|b| &b.box_type == b"iinf") {
         parse_iinf(iinf.payload(meta_children_slice), &mut item_types);
     }
+    let idat_payload = meta_children
+        .iter()
+        .find(|b| &b.box_type == b"idat")
+        .map(|b| b.payload(meta_children_slice));
     let Some(iloc) = meta_children.iter().find(|b| &b.box_type == b"iloc") else {
         return Ok(None);
     };
     let locations = parse_iloc(iloc.payload(meta_children_slice), 0)?;
     for loc in locations {
-        if matches!(item_types.get(&loc.item_id), Some(ItemKind::Exif)) {
-            let end = loc.offset.saturating_add(loc.length);
-            if end <= data.len() && loc.length > 4 {
-                let item_bytes = &data[loc.offset..end];
-                let tiff_offset = u32::from_be_bytes(item_bytes[0..4].try_into().unwrap()) as usize;
-                let start = 4usize.saturating_add(tiff_offset);
-                if start < item_bytes.len() {
-                    return Ok(Some(item_bytes[start..].to_vec()));
-                }
+        if matches!(item_types.get(&loc.item_id), Some(ItemKind::Exif))
+            && let Some(item_bytes) = resolve_iloc_slice(data, idat_payload, &loc)
+            && item_bytes.len() > 4
+        {
+            let tiff_offset = u32::from_be_bytes(item_bytes[0..4].try_into().unwrap()) as usize;
+            let start = 4usize.saturating_add(tiff_offset);
+            if start < item_bytes.len() {
+                return Ok(Some(item_bytes[start..].to_vec()));
             }
         }
     }
@@ -247,6 +253,10 @@ pub fn strip_motion_video_and_set_asset_id(
         parse_iinf(iinf.payload(meta_children_slice), &mut item_types);
     }
 
+    let idat_payload_abs = meta_children
+        .iter()
+        .find(|b| &b.box_type == b"idat")
+        .map(|b| meta_children_abs + b.start + b.header_size);
     let iloc = meta_children
         .iter()
         .find(|b| &b.box_type == b"iloc")
@@ -258,15 +268,21 @@ pub fn strip_motion_video_and_set_asset_id(
     // (space-padded to exact original length) so no other item offsets shift.
     for loc in &locations {
         if matches!(item_types.get(&loc.item_id), Some(ItemKind::Xmp)) {
-            let end = loc.offset.saturating_add(loc.length);
+            let abs_off = match loc.construction_method {
+                0 => Some(loc.offset),
+                1 => idat_payload_abs.and_then(|base| base.checked_add(loc.offset)),
+                _ => None,
+            };
+            let Some(off) = abs_off else { continue };
+            let Some(end) = off.checked_add(loc.length) else { continue };
             if end <= clean.len()
-                && let Ok(xml) = std::str::from_utf8(&clean[loc.offset..end])
+                && let Ok(xml) = std::str::from_utf8(&clean[off..end])
                 && parse_motion_photo_xmp(xml).is_some()
             {
                 let replacement = strip_motion_photo_xmp(xml).unwrap_or_default();
                 if replacement.len() <= loc.length {
-                    clean[loc.offset..end].fill(b' ');
-                    clean[loc.offset..loc.offset + replacement.len()]
+                    clean[off..end].fill(b' ');
+                    clean[off..off + replacement.len()]
                         .copy_from_slice(replacement.as_bytes());
                 }
             }
@@ -365,15 +381,21 @@ fn iter_heic_container_boxes(data: &[u8]) -> Result<(Vec<crate::isobmff::BoxSlic
             if offset + 16 > data.len() {
                 break;
             }
-            let size64 =
-                u64::from_be_bytes(data[offset + 8..offset + 16].try_into().unwrap()) as usize;
+            let size64_u64 =
+                u64::from_be_bytes(data[offset + 8..offset + 16].try_into().unwrap());
+            let Ok(size64) = usize::try_from(size64_u64) else {
+                break;
+            };
             (16, size64)
         } else if size32 == 0 {
             (8, data.len() - offset)
         } else {
             (8, size32)
         };
-        if size < header_size || offset + size > data.len() {
+        let Some(end) = offset.checked_add(size) else {
+            break;
+        };
+        if size < header_size || end > data.len() {
             break;
         }
         boxes.push(crate::isobmff::BoxSlice {
@@ -382,7 +404,7 @@ fn iter_heic_container_boxes(data: &[u8]) -> Result<(Vec<crate::isobmff::BoxSlic
             header_size,
             size,
         });
-        offset += size;
+        offset = end;
     }
 
     Ok((boxes, offset))
@@ -516,7 +538,9 @@ fn parse_iloc(payload: &[u8], payload_abs_offset: usize) -> Result<Vec<IlocExten
         let _data_ref_idx = u16::from_be_bytes(payload[pos..pos + 2].try_into().unwrap());
         pos += 2;
 
-        let base_offset = read_uint_n(payload, &mut pos, base_offset_size).unwrap_or(0);
+        let Some(base_offset) = read_uint_n(payload, &mut pos, base_offset_size) else {
+            break;
+        };
 
         if pos + 2 > payload.len() {
             break;
@@ -525,25 +549,43 @@ fn parse_iloc(payload: &[u8], payload_abs_offset: usize) -> Result<Vec<IlocExten
         pos += 2;
 
         let mut first_extent: Option<IlocExtent> = None;
+        let mut truncated = false;
         for i in 0..extent_count {
-            let _idx = read_uint_n(payload, &mut pos, index_size);
-            let off_field_abs = payload_abs_offset + pos;
-            let ext_off = read_uint_n(payload, &mut pos, offset_size).unwrap_or(0);
-            let len_field_abs = payload_abs_offset + pos;
-            let ext_len = read_uint_n(payload, &mut pos, length_size).unwrap_or(0);
-            if i == 0 && extent_count == 1 && ext_len > 0 {
-                first_extent = Some(IlocExtent {
-                    item_id,
-                    construction_method,
-                    base_offset,
-                    offset: (base_offset + ext_off) as usize,
-                    length: ext_len as usize,
-                    offset_size,
-                    length_size,
-                    extent_offset_field_abs: off_field_abs,
-                    extent_length_field_abs: len_field_abs,
-                });
+            if read_uint_n(payload, &mut pos, index_size).is_none() {
+                truncated = true;
+                break;
             }
+            let off_field_abs = payload_abs_offset + pos;
+            let Some(ext_off) = read_uint_n(payload, &mut pos, offset_size) else {
+                truncated = true;
+                break;
+            };
+            let len_field_abs = payload_abs_offset + pos;
+            let Some(ext_len) = read_uint_n(payload, &mut pos, length_size) else {
+                truncated = true;
+                break;
+            };
+            if i == 0 && extent_count == 1 && ext_len > 0 {
+                if let Some(abs_off_u64) = base_offset.checked_add(ext_off)
+                    && let Ok(abs_off) = usize::try_from(abs_off_u64)
+                    && let Ok(length) = usize::try_from(ext_len)
+                {
+                    first_extent = Some(IlocExtent {
+                        item_id,
+                        construction_method,
+                        base_offset,
+                        offset: abs_off,
+                        length,
+                        offset_size,
+                        length_size,
+                        extent_offset_field_abs: off_field_abs,
+                        extent_length_field_abs: len_field_abs,
+                    });
+                }
+            }
+        }
+        if truncated {
+            break;
         }
         if let Some(ext) = first_extent {
             results.push(ext);
@@ -551,6 +593,19 @@ fn parse_iloc(payload: &[u8], payload_abs_offset: usize) -> Result<Vec<IlocExten
     }
 
     Ok(results)
+}
+
+fn resolve_iloc_slice<'a>(
+    data: &'a [u8],
+    idat_payload: Option<&'a [u8]>,
+    loc: &IlocExtent,
+) -> Option<&'a [u8]> {
+    let end = loc.offset.checked_add(loc.length)?;
+    match loc.construction_method {
+        0 => data.get(loc.offset..end),
+        1 => idat_payload?.get(loc.offset..end),
+        _ => None,
+    }
 }
 
 fn read_uint_n(data: &[u8], pos: &mut usize, size: usize) -> Option<u64> {
@@ -569,7 +624,7 @@ fn read_uint_n(data: &[u8], pos: &mut usize, size: usize) -> Option<u64> {
 }
 
 fn write_uint_n(data: &mut [u8], abs_pos: usize, size: usize, value: u64) -> Result<(), LivmoError> {
-    if size == 0 || abs_pos + size > data.len() {
+    if size == 0 || size > 8 || abs_pos.checked_add(size).is_none_or(|end| end > data.len()) {
         return Err(LivmoError::InvalidHeic("invalid iloc field size or offset".into()));
     }
     let max_val = if size >= 8 {

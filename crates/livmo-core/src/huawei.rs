@@ -46,16 +46,23 @@ pub fn parse_huawei_live_trailer(data: &[u8]) -> Option<HuaweiLiveTrailer> {
     let mut candidates = Vec::with_capacity(4);
 
     // 1. HarmonyOS 6.x 60-byte footer: `LIVE_<mp4_len + 20>` preceded by `0:<cover_ms>` (20B) and `v6_f2` (20B).
-    if data.len() >= FIELD_LEN * 2 + live_len && live_len >= FIELD_LEN {
-        candidates.push((data.len() - FIELD_LEN * 2 - live_len, live_len - FIELD_LEN));
+    if let Some(total) = live_len.checked_add(FIELD_LEN * 2)
+        && data.len() >= total
+        && live_len >= FIELD_LEN
+    {
+        candidates.push((data.len() - total, live_len - FIELD_LEN));
     }
     // 2. 40-byte footer where `live_len` is exact MP4 length.
-    if data.len() >= FIELD_LEN * 2 + live_len {
-        candidates.push((data.len() - FIELD_LEN * 2 - live_len, live_len));
+    if let Some(total) = live_len.checked_add(FIELD_LEN * 2)
+        && data.len() >= total
+    {
+        candidates.push((data.len() - total, live_len));
     }
     // 3. 20-byte footer where `live_len` is exact MP4 length.
-    if data.len() >= FIELD_LEN + live_len {
-        candidates.push((data.len() - FIELD_LEN - live_len, live_len));
+    if let Some(total) = live_len.checked_add(FIELD_LEN)
+        && data.len() >= total
+    {
+        candidates.push((data.len() - total, live_len));
     }
     // 4. 20-byte footer where `live_len` includes the 20B footer itself.
     if data.len() >= live_len && live_len > FIELD_LEN {
@@ -63,7 +70,7 @@ pub fn parse_huawei_live_trailer(data: &[u8]) -> Option<HuaweiLiveTrailer> {
     }
 
     for (start, expected_len) in candidates {
-        if start + expected_len > data.len() || expected_len < 12 {
+        if start.checked_add(expected_len).is_none_or(|end| end > data.len()) || expected_len < 12 {
             continue;
         }
         let slice = &data[start..];
@@ -191,19 +198,25 @@ pub fn extract_openharmony_covertime_us(mp4_data: &[u8]) -> Option<i64> {
                 let count = u32::from_be_bytes(kp[4..8].try_into().ok()?);
                 let mut pos = 8usize;
                 for i in 1..=count {
-                    if pos + 8 > kp.len() {
+                    let Some(hdr_end) = pos.checked_add(8) else {
+                        break;
+                    };
+                    if hdr_end > kp.len() {
                         break;
                     }
                     let ksz = u32::from_be_bytes(kp[pos..pos + 4].try_into().ok()?) as usize;
-                    if ksz < 8 || pos + ksz > kp.len() {
+                    let Some(entry_end) = pos.checked_add(ksz) else {
+                        break;
+                    };
+                    if ksz < 8 || entry_end > kp.len() {
                         break;
                     }
-                    let val = &kp[pos + 8..pos + ksz];
+                    let val = &kp[pos + 8..entry_end];
                     if val == b"com.openharmony.covertime" {
                         target_index = Some(i);
                         break;
                     }
-                    pos += ksz;
+                    pos = entry_end;
                 }
             }
         }

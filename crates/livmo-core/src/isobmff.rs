@@ -65,8 +65,14 @@ fn iter_boxes_inner(data: &[u8], allow_trailer: bool) -> Result<Vec<BoxSlice>, L
                     "truncated 64-bit ISOBMFF box header".into(),
                 ));
             }
-            let size64 =
-                u64::from_be_bytes(data[offset + 8..offset + 16].try_into().unwrap()) as usize;
+            let size64_u64 =
+                u64::from_be_bytes(data[offset + 8..offset + 16].try_into().unwrap());
+            let Ok(size64) = usize::try_from(size64_u64) else {
+                if can_stop_on_trailer {
+                    break;
+                }
+                return Err(LivmoError::InvalidIsobmff("64-bit box size exceeds addressable memory".into()));
+            };
             if size64 < 16 {
                 if can_stop_on_trailer {
                     break;
@@ -86,7 +92,16 @@ fn iter_boxes_inner(data: &[u8], allow_trailer: bool) -> Result<Vec<BoxSlice>, L
             (8, size32)
         };
 
-        if offset + size > data.len() {
+        let Some(end) = offset.checked_add(size) else {
+            if can_stop_on_trailer {
+                break;
+            }
+            return Err(LivmoError::InvalidIsobmff(format!(
+                "box '{}' size overflows offset",
+                String::from_utf8_lossy(&box_type)
+            )));
+        };
+        if end > data.len() {
             if can_stop_on_trailer {
                 break;
             }
@@ -109,7 +124,7 @@ fn iter_boxes_inner(data: &[u8], allow_trailer: bool) -> Result<Vec<BoxSlice>, L
             header_size,
             size,
         });
-        offset += size;
+        offset = end;
     }
 
     Ok(boxes)
@@ -184,7 +199,11 @@ fn patch_stco(payload: &[u8], delta: i64) -> Result<Vec<u8>, LivmoError> {
     let version = payload[0];
     let flags = u32::from_be_bytes([0, payload[1], payload[2], payload[3]]);
     let count = u32::from_be_bytes(payload[4..8].try_into().unwrap()) as usize;
-    if payload.len() < 8 + count * 4 {
+    let needed = count
+        .checked_mul(4)
+        .and_then(|n| n.checked_add(8))
+        .ok_or_else(|| LivmoError::InvalidIsobmff("stco entry count overflow".into()))?;
+    if payload.len() < needed {
         return Err(LivmoError::InvalidIsobmff("truncated stco entries".into()));
     }
 
@@ -225,7 +244,11 @@ fn patch_co64(payload: &[u8], delta: i64) -> Result<Vec<u8>, LivmoError> {
     let version = payload[0];
     let flags = u32::from_be_bytes([0, payload[1], payload[2], payload[3]]);
     let count = u32::from_be_bytes(payload[4..8].try_into().unwrap()) as usize;
-    if payload.len() < 8 + count * 8 {
+    let needed = count
+        .checked_mul(8)
+        .and_then(|n| n.checked_add(8))
+        .ok_or_else(|| LivmoError::InvalidIsobmff("co64 entry count overflow".into()))?;
+    if payload.len() < needed {
         return Err(LivmoError::InvalidIsobmff("truncated co64 entries".into()));
     }
 
