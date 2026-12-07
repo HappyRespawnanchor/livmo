@@ -1,6 +1,10 @@
 import XCTest
+#if canImport(LivmoApp)
 @testable import LivmoApp
 import LivmoFFI
+#else
+@testable import Livmo
+#endif
 
 final class MediaTaskItemTests: XCTestCase {
     func testLegacyVivoMp4PairIsConvertibleToAllTargets() {
@@ -78,6 +82,7 @@ final class MediaTaskItemTests: XCTestCase {
         XCTAssertFalse(item.alreadyMatchesTarget(.vivoLive))
     }
 
+    @MainActor
     func testSmartAutoTargetOnIOS() {
         let apple = MediaTaskItem(
             id: "a",

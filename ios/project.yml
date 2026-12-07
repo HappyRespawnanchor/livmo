@@ -18,6 +18,9 @@ targets:
       - path: Sources/LivmoFFI
       - path: Sources/LivmoApp
     settings:
+      configs:
+        Debug:
+          ENABLE_TESTABILITY: YES
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.livmo.app
         GENERATE_INFOPLIST_FILE: NO
