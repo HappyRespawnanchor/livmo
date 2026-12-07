@@ -565,23 +565,24 @@ fn parse_iloc(payload: &[u8], payload_abs_offset: usize) -> Result<Vec<IlocExten
                 truncated = true;
                 break;
             };
-            if i == 0 && extent_count == 1 && ext_len > 0 {
-                if let Some(abs_off_u64) = base_offset.checked_add(ext_off)
-                    && let Ok(abs_off) = usize::try_from(abs_off_u64)
-                    && let Ok(length) = usize::try_from(ext_len)
-                {
-                    first_extent = Some(IlocExtent {
-                        item_id,
-                        construction_method,
-                        base_offset,
-                        offset: abs_off,
-                        length,
-                        offset_size,
-                        length_size,
-                        extent_offset_field_abs: off_field_abs,
-                        extent_length_field_abs: len_field_abs,
-                    });
-                }
+            if i == 0
+                && extent_count == 1
+                && ext_len > 0
+                && let Some(abs_off_u64) = base_offset.checked_add(ext_off)
+                && let Ok(abs_off) = usize::try_from(abs_off_u64)
+                && let Ok(length) = usize::try_from(ext_len)
+            {
+                first_extent = Some(IlocExtent {
+                    item_id,
+                    construction_method,
+                    base_offset,
+                    offset: abs_off,
+                    length,
+                    offset_size,
+                    length_size,
+                    extent_offset_field_abs: off_field_abs,
+                    extent_length_field_abs: len_field_abs,
+                });
             }
         }
         if truncated {
